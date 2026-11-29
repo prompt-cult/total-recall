@@ -58,7 +58,7 @@ See [Tools](tools.md#indexing-and-full-text-search).
 | `profile_session` | One rollout: size, counts, index flag, and `type=event` records. |
 | `extract_messages` | MCP-only normalized messages: meta plus `type=message` records. |
 | `extract_user_messages` | The same record-array shape over verbatim user messages. |
-| `extract_by_type` | Meta plus `type=entry` records for `user|assistant|tool|thinking|todo|compaction|questions|all`. The CLI emits raw `type,timestamp,json` lines instead. |
+| `extract_by_type` | Meta plus `type=entry` records for `user\|assistant\|tool\|thinking\|todo\|compaction\|questions\|all`. The CLI emits raw `type,timestamp,json` lines instead. |
 | `index_sessions` | Builds or refreshes per-session tantivy indexes. |
 | `do_android_dream_of_electric_sheep` | Full-text search across indexes, merged by score. |
 | `summary_cache` | Summary-cache blocks plus the unsummarised tail. |
