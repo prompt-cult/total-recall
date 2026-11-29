@@ -2,192 +2,124 @@
 
 ## The MCP server refuses to start, exit 2
 
-The harness is unset or unknown. Each server is bound to exactly one harness
-by `HARNESS` in the registration snippet's environment block, or `--harness
-<name>` on the `mcp` subcommand:
+The harness is unset or unknown. Set `HARNESS` in the registration environment
+or pass `--harness <name>` to `mcp`. Valid values are
+`vibe|opencode|codex|pi|mistral-vibe`; `mistral-vibe` aliases `vibe`.
 
-```
-refusing to start MCP server: harness not defined. Set HARNESS=<vibe|opencode>
-in the MCP config environment or pass --harness <name>.
-```
+The server prints the reason to stdout and stderr and exits 2 rather than
+binding tools to the wrong store.
 
-```
-refusing to start MCP server: unknown harness 'vibee'. Valid values:
-vibe|opencode|mistral-vibe. Set HARNESS=<vibe|opencode|mistral-vibe> in the MCP
-config environment or pass --harness <name>.
-```
+## 401 "Incorrect API key" from an LLM-backed tool
 
-`mistral-vibe` is accepted as a name for the `vibe` harness — the product's
-own name for it.
+`chat_with_mercury`, `summarise_from`, and `prior_period_summary` need
+`INCEPTION_API_KEY`. List, profile, extract, index, search, `skill`, `help`,
+and `line_histogram` do not.
 
-The server prints the reason to stdout and stderr and exits 2, because a
-server that starts with an unknown harness would bind every tool to a
-nonsense store.
-
-## 401 "Incorrect API key" from `prior_period_summary`
-
-The MCP server's environment block is missing `INCEPTION_API_KEY`. List,
-profile, extract, index and search all work without a key — no LLM call — and
-the LLM-backed tool fails with the vendor's 401.
-
-Add the key to the snippet's environment block, per
-[MCP setup](mcp-setup.md#the-environment-block), or export it in the shell
-that launches the client so the server inherits it. A `.env` file is not a
-reliable route for a spawned server: it is only found relative to a working
-directory the MCP client chooses.
-
-The same 401 on a CLI invocation means the key is neither exported nor in a
-`.env` in the current directory.
+Put the key in the MCP registration environment block or export it in the
+shell that launches the client. A `.env` is searched in the working directory
+and its ancestors; a spawned server's working directory is client-controlled,
+so the environment block is more reliable.
 
 ## "LLM provider `mercury` is not compiled into this build"
 
-The binary was built with `--no-default-features`, or without that vendor's
-feature. Either rebuild:
-
-```bash
-cargo build --release --features mercury
-```
-
-or keep the vendor-free build and use the log-mining tools, which need no key.
-The MCP tool name stays in `tools/list` either way — clients bind by name, so
-a missing vendor is reported on the call, not by a disappearing tool. See
-[Configuration](configuration.md#build-features).
+Rebuild with `cargo build --release --features mercury`, or keep the
+vendor-free build and use the log-mining tools. LLM-backed MCP names stay in
+`tools/list`; the call reports the missing feature.
 
 ## `unknown LLM provider '<name>'`
 
-The name is not a vendor. Valid values are `mercury` and `mistral`; an
-unrecognised name is refused rather than silently falling back to Mercury.
+Valid CLI providers are `mercury` and `mistral`. Unknown or uncompiled vendors
+fail explicitly.
 
 ## The sandbox guard refuses to build an adapter
 
-```
-TOTAL_RECALL_SANDBOX is set but TOTAL_RECALL_OPENCODE_ROOT is not: refusing to
-read the live store. Point TOTAL_RECALL_OPENCODE_ROOT at a fixture or scratch
-copy.
-```
-
-`TOTAL_RECALL_SANDBOX=1` is armed and this harness has no root override. Set
-the harness's override — see
-[Configuration](configuration.md#storage-root-overrides) — or unset the
-sandbox. The guard never falls back to the live store.
+`TOTAL_RECALL_SANDBOX=1` is armed and the harness has no root override. Set the
+matching `TOTAL_RECALL_<HARNESS>_ROOT` variable or unset the sandbox. The guard
+never falls back to a live store.
 
 ## An override resolves to nothing usable
 
-An override that does not exist, or is empty, is an error naming the path — not
-a silent fall-back to `$HOME`. Check for a typo in the variable name and in the
-path, and remember an empty value counts as unset.
+An empty override counts as unset. A non-empty override is used as-is, with no
+fallback to `$HOME`. Check the variable and path. A missing root may produce an
+empty listing; a read path names the failing payload rather than pretending the
+session is empty.
 
 ## "No sessions found"
 
-The store resolved to an empty or non-existent directory. Check, in order: the
-`HARNESS` value, then the store root the tool resolved for it (see
-[Configuration](configuration.md#storage-root-overrides)), then that the
-harness has actually written sessions there.
+Check the harness, its resolved root, and whether the harness has written
+sessions there. A partial `session_id` that matches nothing is an error, not a
+reason to guess another session.
 
 ## The CLI exits 2 with a path in the message
 
-A rollout payload could not be resolved or read. Read paths return
-`Result<T, String>`: unreadable data is an error, never an empty session. The
-usual causes are permissions on the store, or the session id not resolving.
-A JSONL line that fails to parse is not fatal — it is skipped with a `WARN`
-carrying its line number, visible under `--verbose`.
-
-`list_sessions` is the deliberate exception: a session whose payload cannot be
-read is still listed, with counts from whatever could be read, and carries a
-`read_error` field.
+A payload could not be resolved or read. Permissions and unresolved session
+ids are common causes. Malformed JSONL lines are skipped with a `WARN` carrying
+the line number. `list_sessions` is the exception: unreadable payloads remain
+listed with a `read_error` field.
 
 ## `he_said_she_said_they_did` — why SHE SAID looks thin
 
-By contract SHE SAID carries the assistant's text parts only: no
-thinking/reasoning entry appears there (`extract_by_type` with
-`types: [thinking]` reads those), tool results are not assistant text, and
-tool-call record lines render only in THEY DID. If a session looks thin in
-the spoken sections but busy in THEY DID, that is the tool behaving as
-documented, not missing content.
+SHE SAID contains assistant text only. Thinking is available through
+`extract_by_type` with `types: ["thinking"]`; tool results are not assistant
+text, and tool-call records appear in THEY DID.
 
-## A vibe session reads as empty, or as one or two records
+## A Vibe session reads as empty or as one or two records
 
-Mistral Vibe writes each session to a unified store under
-`~/.vibe/logs/session/unified/<uuid>/`. From v3.1.2 the session's records
-live in the content-addressed `chunks/<sha256>.json` files, and the
-`journal/*.jsonl` next to them is the store's *recovery* log: it holds the
-tail of the session, not its history. A reader that walks the journal alone
-sees a session with one or two records in it.
+From Vibe 3.1.2, session records live in content-addressed
+`chunks/<sha256>.json`; `journal/*.jsonl` is only the recovery tail. The adapter
+reads chunks where they exist and falls back to the journal for older stores.
 
-The adapter reads the chunk store where it exists (every user turn, with the
-record's own timestamp) and the journal only for a store that has no chunks —
-a v3.0 store, whose journal was the whole session. A layout it does not know
-is an error naming the path, never an empty session.
+## Search reports "not indexed" or "corrupt"
 
-The session's own directory is in `meta.json`
-(`environment.working_directory`), and the scoped listing filters on it.
-
-## A tool reports "No sessions found" but the store has sessions
-
-A partial `session_id` that matches nothing resolves to no session, and the
-tools answer with that error rather than guessing. Confirm the id against
-`list_sessions`; partial ids are matched by substring, and the most recent
-match wins.
-
-## `do_android_dream_of_electric_sheep` reports "not indexed"
-
-The session has no shadow index yet. Run `index_sessions` (or
-`total-recall --harness <h> index`) first — the search reports unindexed
-sessions in its header and skips them, rather than returning nothing as if the
-terms were absent. A corrupt index is reported in the header, also not fatal.
+Run `index_sessions` or `total-recall --harness <h> index`. Missing or stale
+file-backed indexes are rebuilt automatically during search; OpenCode's
+database-backed sessions require explicit indexing when no index exists.
+Status appears in the MCP meta record or CLI header, and a corrupt index is not
+fatal.
 
 ## A tool name looks wrong in the agent's surface
 
-The MCP server key was renamed. The tool names derive from it —
-`total-recall_list_sessions`, … — so keep the key as `total-recall` in both
-registration snippets.
+MCP publishes bare names such as `list_sessions`. A client may display a
+`total-recall_` prefix derived from the registration key. Keep the server key
+`total-recall` for consistent display, but the protocol names are bare.
 
 ## Extraction came back truncated
 
-Expected: the MCP tools are bounded by design. Read `bounds.truncation_reason`
-and `bounds.notice` — `record_limit`, `byte_cap` or `record_clamp` — and page
-with `offset` from `0`, following `bounds.next_offset`. See
+MCP extraction returns a compact JSON array. On overflow the fitting prefix is
+followed by an EOF marker naming a pure-JSONL file with every selected record.
+Advance `offset` by the returned data-record count or the marker's
+`records_returned`. Metadata has no `next_offset`. See
 [Tools](tools.md#bounded-output).
 
-CLI extraction is unbounded unless you pass `--limit` / `--max-bytes`; when you
-do, the truncation notice goes to stderr so stdout stays machine-parseable.
+CLI extraction is unbounded unless `--limit` or `--max-bytes` is supplied;
+notices go to stderr so stdout remains a raw stream.
 
 ## "even one record ... exceeds max_bytes"
 
-One record is larger than the whole budget. Raise `max_bytes`, or set
-`max_record_bytes` to enable the per-record clamp. The tool errors rather than
-silently breaking the cap.
+With an explicit CLI byte budget, one record can be larger than the whole
+budget. Raise `max_bytes`, or set `max_record_bytes` to a positive clamp. MCP
+record tools instead overflow to JSONL. `max_record_bytes: 0` means no clamp.
 
 ## The store is huge and `list` is slow
 
-A scoped listing is bounded where the data lives: the window, the directory
-substring and the row cap are pushed into the store query, so a scoped
-`list` costs what it asks for, not what the store holds. An unscoped `list`
-is the full aggregate scan over the whole store — a disk-read question, not
-a CPU one. A store that grew without bound is the subject of the
-[store-vacuum runbook](operations/opencode-store-vacuum.md).
+A scoped listing pushes its window, directory filter, and 200-row cap into the
+store query. An unscoped CLI `list` is a full aggregate scan. Narrow the window
+or use the [store-vacuum runbook](operations/opencode-store-vacuum.md).
 
-## `held_back` is most of the window
+## Most of the listing window is not printed
 
-Expected: `list_sessions` renders as many of the window's most recent rows as
-`max_bytes` holds, and states the rest in `held_back`. Each row carries at most
-the 10 most recent `child_sessions` ids and the 10 first `aliases`, with
-`child_session_count` / `alias_count` stating the true totals and the row's
-`notice` naming what it held back — a bounded row means the count is set by the
-budget, not by any session's size. Raise `max_bytes` for a wider slice, or
-narrow the window with `hours_back` or `directory`.
+`list_sessions` selects at most 200 rows before byte capping. The meta record
+reports `window_count`, `records_returned`, and `records_total`; there is no
+`held_back` field. Raise `max_bytes` or narrow `hours_back` / `directory`.
 
-## "unrecognised field `hour_back`"
+## "unrecognised field `hour_back'"
 
-A parameter name the tool does not accept. Every tool rejects unknown fields
-by name and lists the fields it does accept: a typo is a silently unscoped
-call otherwise, so the call is answered with the accepted names rather than
-run on the default scope.
+Unknown fields are rejected by name and the accepted fields are listed. Use
+`hours_back`, not `hour_back`.
 
 ## "`limit` is out of range" / "`max_bytes` is out of range"
 
-The value is outside the bound the tool enforces — `limit` runs 1 to 1000,
-`max_bytes` 1 to the 8 MiB ceiling. Either value is stated in the tool's
-schema as `minimum`/`maximum`, and `0` means "omitted" for both: `limit: 0`
-takes the default 100, `max_bytes: 0` takes the tool's default. Page with
-`offset`/`limit` instead of raising `limit`.
+Extraction accepts `limit: 0` for the default 100, otherwise `1..=1000`, and
+`max_bytes: 0` for the default 8 MiB, otherwise `1..=8388608`. Report tools
+require `max_bytes: 1..=8388608` and default to 16384. Line selectors are
+1-based. The served schema states each bound.

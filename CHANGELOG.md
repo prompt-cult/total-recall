@@ -5,6 +5,21 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.28.2] - 2026-11-29
+
+### Fixed
+
+- Align README, mdBook, the shipped skill, generated CLI help, and MCP schema
+  descriptions with the 0.28.1 runtime. The documentation now separates MCP
+  JSON-RPC transport from text and record-array payloads, describes
+  command-specific CLI output, lists all four harnesses and their root/shadow
+  locations, documents bounded extraction and JSONL overflow without retired
+  envelope fields, removes nonexistent CLI command mappings, and names every
+  LLM-backed tool that needs an API key.
+- Restore the mdBook Tools reference with current MCP parameters, CLI
+  equivalents, bounded-output rules, indexing/search selection, and flood
+  control.
+
 ## [0.28.1] - 2026-11-28
 
 ### Fixed

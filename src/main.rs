@@ -23,19 +23,21 @@ use total_recall::{
 #[command(version)]
 #[command(about = "Total-recall MCP tool for log mining of session rollouts")]
 #[command(
-    long_about = "Total-recall MCP tool for log mining of session rollouts as a long-term memory store.
+    long_about = "Total-recall MCP tool and CLI for log mining of session rollouts as a long-term memory store.
 
 This tool is intended to be run as an MCP server in a harness (`total-recall mcp`): \
-MCP is the preferred mode. Every CLI action listed below is also available over the \
-MCP interface, so a harness agent never needs the CLI at all.
+MCP is the preferred mode. The core session-mining actions are also available \
+through the CLI; MCP publishes bare tool names and record-shaped tools return \
+compact JSON arrays.
 
 Run `total-recall skill` (CLI) or the `skill` MCP tool for the full usage guide."
 )]
 #[command(
-    after_help = "Run `total-recall skill` (CLI) or the `skill` MCP tool for the full tool-surface and usage guide. The `mcp` subcommand is the preferred mode: run as an MCP server in a harness, with every CLI action also available over the MCP interface."
+    after_help = "Run `total-recall skill` (CLI) or the `skill` MCP tool for the full tool-surface and usage guide. The `mcp` subcommand is the preferred mode: run as an MCP server in a harness."
 )]
 pub struct Cli {
-    /// Which harness to use (vibe | opencode). Required for list/profile/extract/user-messages; optional for mcp (falls back to HARNESS env var).
+    /// Which harness to use (vibe | opencode | codex | pi; mistral-vibe aliases vibe).
+    /// Required for store-backed CLI commands; optional for mcp (falls back to HARNESS).
     #[arg(long, global = true)]
     pub harness: Option<String>,
 
@@ -43,11 +45,11 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub session: Option<String>,
 
-    /// Output as JSON (default)
+    /// Output as JSON where supported. CLI output is command-specific.
     #[arg(long, global = true)]
     pub json: bool,
 
-    /// Output as markdown
+    /// Output as Markdown where supported. CLI output is command-specific.
     #[arg(long, global = true)]
     pub markdown: bool,
 
@@ -64,20 +66,20 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub provider: Option<String>,
 
-    /// Bound extract/user-messages to at most N records. 0 = unbounded (default;
-    /// stdout is a stream). Truncation notice goes to stderr.
+    /// Bound extract/user-messages/extract-by-type to at most N records.
+    /// 0 = unbounded (default; stdout is a stream). Notice goes to stderr.
     #[arg(long, global = true, default_value_t = 0)]
     pub limit: usize,
 
-    /// Start record index for extract/user-messages (omit = most recent `limit`).
+    /// Start record index for extraction commands (omit = most recent `limit`).
     #[arg(long, global = true)]
     pub offset: Option<usize>,
 
-    /// Byte cap on extract/user-messages output. 0 = unbounded (default).
+    /// Byte cap on extraction/report output. 0 = unbounded (default).
     #[arg(long, global = true, default_value_t = 0)]
     pub max_bytes: usize,
 
-    /// Per-record clamp for extract/user-messages, bytes. 0 = default 256 KiB.
+    /// Per-record clamp for extraction commands, bytes. 0 = no clamp.
     #[arg(long, global = true, default_value_t = 0)]
     pub max_record_bytes: usize,
 
@@ -197,12 +199,10 @@ pub enum Command {
         #[arg(long)]
         directory: Option<String>,
     },
-    /// One full, per-session report as a JSONL record stream: meta record
+    /// One full, per-session report as a compact JSON record array: meta record
     /// (period, compaction points, summary-cache blocks, watermark), then
-    /// he_said (the user's messages verbatim), she_said (assistant text
-    /// only), they_did (every action, results excluded) and inline
-    /// compaction boundaries. Read-only, no LLM call. Same stream the MCP
-    /// `he_said_she_said_they_did` tool serves; --max-bytes (global) caps it
+    /// he_said, she_said, they_did, and compaction_boundary records. On overflow
+    /// the fitting array prefix is followed by an EOF marker naming a JSONL file.
     #[command(name = "he-said-she-said-they-did")]
     HeSaidSheSaidTheyDid,
     /// Print the release's skills/total-recall/SKILL.md — the tool surface
@@ -467,7 +467,10 @@ async fn main() -> Result<()> {
     let harness_name = match cli.harness.as_deref() {
         Some(name) => name,
         None => {
-            eprintln!("error: --harness is required (vibe | opencode)");
+            eprintln!(
+                "error: --harness is required ({})",
+                total_recall::harness::valid_harnesses()
+            );
             std::process::exit(2);
         }
     };

@@ -87,7 +87,7 @@ pub struct ExtractParams {
     #[serde(default)]
     pub limit: i64,
     #[schemars(
-        description = "0-based start index into the chronological list. Omit = most recent `limit`; set 0 and follow bounds.next_offset to page the whole session.",
+        description = "0-based start index into the chronological list. Omit = most recent `limit`; set 0 and advance offset by the number of returned data records (or the EOF marker's records_returned).",
         range(min = 0)
     )]
     #[serde(default)]
@@ -99,7 +99,7 @@ pub struct ExtractParams {
     #[serde(default)]
     pub max_bytes: i64,
     #[schemars(
-        description = "Per-record clamp for content/thinking, bytes. 0 = default 262144 (256 KiB), up to the 8 MiB ceiling.",
+        description = "Per-record clamp for content/thinking, bytes. 0 = no per-record clamp; otherwise 1..=8388608.",
         range(min = 0, max = "crate::bound::MAX_BYTES_CEILING")
     )]
     #[serde(default)]
@@ -119,7 +119,7 @@ pub struct UserMessagesParams {
     #[serde(default)]
     pub limit: i64,
     #[schemars(
-        description = "0-based start index. Omit = most recent `limit`; follow bounds.next_offset to page.",
+        description = "0-based start index. Omit = most recent `limit`; advance offset by the number of returned data records (or the EOF marker's records_returned).",
         range(min = 0)
     )]
     #[serde(default)]
@@ -131,7 +131,7 @@ pub struct UserMessagesParams {
     #[serde(default)]
     pub max_bytes: i64,
     #[schemars(
-        description = "Per-record clamp, bytes. 0 = default 256 KiB.",
+        description = "Per-record clamp, bytes. 0 = no per-record clamp; otherwise 1..=8388608.",
         range(min = 0, max = "crate::bound::MAX_BYTES_CEILING")
     )]
     #[serde(default)]
@@ -150,7 +150,7 @@ pub struct ExtractByTypeParams {
     #[serde(default)]
     pub full: bool,
     #[schemars(
-        description = "Entry types to include: any of user|assistant|tool|thinking, or \"all\". Empty = all."
+        description = "Entry types to include: any of user|assistant|tool|thinking|todo|compaction|questions, or \"all\". Empty = all."
     )]
     #[serde(default)]
     pub types: Vec<String>,
@@ -166,7 +166,7 @@ pub struct ExtractByTypeParams {
     #[serde(default)]
     pub limit: i64,
     #[schemars(
-        description = "0-based start index. Omit = most recent `limit`; follow bounds.next_offset to page.",
+        description = "0-based start index. Omit = most recent `limit`; advance offset by the number of returned data records (or the EOF marker's records_returned).",
         range(min = 0)
     )]
     #[serde(default)]
@@ -178,7 +178,7 @@ pub struct ExtractByTypeParams {
     #[serde(default)]
     pub max_bytes: i64,
     #[schemars(
-        description = "Per-record clamp, bytes. 0 = default 256 KiB.",
+        description = "Per-record clamp, bytes. 0 = no per-record clamp; otherwise 1..=8388608.",
         range(min = 0, max = "crate::bound::MAX_BYTES_CEILING")
     )]
     #[serde(default)]
@@ -254,7 +254,8 @@ pub struct PriorPeriodSummaryParams {
 #[serde(deny_unknown_fields)]
 pub struct SkillParams {
     #[schemars(
-        description = "Flood-control cap on the returned skill text, bytes: 1 or more, up to the 8 MiB ceiling. Default: 16384."
+        description = "Flood-control cap on the returned skill text, bytes: 1 or more, up to the 8 MiB ceiling. Default: 16384.",
+        range(min = 1, max = "crate::bound::MAX_BYTES_CEILING")
     )]
     #[serde(default = "default_max_bytes")]
     pub max_bytes: i64,
@@ -307,7 +308,7 @@ fn default_max_bytes() -> i64 {
 ///   1. env override (`TOTAL_RECALL_SKILL_PATH`) — the escape hatch;
 ///   2. the canonical skills location — `<home>/.config/opencode/skills/`
 ///      `total-recall/SKILL.md` — the directory OpenCode itself loads skills
-///      from, so `help` serves the same file the plugin surface serves;
+///      from, so `skill` serves the same file the plugin surface serves;
 ///   3. a walk-up from the executable (dev builds: `target/{debug,release}`
 ///      find the repo's skills tree).
 ///
@@ -446,17 +447,14 @@ pub struct TotalRecallServer {
 const CLI_HELP_FALLBACK: &str = "\
 Total-recall: log mining of agent session rollouts as a long-term memory store.
 
-This tool is intended to be run as an MCP server in a harness (the `mcp` \
-subcommand): MCP is the preferred mode. Every CLI action is available over \
-the MCP interface — list_sessions, profile_session, extract_messages, \
+Run as an MCP server in a harness (the `mcp` subcommand). MCP publishes \
+harness, skill, help, list_sessions, profile_session, extract_messages, \
 extract_user_messages, extract_by_type, index_sessions, \
-do_android_dream_of_electric_sheep, he_said_she_said_they_did, \
-summary_cache, summarise_from, cache_delete_latest, prior_period_summary, \
-line_histogram, chat_with_mercury, skill — so a harness agent \
-never needs the CLI at all.
+do_android_dream_of_electric_sheep, he_said_she_said_they_did, summary_cache, \
+summarise_from, cache_delete_latest, prior_period_summary, line_histogram, \
+and chat_with_mercury.
 
-Run the `skill` tool (or `total-recall skill` on the CLI) for the full \
-usage guide.
+Run the `skill` tool (or `total-recall skill` on the CLI) for the full usage guide.
 ";
 
 impl TotalRecallServer {
@@ -602,8 +600,8 @@ fn envelope_bounds(
     Ok((limit, offset, max_bytes, max_record_bytes))
 }
 
-/// The TEXT path's success route — `skill` (the skill markdown) and
-/// `line_histogram` (the awk table), the two tools whose outputs are
+/// The TEXT path's success route — `help` (clap page), `skill` (skill Markdown)
+/// and `line_histogram` (awk output), the three tools whose outputs are
 /// genuinely not record streams. Under `max_bytes` the text is returned
 /// untouched; over it the whole text is written to a private temp file and
 /// the return is the line-boundary cut plus an EOF marker with the line
@@ -619,7 +617,7 @@ fn capped_text(tool: &str, scope: &str, text: String, max_bytes: usize) -> CallT
 impl TotalRecallServer {
     #[tool(
         name = "harness",
-        description = "Total-recall MCP tool: report which harness this server is bound to as a JSONL record stream — a bare compact JSON array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"harness\",\"harness\":\"…\"}, with no data records; the binding is the whole payload."
+        description = "Total-recall MCP tool: report which harness this server is bound to as a compact JSON record array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"harness\",\"harness\":\"…\"}, with no data records; the binding is the whole payload."
     )]
     async fn harness_tool(&self) -> Result<CallToolResult, McpError> {
         let mut sink = crate::jsonl_sink::JsonlSink::new(
@@ -639,7 +637,7 @@ impl TotalRecallServer {
 
     #[tool(
         name = "skill",
-        description = "Total-recall MCP tool: return the release's skills/total-recall/SKILL.md (the tool surface and usage guide) through the text flood-control path — capped at max_bytes, cut at a line boundary, overflow to a text file named by the EOF marker with its line histogram. Resolution: TOTAL_RECALL_SKILL_PATH env var if set and non-empty, else walk up from the server binary looking for skills/total-recall/SKILL.md. A missing skill degrades gracefully instead of breaking the build. The `help` tool carries the short orientation instead; run `skill` for the full guide."
+        description = "Total-recall MCP tool: return the release's skills/total-recall/SKILL.md (the tool surface and usage guide) through the text flood-control path — capped at max_bytes, cut at a line boundary, overflow to a text file named by the EOF marker with its line histogram. Resolution: TOTAL_RECALL_SKILL_PATH if set and non-empty, else <HOME>/.config/opencode/skills/total-recall/SKILL.md, else walk up from the server binary looking for skills/total-recall/SKILL.md. A missing skill returns a descriptive error. The `help` tool carries the generated CLI help page instead."
     )]
     async fn skill_tool(
         &self,
@@ -681,7 +679,7 @@ impl TotalRecallServer {
 
     #[tool(
         name = "help",
-        description = "Total-recall MCP tool: short orientation — the CLI's generated help page (clap) plus the house line: this tool is intended to be run as an MCP server in a harness, every CLI action is available over the MCP interface, and MCP is the preferred mode. Points to the `skill` tool (or `total-recall skill` on the CLI) for the full tool surface and usage guide. Fits the flood-control budget; no parameters."
+        description = "Total-recall MCP tool: return the CLI's generated help page (clap) as text. MCP is the preferred mode for harness agents; the core session-mining actions are also available through the CLI. Points to the `skill` tool (or `total-recall skill` on the CLI) for the full tool surface and usage guide. No parameters."
     )]
     async fn help_tool(&self) -> Result<CallToolResult, McpError> {
         Ok(capped_text(
@@ -693,7 +691,7 @@ impl TotalRecallServer {
     }
 
     #[tool(
-        description = "Total-recall MCP tool: list all agent session rollouts for the bound harness as a JSONL record stream — a bare compact JSON array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"list_sessions\",\"window_count\":N,\"max_bytes\":N} (window_count = how many rows the window holds; max_bytes = the budget that decided the cut), followed by one {\"type\":\"row\",\"session_id\":\"…\",…} record per listed session, most recent first. Bounded by hours_back (a window in hours, 1 or more; 0 or omitted = the 240-hour default) and a directory substring filter; all: true lists the whole store. Over max_bytes the fitting-prefix array is followed by the EOF marker whose records_returned/records_total state the cut; the overflow file carries every row, one per line."
+        description = "Total-recall MCP tool: list all agent session rollouts for the bound harness as a compact JSON record array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"list_sessions\",\"window_count\":N,\"max_bytes\":N} (window_count = how many rows the window holds; max_bytes = the budget that decided the cut), followed by one {\"type\":\"row\",\"session_id\":\"…\",…} record per listed session, most recent first. Bounded by hours_back (a window in hours, 1 or more; 0 or omitted = the 240-hour default) and a directory substring filter; all: true lists the whole store. Over max_bytes the fitting-prefix array is followed by the EOF marker whose records_returned/records_total state the cut; the overflow file carries every selected row (at most 200), one per line."
     )]
     async fn list_sessions(
         &self,
@@ -750,7 +748,7 @@ impl TotalRecallServer {
     }
 
     #[tool(
-        description = "Total-recall MCP tool: build or refresh per-session tantivy full-text shadow indexes for the selected sessions, returning a JSONL record stream — a bare compact JSON array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"index_sessions\",\"scope\":\"…\",\"selected\":N} and each later element is a record {\"type\":\"indexed\",\"session_id\":\"…\",\"doc_count\":N}; unresolved session ids and a failed index return a tool error and never enter the stream. The session_id (partial match) selects one session, or, when empty, the window (hours_back, default 24 = the last day; directory; or all: true)."
+        description = "Total-recall MCP tool: build or refresh per-session tantivy full-text shadow indexes for the selected scope, returning a compact JSON record array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"index_sessions\",\"scope\":\"…\",\"selected\":N} and each later element is a record {\"type\":\"indexed\",\"session_id\":\"…\",\"doc_count\":N}; unresolved session ids and a failed index return a tool error and never enter the stream. The session_id (partial match) selects one session, or, when empty, the window (hours_back, default 24 = the last day; directory; or all: true)."
     )]
     async fn index_sessions(
         &self,
@@ -823,7 +821,7 @@ impl TotalRecallServer {
 
     #[tool(
         name = "do_android_dream_of_electric_sheep",
-        description = "Total-recall MCP tool: full-text search (tantivy) across per-session shadow indexes as a JSONL record stream — a bare compact JSON array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"do_android_dream_of_electric_sheep\",\"query\":\"…\",\"scope\":\"…\",\"sessions_searched\":N,\"sessions_with_hits\":N,\"not_indexed\":[…],\"unmatched\":[…],\"corrupt\":[…]}, followed by one {\"type\":\"hit\",\"session_id\":\"…\",\"score\":F,\"ts\":\"…\",\"role\":\"…\",\"thinking\":bool,\"fragment\":\"…\"} record per hit, relevance-ordered (top hits per session merged by score). The session_id (partial match) selects one session, or, when empty, the window (hours_back, default 48; directory; or all: true). Sessions without an index are named in the meta record's not_indexed (run index_sessions first); a corrupt index is named in corrupt — neither is fatal."
+        description = "Total-recall MCP tool: full-text search (tantivy) across per-session shadow indexes as a compact JSON record array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"do_android_dream_of_electric_sheep\",\"query\":\"…\",\"scope\":\"…\",\"sessions_searched\":N,\"sessions_with_hits\":N,\"not_indexed\":[…],\"unmatched\":[…],\"corrupt\":[…]}, followed by one {\"type\":\"hit\",\"session_id\":\"…\",\"score\":F,\"ts\":\"…\",\"role\":\"…\",\"thinking\":bool,\"fragment\":\"…\"} record per hit, relevance-ordered (top hits per session merged by score). The session_id (partial match) selects one session, or, when empty, the window (hours_back, default 48; directory; or all: true). Sessions without an index are named in the meta record's not_indexed (run index_sessions first); a corrupt index is named in corrupt — neither is fatal."
     )]
     async fn do_android_dream_of_electric_sheep(
         &self,
@@ -910,7 +908,7 @@ impl TotalRecallServer {
     }
 
     #[tool(
-        description = "Total-recall MCP tool: profile a session as a JSONL record stream — a bare compact JSON array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"profile_session\",\"session_id\":\"…\",\"harness\":\"…\",\"file_size\":N,\"line_count\":N,\"first_ts\":\"…\",\"last_ts\":\"…\",\"role_counts\":{…},\"has_tantivy_index\":bool}, followed by one {\"type\":\"event\",\"line_number\":N,\"event_type\":\"…\",\"summary\":\"…\",\"gap_lines\":N} record per interesting event (Compaction, TodoCreate, TodoUpdate, TodoDelete, GitCommit, GitPush, GitTag, UserMessage)."
+        description = "Total-recall MCP tool: profile a session as a compact JSON record array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"profile_session\",\"session_id\":\"…\",\"harness\":\"…\",\"file_size\":N,\"line_count\":N,\"first_ts\":\"…\",\"last_ts\":\"…\",\"role_counts\":{…},\"has_tantivy_index\":bool}, followed by one {\"type\":\"event\",\"line_number\":N,\"event_type\":\"…\",\"summary\":\"…\",\"gap_lines\":N} record per interesting event (Compaction, TodoCreate, TodoUpdate, TodoDelete, GitCommit, GitPush, GitTag, UserMessage)."
     )]
     async fn profile_session(
         &self,
@@ -935,7 +933,7 @@ impl TotalRecallServer {
     }
 
     #[tool(
-        description = "Total-recall MCP tool: extract messages from a session as a JSONL record stream — a bare compact JSON array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"extract_messages\",\"session_id\":\"…\",\"harness\":\"…\",\"full\":bool,\"bounds\":{\"total_records\":N,\"offset\":N,\"limit\":N,\"max_bytes\":N,\"clamped_record_indices\":[…]}} carrying the paging inputs, followed by one {\"type\":\"message\",…} record per message (clamped by max_record_bytes, its window-relative index in bounds.clamped_record_indices when clamped). Output is capped (default most-recent-100, 8 MiB ceiling); page by offset, stepping by the records the response returned — the array's record count under the cap, the EOF marker's records_returned over it; the overflow file carries every record in the window."
+        description = "Total-recall MCP tool: extract messages from a session as a compact JSON record array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"extract_messages\",\"session_id\":\"…\",\"harness\":\"…\",\"full\":bool,\"bounds\":{\"total_records\":N,\"offset\":N,\"limit\":N,\"max_bytes\":N,\"clamped_record_indices\":[…]}} carrying the paging inputs, followed by one {\"type\":\"message\",…} record per message. max_record_bytes 0 disables clamping. Output is capped (default most-recent-100, 8 MiB ceiling); page by offset, stepping by the records the response returned — the array's data-record count under the cap, the EOF marker's records_returned over it; the overflow file carries every record in the window."
     )]
     async fn extract_messages(
         &self,
@@ -983,7 +981,7 @@ impl TotalRecallServer {
     }
 
     #[tool(
-        description = "Total-recall MCP tool: extract verbatim user messages from a session as a JSONL record stream — a bare compact JSON array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"extract_user_messages\",…,\"bounds\":{…}} carrying the paging inputs, followed by one {\"type\":\"message\",…} record per user message (injected synthetic records skipped; clamped by max_record_bytes). Output is capped (default most-recent-100, 8 MiB ceiling); page by offset, stepping by the records the response returned — the array's record count under the cap, the EOF marker's records_returned over it; the overflow file carries every record in the window."
+        description = "Total-recall MCP tool: extract verbatim user messages from a session as a compact JSON record array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"extract_user_messages\",…,\"bounds\":{…}} carrying the paging inputs, followed by one {\"type\":\"message\",…} record per user message (injected synthetic records skipped). max_record_bytes 0 disables clamping. Output is capped (default most-recent-100, 8 MiB ceiling); page by offset, stepping by the records the response returned — the array's data-record count under the cap, the EOF marker's records_returned over it; the overflow file carries every record in the window."
     )]
     async fn extract_user_messages(
         &self,
@@ -1037,7 +1035,7 @@ impl TotalRecallServer {
 
     #[tool(
         name = "extract_by_type",
-        description = "Total-recall MCP tool: raw extract of a session's entries filtered by type (user|assistant|tool|thinking, or \"all\") as a JSONL record stream — a bare compact JSON array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"extract_by_type\",\"session_id\":\"…\",\"harness\":\"…\",\"full\":bool,\"types\":[…],\"bounds\":{\"total_records\":N,\"offset\":N,\"limit\":N,\"max_bytes\":N,\"clamped_record_indices\":[…]}}, followed by one {\"type\":\"entry\",\"entry_type\":\"…\",\"ts\":\"…\",\"record\":{…}} record per entry — no summarization, clamped by max_record_bytes. Recovers data from large or damaged sessions. Over max_bytes the fitting-prefix array is followed by the EOF marker; the overflow file carries every entry in the window, one per line."
+        description = "Total-recall MCP tool: extract a session's entries filtered by type (user|assistant|tool|thinking|todo|compaction|questions, or \"all\") as a compact JSON record array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"extract_by_type\",\"session_id\":\"…\",\"harness\":\"…\",\"full\":bool,\"types\":[…],\"bounds\":{\"total_records\":N,\"offset\":N,\"limit\":N,\"max_bytes\":N,\"clamped_record_indices\":[…]},\"notes\":[…],\"window\":{…}}, followed by one {\"type\":\"entry\",\"entry_type\":\"…\",\"ts\":\"…\",\"record\":{…}} record per entry. Tool entries may carry tool_call_name, tool_call_input, and tool_calls. No summarization; max_record_bytes 0 disables clamping. Over max_bytes the fitting-prefix array is followed by the EOF marker; the overflow file carries every entry in the window, one per line."
     )]
     async fn extract_by_type(
         &self,
@@ -1142,7 +1140,7 @@ impl TotalRecallServer {
 
     #[tool(
         name = "summary_cache",
-        description = "Total-recall MCP tool: inspect a session's summary cache as a JSONL record stream — a bare compact JSON array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"summary_cache\",\"session_id\":\"…\",\"tail\":{…}|null} carrying the unsummarised tail (the first uncovered id and what a summarise from there would cost; null when everything is covered), followed by one {\"type\":\"block\",\"from_id\":…,…,\"part_file\":\"…\"} record per cached block (id ranges, user/assistant/tool/thinking counts, chars, token estimate, part file). A session with no blocks returns the meta record with tail and zero block records. Read-only: never calls the LLM, never writes. The session_id (partial match; empty = most recent) resolves first; an invalid or short legacy ledger is dropped as empty."
+        description = "Total-recall MCP tool: inspect a session's summary cache as a compact JSON record array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"summary_cache\",\"session_id\":\"…\",\"tail\":{…}|null} carrying the unsummarised tail (the first uncovered id and what a summarise from there would cost; null when everything is covered), followed by one {\"type\":\"block\",\"from_id\":…,…,\"part_file\":\"…\"} record per cached block (id ranges, user/assistant/tool/thinking counts, chars, token estimate, part file). A session with no blocks returns the meta record with tail and zero block records. Read-only: never calls the LLM. A malformed or short legacy ledger is dropped as empty."
     )]
     async fn summary_cache(
         &self,
@@ -1168,7 +1166,7 @@ impl TotalRecallServer {
 
     #[tool(
         name = "summarise_from",
-        description = "Total-recall MCP tool: summarise a session from an explicit 1-based message id, returning a JSONL record stream — a bare compact JSON array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"summarise_from\",\"session_id\":\"…\",\"from_id\":N}, followed by one {\"type\":\"section\",\"name\":\"part N: from_ts → to_ts (ids from..to)\",\"text\":\"…\"} record per composed part and the cache footer as a named section (name summary_cache). The guard: from_id must be the first unsummarised id — one past the last cached block's to_id, or 1 with no blocks — anything else is an error naming the expected id, so run summary_cache first. On success the messages from from_id to the session's end are summarised and stored as a new block; a tail that is already covered serves the cache without an LLM call. Uses the LLM vendor compiled in as the default (Mercury); the server has no provider selector."
+        description = "Total-recall MCP tool: summarise a session from an explicit 1-based message id, returning a compact JSON record array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"summarise_from\",\"session_id\":\"…\",\"from_id\":N}, followed by one {\"type\":\"section\",\"name\":\"part N: from_ts → to_ts (ids from..to)\",\"text\":\"…\"} record per composed part and the cache footer as a named section (name summary_cache). The guard: from_id must be the first unsummarised id — one past the last cached block's to_id, or 1 with no blocks — anything else is an error naming the expected id, so run summary_cache first. On success the messages from from_id to the session's end are summarised and stored as a new block; a tail that is already covered serves the cache without an LLM call. Uses the LLM vendor compiled in as the default (Mercury); the server has no provider selector."
     )]
     async fn summarise_from(
         &self,
@@ -1231,7 +1229,7 @@ impl TotalRecallServer {
 
     #[tool(
         name = "chat_with_mercury",
-        description = "Total-recall MCP tool: THE one-call key check — chat once with Mercury 3 and get the response, the speed and the tokens as a JSONL record stream: a bare compact JSON array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"chat_with_mercury\",\"model\":\"mercury-3\",\"max_tokens\":N}, followed by {\"type\":\"reply\",\"text\":\"…\",\"elapsed_s\":F,\"prompt_tokens\":N,\"completion_tokens\":N,\"total_tokens\":N,\"finish_reason\":\"…\"}. The key guard runs FIRST: INCEPTION_API_KEY missing or empty and the call is refused with the setup places named — the MCP environment block (docs/src/mcp-setup.md), export INCEPTION_API_KEY=… in the shell, or a .env at/above the working directory — and the request is never attempted. Params: message (required), max_tokens (default 4000, ceiling 32000), system (optional)."
+        description = "Total-recall MCP tool: THE one-call key check — chat once with Mercury 3 and get the response, the speed and the tokens as a compact JSON record array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"chat_with_mercury\",\"model\":\"mercury-3\",\"max_tokens\":N}, followed by {\"type\":\"reply\",\"text\":\"…\",\"elapsed_s\":F,\"prompt_tokens\":N,\"completion_tokens\":N,\"total_tokens\":N,\"finish_reason\":\"…\"}. The key guard runs FIRST: INCEPTION_API_KEY missing or empty and the call is refused with the setup places named — the MCP environment block (docs/src/mcp-setup.md), export INCEPTION_API_KEY=… in the shell, or a .env at/above the working directory — and the request is never attempted. Params: message (required), max_tokens (default 4000, ceiling 32000), system (optional)."
     )]
     async fn chat_with_mercury(
         &self,
@@ -1299,7 +1297,7 @@ impl TotalRecallServer {
 
     #[tool(
         name = "cache_delete_latest",
-        description = "Total-recall MCP tool: roll the summary cache back one block — the newest ledger row and its part file are deleted, then the rolled-back cache status is returned as the same JSONL record stream as summary_cache: a bare compact JSON array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"cache_delete_latest\",\"session_id\":\"…\",\"tail\":{…}|null} followed by one {\"type\":\"block\",…} record per surviving block. Call repeatedly to roll back several blocks. No blocks is a house-form error, not a no-op — an error never enters the record stream."
+        description = "Total-recall MCP tool: roll the summary cache back one block — the newest ledger row and its part file are deleted, then the rolled-back cache status is returned as the same compact JSON record array as summary_cache whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"cache_delete_latest\",\"session_id\":\"…\",\"tail\":{…}|null} followed by one {\"type\":\"block\",…} record per surviving block. Call repeatedly to roll back several blocks. No blocks is a house-form error, not a no-op — an error never enters the record stream."
     )]
     async fn cache_delete_latest(
         &self,
@@ -1339,7 +1337,7 @@ impl TotalRecallServer {
 
     #[tool(
         name = "he_said_she_said_they_did",
-        description = "Total-recall MCP tool: one full, per-session report answering what did we say and do — the surface for why/how/when/else and follow-ups — as a JSONL record stream: a bare compact JSON array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"he_said_she_said_they_did\",\"session_id\":\"…\",\"harness\":\"…\",\"period_first\":\"…\",\"period_last\":\"…\",\"messages\":N,\"compaction_points\":[…],\"cache_blocks\":[…],\"watermark\":N} (the period the report covers, the compaction-point locations as 1-based message ids, the summary-cache blocks and the high watermark — the first id a summarise_from may start at), followed by the report's records in section order: {\"type\":\"he_said\",\"ts\":\"…\",\"text\":\"…\"} for the user's messages verbatim (synthetic/injected parts skipped), {\"type\":\"she_said\",\"ts\":\"…\",\"text\":\"…\"} for the assistant's text parts only — explicitly not its thinking, explicitly not tool results — {\"type\":\"they_did\",\"ts\":\"…\",\"call\":\"…\"} for every action, kind-agnostic, each as call name + arguments with tool results excluded, and {\"type\":\"compaction_boundary\",\"message\":N,\"ts\":\"…\"} inline at the point it occurred. Read-only, no LLM call. The session_id (partial match; empty = most recent) selects the session; over max_bytes the fitting-prefix array is followed by the EOF marker and the overflow file carries every record."
+        description = "Total-recall MCP tool: one full, per-session report answering what did we say and do — the surface for why/how/when/else and follow-ups — as a compact JSON record array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"he_said_she_said_they_did\",\"session_id\":\"…\",\"harness\":\"…\",\"period_first\":\"…\",\"period_last\":\"…\",\"messages\":N,\"compaction_points\":[…],\"cache_blocks\":[…],\"watermark\":N} (the period the report covers, the compaction-point locations as 1-based message ids, the summary-cache blocks and the high watermark — the first id a summarise_from may start at), followed by the report's records in section order: {\"type\":\"he_said\",\"ts\":\"…\",\"text\":\"…\"} for the user's messages verbatim (synthetic/injected parts skipped), {\"type\":\"she_said\",\"ts\":\"…\",\"text\":\"…\"} for the assistant's text parts only — explicitly not its thinking, explicitly not tool results — {\"type\":\"they_did\",\"ts\":\"…\",\"call\":\"…\"} for every action, kind-agnostic, each as call name + arguments with tool results excluded, and {\"type\":\"compaction_boundary\",\"message\":N,\"ts\":\"…\"} inline at the point it occurred. Read-only, no LLM call. The session_id (partial match; empty = most recent) selects the session; over max_bytes the fitting-prefix array is followed by the EOF marker and the overflow file carries every record."
     )]
     async fn he_said_she_said_they_did(
         &self,
@@ -1386,7 +1384,7 @@ impl TotalRecallServer {
 
     #[tool(
         name = "prior_period_summary",
-        description = "Total-recall MCP tool: an orientation summary of a prior period of work as a JSONL record stream — a bare compact JSON array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"prior_period_summary\",\"session_id\":\"…\",…the timing map…} carrying the session, the hours_back window and the timing fields (total_time_s, the message/user counts, the todo opens/closes/events/writes/baseline, commits_in_period, the recent-session and rollout-table counts, and what the prompt byte budgets dropped), followed by one {\"type\":\"section\",\"name\":\"…\",\"text\":\"…\"} record per composed section in the deliberate order: recent_rollouts, plan_files, todo_log, commits, state_summary, goals_summary, compaction_footer, instructions, orientation_warning. The period is the work since the session's last compaction boundary — the work after that boundary; a session with no compaction points has no earlier period, so the summary covers the whole session up to now. Folds in the period's todo log (items opened and closed with timings, the state-change history, a churn note when items open faster than they close with the human's recent steers read into it; todowrite flushes are only readable on opencode — other harnesses say so), the commits made in the period, recent rollouts, and plan/todo files. Appends a compaction-points FYI footer and a fixed orientation warning: the summary does not attempt to show what was in-flight or the next steps — take stock and get your bearings before picking up the work. Makes two parallel LLM calls. Over max_bytes the fitting-prefix array is followed by the EOF marker; the overflow file carries every section, one per line."
+        description = "Total-recall MCP tool: an orientation summary of a prior period of work as a compact JSON record array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"prior_period_summary\",\"session_id\":\"…\",…the timing map…} carrying the session, the hours_back window and the timing fields (total_time_s, the message/user counts, the todo opens/closes/events/writes/baseline, commits_in_period, the recent-session and rollout-table counts, and what the prompt byte budgets dropped), followed by one {\"type\":\"section\",\"name\":\"…\",\"text\":\"…\"} record per composed section in the deliberate order: recent_rollouts, plan_files, todo_log, commits, state_summary, goals_summary, compaction_footer, instructions, orientation_warning. The period is the work since the session's last compaction boundary — the work after that boundary; a session with no compaction points has no earlier period, so the summary covers the whole session up to now. Folds in the period's todo log (items opened and closed with timings, the state-change history, a churn note when items open faster than they close with the human's recent steers read into it; todowrite flushes are only readable on opencode — other harnesses say so), the commits made in the period, recent rollouts, and plan/todo files. Appends a compaction-points FYI footer and a fixed orientation warning: the summary does not attempt to show what was in-flight or the next steps — take stock and get your bearings before picking up the work. Makes two parallel LLM calls. Over max_bytes the fitting-prefix array is followed by the EOF marker; the overflow file carries every section, one per line."
     )]
     async fn prior_period_summary(
         &self,
