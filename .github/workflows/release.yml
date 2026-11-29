@@ -81,8 +81,9 @@ jobs:
       # disturb the name match). A triple needs no `matching=` hint in the
       # user's config, and the aqua registry maps the same three fields.
       # The archive root holds the executable and the release's SKILL.md —
-      # the skill the `help` action serves; the install step copies it into
-      # the skills directory.
+      # the skill served by the `skill` CLI command or MCP `skill` tool; `help`
+      # serves the generated clap page. The install step copies it into the
+      # skills directory.
       - name: Stage archive
         run: |
           set -euo pipefail

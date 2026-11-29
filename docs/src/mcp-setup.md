@@ -1,6 +1,6 @@
 # MCP setup
 
-The binary runs as an MCP stdio server:
+The binary runs as an MCP JSON-RPC 2.0 stdio server:
 
 ```bash
 total-recall mcp
@@ -29,31 +29,29 @@ and exits 2.
 
 ### Pinning per harness (multi-harness setups)
 
-If you run several harnesses (OpenCode, Vibe/Mistral, Pi, Codex), do not point
-every MCP registration at one shared binary: a release that breaks one harness
-breaks them all at once, untested. Keep the CLI on PATH at the latest release
-for ad-hoc use (`total-recall --harness <name>` reads any store). For each
-harness's MCP, copy the binary that harness currently runs into its own config
-location, name it with the version (`total-recall-<version>`), and set `command`
-to the copy. Bump a harness deliberately: recopy the new version, repoint, and
-test that harness. A pinned harness can always check against the latest CLI to
-see whether it has fallen behind.
+If you run several harnesses (OpenCode, Vibe/Mistral, Pi, Codex), give each MCP
+registration its own binary path or symlink. OpenCode and Vibe can track a
+`latest` symlink; other harnesses can track a `0.21` patch-release symlink. This
+keeps each harness on an intentional release line while the CLI on `PATH`
+remains latest for ad-hoc use (`total-recall --harness <name>` reads any store).
+Bump a symlink target deliberately, then test that harness.
 
 ## Keep the server key as `total-recall`
 
-The MCP tool names derive from the server key — `total-recall_prior_period_summary`,
-`total-recall_list_sessions`, … — so a renamed server shows up in the agent's
-tool surface under the wrong identity.
+MCP publishes bare tool names such as `prior_period_summary` and
+`list_sessions`. A client may display a `total-recall_` prefix derived from the
+server key. Keep the key `total-recall` for consistent display.
 
 ## The environment block
 
 The registration snippet's environment block carries two entries:
 
 - `HARNESS` — which store this server is bound to.
-- `INCEPTION_API_KEY` — the Mercury key, for the LLM-backed tools. A spawned
-  server only finds a `.env` file relative to its working directory, which the
-  MCP client controls, not you. Alternatively export `INCEPTION_API_KEY` in the
-  shell that launches the client; the server inherits it.
+- `INCEPTION_API_KEY` — the Mercury key for `chat_with_mercury`,
+  `summarise_from`, and `prior_period_summary`. A `.env` is searched in the
+  working directory and its ancestors, but a spawned server's working directory
+  is client-controlled. Alternatively export `INCEPTION_API_KEY` in the shell
+  that launches the client; the server inherits it.
 
 The log-mining tools (`list_sessions`, `profile_session`, the three extraction
 tools, `index_sessions`,
@@ -106,14 +104,15 @@ INCEPTION_API_KEY = "sk_..."
 
 The MCP server constructs the default provider. `--provider` is a CLI flag and
 is not read by the `mcp` subcommand: a server that needs Mistral is not a
-supported configuration, and a vendor-free build answers the two LLM-backed
+supported configuration, and a vendor-free build answers the three LLM-backed
 tools with an error naming the feature to rebuild with — see
 [Configuration](configuration.md#build-features).
 
 ## Confirming the binding
 
 The `harness` tool is the cheapest check that a registration is right: it
-returns the bound harness as JSON. If a tool answers "No sessions found", the
-`HARNESS` value is the first thing to check, then the store root — a root
-override in the environment is honoured here exactly as it is on the CLI, see
+returns a bare compact record array whose meta record is
+`{"type":"meta","tool":"harness","harness":"…"}`. If a tool answers "No
+sessions found", check `HARNESS` first, then the store root — a root override in
+the environment is honoured exactly as it is on the CLI; see
 [Configuration](configuration.md#storage-root-overrides).

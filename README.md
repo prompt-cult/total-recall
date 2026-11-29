@@ -76,99 +76,50 @@ diagnosable.
 
 ### Bounded extraction — `extract_messages` / `extract_user_messages`
 
-Both return a JSON envelope, never a bare array, so a large session can never
-exceed what an MCP client can hold:
+Both MCP tools return a bare compact JSON array. Element 0 is a `type=meta`
+record; later elements are `type=message` records. Defaults are `limit` 100
+(maximum 1000) and `max_bytes` 8 MiB. Omit `offset` for the most recent page;
+set a 0-based `offset` to page forward.
 
-```json
-{ "session_id": "…", "harness": "vibe", "full": false,
-  "bounds": { "total_records": 7525, "returned_records": 100, "offset": 7425,
-              "limit": 100, "next_offset": null, "truncated": true,
-              "truncation_reason": "record_limit", "max_bytes": 8388608,
-              "bytes": 153220, "clamped_record_indices": [],
-              "notice": "TRUNCATED: returned records 7425..7525 of 7525 …" },
-  "messages": [ … ] }
-```
+The meta record carries `total_records`, `offset`, `limit`, `max_bytes`, and
+`clamped_record_indices`. There is no `next_offset`: advance by the number of
+returned data records, or by the EOF marker's `records_returned` after an
+overflow. `max_record_bytes: 0` disables per-record clamping; otherwise it
+accepts `1..=8388608` bytes.
 
-`extract_user_messages` is identical with `user_messages` in place of
-`messages`. Defaults: `limit` 100 (max 1000), `max_bytes` 8 MiB (a hard
-ceiling, ~2× headroom under typical client limits), `max_record_bytes`
-256 KiB per-record clamp. Omit `offset` for the most recent `limit` (a tail
-window); pass `offset` (from `0`) and follow `bounds.next_offset` to page the
-whole session in bounded chunks. `truncated` and `notice` always state when
-output was cut and why (`record_limit` / `byte_cap` / `record_clamp`); an
-empty result window (an empty session, or paging past the end) never signals
-truncation. The payload is emitted as compact JSON and bounding is computed
-on the same compact serialization that is emitted, so the contract holds
-exactly. When even one record cannot fit under the budget (fix: raise
-`max_bytes` or enable the clamp) the tool emits a descriptive error instead
-of silently breaking the cap.
+When the array would exceed `max_bytes`, the never-torn fitting prefix is
+followed by an `--- [EOF-TRUNCATED] ---` marker naming a mode-600 pure-JSONL
+overflow file containing every selected record. The CLI has its own stream
+rules: extraction is unbounded unless `--limit` or `--max-bytes` is supplied.
 
-### `extract_by_type` — raw recovery dump
+### `extract_by_type` — recovery records
 
-A pure read of the raw rollout store for recovering data from large, partially
-corrupt, or poisoned sessions. Selects entries by type — `user`, `assistant`,
-`tool`, `thinking`, individually, in combination, or `"all"` — and emits one
-record per line with no summarization or aggregation:
+Select `user`, `assistant`, `tool`, `thinking`, `todo`, `compaction`,
+`questions`, individually, in combination, or `"all"`.
 
-```
-# {"session_id":"…","harness":"vibe","types":["user","tool"],"bounds":{…}}
-user,2026-09-15T09:59:55Z,{"role":"user","content":"…","injected":false}
-tool,2026-09-15T10:00:02Z,{"role":"tool","content":"…"}
-```
+MCP `extract_by_type` returns a meta record followed by `type=entry` records
+(`entry_type`, timestamp, and source record). The CLI `extract-by-type`
+instead emits only raw `type,timestamp,json` lines, with no `#` header and no
+`# TRUNCATED` trailer; notices go to stderr. Both surfaces use the same
+selection and bounding parameters. Injected user records are skipped by
+default; pass `include_injected: true` (MCP) or `--include-injected` (CLI) to
+include them.
 
-Line 1 is a `#`-prefixed JSON header carrying the same `bounds` envelope
-(including `next_offset` and a truncation notice). Each record line is
-`type,timestamp,json`: `timestamp` is ISO8601 (or a unix epoch, or `0` when
-absent); `json` is the source record serialized compactly, so embedded
-newlines are escaped and the one-record-per-line invariant always holds. On
-truncation a final `# TRUNCATED: …` line is appended. The stable prefix lets
-callers filter and re-merge with standard Unix tools (`awk -F, '$1=="user"'`,
-`jq -R 'fromjson'`, `sort -t, -k2`). Output is bounded by the same `limit` /
-`offset` / `max_bytes` / `max_record_bytes` parameters as bounded extraction
-(with the same exact contract and error behavior). Injected (synthetic) user
-records are skipped by default; pass `include_injected: true` (MCP) or
-`--include-injected` (CLI) to include them — the record itself carries the
-`injected` flag either way. When even one record cannot fit under the budget,
-the tool emits a descriptive error (raise `max_bytes` or enable the clamp).
-For vibe the records are the byte-faithful source lines re-parsed from
-`messages.jsonl`; other harnesses derive entries from the normalized message
-stream.
+Legacy Vibe sessions re-parse native `messages.jsonl` records. Unified Vibe
+sessions use the normalized replay projection; other harnesses derive entries
+from the normalized message stream.
 
-### Question/answer pairs — `extract-by-type --type questions`
+### Question/answer pairs — `extract_by_type` with `questions`
 
-`extract_qa_pairs` is retired: the pairs come from `extract-by-type --type
-questions` now. The question/answer pairs from sessions where the harness
-asked through a question tool — the question text, its header and options
-where the format carries them, paired with the answers the user picked or
-typed, chronologically:
+`extract_qa_pairs` is retired. Use MCP `extract_by_type` with
+`types: ["questions"]`, or CLI `extract-by-type --type questions`. The result
+contains the question text, header and options where available, paired with
+the answers the user selected or typed. Unanswered or cancelled questions
+produce no pair; harnesses without question tools simply produce no entries.
 
-```
-=== ses_ee8e8f72 (opencode)
---- QA 1 (2026-10-12T08:15:04Z)
-HEADER: Branch
-OPTIONS:
-  - main — the trunk, release when green
-  - feature — cut a branch instead
-ANSWERS:
-  - main
-```
-
-For opencode the pairs are read store-side from the `question` tool parts
-(`state.input.questions`), the picks under `state.metadata.answers` and the
-tool result output as fallback. For vibe, `ask_user_question` arguments'
-questions are paired with the following `tool_result` output's answers by
-`tool_call_id`. A question that was never answered, or whose prompt was
-cancelled, yields no pair. Harnesses without question tools report no
-sections, never an error.
-
-MCP tool. Session selection follows the window tools: `session_id` (partial
-match) selects one session; empty works the `hours_back` window (default 48,
-`0` = omitted) with an optional `directory` substring, and `all: true` is
-the explicit whole-store opt-in. In window mode sessions are ordered
-most-recent-first, one section each for the sessions that have pairs, the
-scanned count stated in the header. Each session's section carries at most
-the most recent 100 pairs with the held-back count stated, and the report is
-flood-capped at `max_bytes` like every other one.
+This is a session-scoped extraction: `session_id` selects one session and
+`full` controls whether the whole session or only the post-compaction slice is
+read. There is no multi-session window mode.
 
 ### `index_sessions` / `index` — tantivy shadow indexes
 
@@ -177,8 +128,8 @@ Builds or refreshes a full-text index per session using
 message stream of any harness. One document per message that carries text:
 `content` and `thinking` are both indexed; `session_id`, `role`,
 `timestamp`, and the message sequence number are stored for display. For
-OpenCode, `reasoning` parts become the message's `thinking` text (synthetic
-reasoning skipped); other harnesses currently have no thinking content.
+OpenCode `reasoning`, unified Vibe reasoning, and Pi `thinking` are indexed.
+Codex encrypted reasoning is skipped.
 
 The index lives in a shadow folder next to the session store, never inside
 it:
@@ -187,6 +138,8 @@ it:
 |---------|-------------|
 | opencode | `~/.local/share/opencode/.tantivy/` |
 | vibe | `~/.vibe/logs/.tantivy/` |
+| codex | `~/.codex/.tantivy/` |
+| pi | `~/.pi/agent/.tantivy/` |
 
 Each session gets `<shadow root>/<session_id>/`, plus a
 `total-recall-meta.json` marker (`session_id`, `doc_count`, `built_at`).
@@ -278,7 +231,8 @@ it (each also a CLI subcommand: `summary-cache`, `summarise-from`,
 - **`summary_cache`** — read-only introspection: the cached blocks with their
   id ranges, type counts, chars and token estimates, plus the **tail** (the
   first unsummarised id and what a summarise from there would cost), or
-  `tail: null` when everything is covered. Never calls the LLM, never writes.
+  `tail: null` when everything is covered. Never calls the LLM. A malformed
+  disposable ledger is dropped as empty.
 - **`summarise_from`** (`session_id` + `from_id`) — summarise from an explicit
   id. The guard: `from_id` must be the first unsummarised id (one past the
   last block's `to_id`, or `1` with no blocks) — anything else is an error
@@ -319,20 +273,18 @@ the store holds), and breadth is an explicit opt-in — never a default, never
 a silent clamp.
 
 - **Session tools** (`profile_session`, `extract_messages`,
-  `extract_user_messages`, `extract_by_type`,
-  `prior_period_summary`, `he_said_she_said_they_did`): `session_id` partial match; empty = the
+  `extract_user_messages`, `extract_by_type`, `summary_cache`,
+  `summarise_from`, `cache_delete_latest`, `prior_period_summary`,
+  `he_said_she_said_they_did`): one `session_id` partial match; empty = the
   most recent session.
-- **Window tools** (`list_sessions`,
-  `index_sessions`,
-  `do_android_dream_of_electric_sheep`): `session_id`
-  selects explicitly; when empty the tool works its window — `hours_back`
-  (a window in hours, `1` or more) and optionally `directory`. `0` means
-  "omitted", so it takes the tool's default window — never the whole store.
-  `all: true` (the explicit whole-store opt-in) combined with a real
-  `hours_back` is rejected as the contradiction it is. Every rejection names
-  the cheap forms — the error is the documentation. The same rule governs
-  every numeric input: `limit` above 1000, a `max_bytes` above the 8 MiB
-  ceiling, a 0-based `line`/`start`, and an empty search query.
+- **Listing/window tools** (`list_sessions`): `hours_back` and optional
+  `directory`; `all: true` is the whole store. `index_sessions` and search
+  additionally accept one `session_id`; when empty they use their window.
+  `0` means the tool's default window, never the whole store. `all: true`
+  combined with a real `hours_back` is rejected. Every rejection names the
+  cheap forms. The same rule governs numeric input: `limit` above 1000, a
+  `max_bytes` above the 8 MiB ceiling, a `line`/`start` below 1, and an empty
+  search query.
 - Unknown parameters are rejected by name — a typo is a silently unscoped
   call otherwise — and every served schema states the bounds the handlers
   enforce (`minimum`, `maximum`).
@@ -412,6 +364,8 @@ CLI: `total-recall --harness <h> --session <id> prior-period-summary [--provider
 |------|---------|---------------------------|----------|
 | Mistral Vibe | JSONL (`~/.vibe/logs/session/`) | [gist: mistral-vibe-chat-history](https://gist.github.com/simbo1905/b79ba81f637e9e235d55e4853e3dc299) | Yes |
 | OpenCode | SQLite (`~/.local/share/opencode/`) | [simbo1905/opencode-chat-history](https://github.com/simbo1905/opencode-chat-history) | Yes (`--harness opencode`) |
+| Codex | JSONL (`~/.codex/sessions/`) | native rollout store | Yes (`--harness codex`) |
+| Pi | JSONL (`~/.pi/agent/sessions/`) | native rollout store | Yes (`--harness pi`) |
 
 ## Compaction prompt research
 
@@ -448,7 +402,8 @@ file.
 
 | Tool | Vendor-free build | Default build |
 |------|-------------------|---------------|
-| `list_sessions`, `profile_session`, `extract_messages`, `extract_user_messages`, `extract_by_type`, `index_sessions`, `do_android_dream_of_electric_sheep`, `summary_cache`, `cache_delete_latest`, `he_said_she_said_they_did` | works | works |
+| `list_sessions`, `profile_session`, `extract_messages`, `extract_user_messages`, `extract_by_type`, `index_sessions`, `do_android_dream_of_electric_sheep`, `summary_cache`, `cache_delete_latest`, `he_said_she_said_they_did`, `harness`, `help`, `skill`, `line_histogram` | works | works |
+| `chat_with_mercury` (MCP), `chat` (CLI) | registered; returns an error naming the missing feature | calls Mercury |
 | `summarise_from` (MCP), `summarise-from` (CLI) | registered; the guard and a covered tail serve the cache with no LLM call, a real summarise returns an error naming the missing feature | calls Mercury only when there is something new to summarise, or `--provider mistral` |
 | `prior_period_summary` (MCP), `prior-period-summary` (CLI) | registered; returns an error naming the missing feature | calls Mercury, or `--provider mistral` |
 
@@ -472,6 +427,11 @@ unreachable without a vendor constructor.
 
 ## Usage
 
+CLI output is command-specific: `list` and `profile` default to human-readable
+text; `list --markdown` and `user-messages --markdown` select Markdown;
+`--json` selects JSON where supported. `extract-by-type` always emits raw
+`type,timestamp,json` lines and ignores the presentation flags.
+
 ```bash
 cargo build --release
 B=./target/release/total-recall
@@ -479,7 +439,8 @@ B=./target/release/total-recall
 # Version (matches the Cargo package / release tag)
 $B --version
 
-# List rollouts for a harness (--harness is required; vibe | opencode)
+# List rollouts for a harness (--harness is required; vibe | opencode | codex | pi;
+# mistral-vibe is an alias for vibe)
 $B --harness vibe list
 
 # Profile: counts, compaction markers, interesting events (cache is on by default)
@@ -518,8 +479,10 @@ $B --harness opencode do-android-dream-of-electric-sheep --query 'compaction' --
 $B --harness vibe --session 4836855e --provider mistral recall
 ```
 
-Requires `INCEPTION_API_KEY` in `.env` (see `.env.template`).
-For `--provider mistral`, set `MISTRAL_API_KEY` instead. A vendor-free build
+Mercury-backed commands (`chat`, uncached `summarise-from`, and
+`prior-period-summary` / `recall` / `compact`) require `INCEPTION_API_KEY` in the
+environment or a `.env` at or above the working directory. For
+`--provider mistral`, set `MISTRAL_API_KEY` instead. A vendor-free build
 (`--no-default-features`) needs neither — see [Build features](#build-features).
 
 ## Environment: storage-root overrides and the sandbox guard
@@ -535,6 +498,8 @@ resolves to nothing usable is an error, never a silent fall-back to `$HOME`.
 |---------|---------|--------------|
 | vibe | `TOTAL_RECALL_VIBE_ROOT` (or `TOTAL_RECALL_MISTRAL_VIBE_ROOT`) | `~/.vibe/logs/session/` |
 | opencode | `TOTAL_RECALL_OPENCODE_ROOT` | `~/.local/share/opencode/opencode.db` (a directory also works; `opencode.db` inside it is used) |
+| codex | `TOTAL_RECALL_CODEX_ROOT` | `~/.codex/sessions/` |
+| pi | `TOTAL_RECALL_PI_ROOT` | `~/.pi/agent/sessions/` |
 
 Three vibe store layouts are read, side by side:
 
@@ -569,32 +534,28 @@ live sessions.
 
 ## MCP server
 
-The binary runs as an MCP stdio server exposing `harness`, `list_sessions`
-(with optional `hours_back`/`directory` bounds and a `has_tantivy_index`
-flag), `profile_session` (the on-by-default cache; `cache: false` to recompute), `extract_messages`,
-`extract_user_messages`, `extract_by_type`,
-`summary_cache`, `summarise_from`,
-`cache_delete_latest`, `index_sessions`,
-`do_android_dream_of_electric_sheep`, `prior_period_summary`,
-`line_histogram`, `he_said_she_said_they_did`, `help`:
+The binary runs as an MCP JSON-RPC 2.0 stdio server exposing `harness`,
+`skill`, `help`, `list_sessions`, `profile_session`, `extract_messages`,
+`extract_user_messages`, `extract_by_type`, `summary_cache`,
+`summarise_from`, `chat_with_mercury`, `cache_delete_latest`,
+`index_sessions`, `do_android_dream_of_electric_sheep`,
+`prior_period_summary`, `line_histogram`, and
+`he_said_she_said_they_did`.
 
-Every tool is session-scoped through a `session_id` parameter (partial match,
-empty = most recent) except the window tools, which take a `hours_back`
-window instead (a window in hours, 1 or more; `list_sessions` defaults to
-240 hours = 10 days; `all: true` opts into the whole store). The generated
-schemas are the parameter authority: `tools/list` for the MCP tools,
-`--help` for the CLI.
+`help`, `skill`, and `line_histogram` return text. Record-shaped tools return
+a bare compact JSON array whose first element is a `type=meta` record.
+Session tools take one `session_id`; listing/index/search tools take a window
+when it is empty; `harness`, `help`, `skill`, `line_histogram`, and
+`chat_with_mercury` need no session. The generated schemas are the parameter
+authority: `tools/list` for MCP and `--help` for the CLI.
 
-**Flood control.** Every response that can overflow the caller's context is
-capped at `max_bytes` (default 16,384) — the mechanism is generic, not a
-fixed tool list. An overflowing response is written whole to a private file
-under the user's temp directory (`$TMPDIR/total-recall/`, mode 600); the
-returned text is cut at a line boundary (JSON responses are never torn —
-the marker returns alone) and ends with a line-oriented EOF marker naming
-the tool, the byte and line counts, the full file's path, and the 24-hour
-prune policy. The marker carries the file's line histogram (the vendored
-`line_histogram.awk`), and the `line_histogram` tool pages any file by line
-range — so nothing is lost and nothing floods a context window.
+**Flood control.** Record-shaped tools default to `max_bytes` 16,384; bounded
+extraction defaults to 8 MiB. An overflowing record response is written whole
+to a mode-600 pure-JSONL file under `$TMPDIR/total-recall/`. The returned text
+keeps the never-torn array prefix and appends an EOF marker naming the tool,
+counts, full path, and 24-hour prune policy. Text-path tools (`help`, `skill`,
+`line_histogram`) overflow to a text file. The marker carries the file's line
+histogram, and MCP `line_histogram` can inspect any file by path.
 
 **Bounded prompts.** The two LLM prompts the recall path sends are byte-bounded
 on the way in, on the same principle: the newest context is kept, the oldest
@@ -614,9 +575,9 @@ parameter; the `harness` tool reports the bound value. If the harness is
 unset or unknown the server refuses to start: it prints the reason to stdout
 and stderr and exits 2.
 
-Keep the server key/name as `total-recall`: the MCP tool names derive from
-it (`total-recall_prior_period_summary`, …), so a renamed server shows up in the
-agent's tool surface under the wrong identity.
+MCP publishes bare names such as `prior_period_summary`. A client may display a
+`total-recall_` prefix derived from the registration key; keep the server key
+`total-recall` for consistent display.
 
 Register it in Mistral Vibe (`~/.vibe/config.toml`):
 
@@ -644,10 +605,11 @@ Register it in OpenCode (`~/.config/opencode/opencode.jsonc`):
 }
 ```
 
-The snippets carry `INCEPTION_API_KEY` because the spawned server only finds
-a `.env` file relative to its working directory — which the MCP client
-controls, not you. Alternatively export `INCEPTION_API_KEY` in the shell that
-launches the client; the server inherits it.
+The snippets carry `INCEPTION_API_KEY` because a spawned server's working
+directory is client-controlled. A `.env` is searched in that directory and its
+ancestors, but the environment block is the reliable route. Alternatively
+export `INCEPTION_API_KEY` in the shell that launches the client; the server
+inherits it.
 
 ## Operations
 
@@ -666,11 +628,10 @@ launches the client; the server inherits it.
   Rebuild with `cargo build --release --features mercury`, or keep the
   vendor-free build and use the log-mining tools, which need no key.
 
-- **401 "Incorrect API key" from `prior_period_summary`** — the MCP
-  server's environment block is missing `INCEPTION_API_KEY`. List/profile
-  work without it (no LLM call); Mercury calls fail. Add the key to the
-  snippet's environment (see MCP server above) or export it in the launching
-  shell.
+- **401 "Incorrect API key" from an LLM-backed tool** — the MCP server's
+  environment block is missing `INCEPTION_API_KEY`. `chat_with_mercury`,
+  `summarise_from`, and `prior_period_summary` need it; list/profile/extract,
+  index/search, `skill`, `help`, and `line_histogram` do not.
 
 ## Setup
 
@@ -678,9 +639,9 @@ launches the client; the server inherits it.
 2. Copy `.env.template` to `.env` and fill in your key (build-from-source CLI path; MCP servers get the key from their registration snippet's environment instead)
 3. `cargo build --release` and use the CLI above
 
-Steps 1–2 are only needed for the LLM-backed tools (`prior-period-summary`).
-Every log-mining tool works from a
-vendor-free build with no key at all.
+Steps 1–2 are only needed for Mercury-backed `chat`, uncached
+`summarise-from`, and `prior-period-summary` / `recall` / `compact`. Every
+log-mining tool and `skill` work from a vendor-free build with no key.
 
 <!-- BEGIN: distribution (ticket 452) -->
 ## Install a release binary
@@ -689,9 +650,9 @@ Prebuilt archives ship on every tagged release. Asset names are
 `total-recall_<version>_<target-triple>.tar.gz` — for example
 `total-recall_0.7.0_x86_64-unknown-linux-gnu.tar.gz` — and each archive holds
 the `total-recall` executable and the release's `SKILL.md` at its root. The
-binary goes on your `PATH`; the skill goes into the skills directory
-(`~/.config/opencode/skills/total-recall/SKILL.md`) — the `help` action serves
-it from there.
+The binary goes on your `PATH`; the skill goes into the skills directory
+(`~/.config/opencode/skills/total-recall/SKILL.md`). The `skill` CLI command or
+MCP `skill` tool serves it; `help` returns the generated CLI help page.
 
 ### mise
 
@@ -744,12 +705,12 @@ install -m 0644 SKILL.md "${HOME}/.config/opencode/skills/total-recall/SKILL.md"
 ```
 
 Substitute the triple for your platform: `aarch64-apple-darwin`,
-`x86_64-apple-darwin`, `x86_64-unknown-linux-gnu`, or
+`x86_64-apple-darwin`, `x86_64-pc-windows-msvc`, `x86_64-unknown-linux-gnu`, or
 `aarch64-unknown-linux-gnu`.
 
 ### Verifying a download
 
-Every release carries a `SHA256SUMS` over all four archives, one line each,
+Every release carries a `SHA256SUMS` over all five archives, one line each,
 `<64 hex digits>` then two spaces then the bare asset filename. `sha256sum
 --check SHA256SUMS` verifies them all; `--ignore-missing` verifies only the
 archives you downloaded. mise reads the same file automatically. The archives

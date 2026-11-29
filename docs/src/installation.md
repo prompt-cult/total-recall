@@ -1,9 +1,8 @@
 # Installation
 
-Three routes, in order of how much they assume: a release binary fetched by a
-version manager, a release binary you download by hand, or a build from
-source. All three produce the same executable, `total-recall`, at the archive
-root.
+Three routes: a release binary fetched by a version manager, a release binary
+downloaded by hand, or a build from source. Every release archive contains the
+`total-recall` executable and the release's `SKILL.md` at its root.
 
 ## mise
 
@@ -11,19 +10,14 @@ root.
 mise use github:prompt-cult/total-recall
 ```
 
-mise selects the archive for your OS and CPU by reading the triple out of the
-asset name, so the same line installs the right binary on macOS arm64, macOS
-x86_64, Linux x86_64 and Linux arm64. It also fetches the release's
-`SHA256SUMS` and verifies the download against it.
-
-> The older `mise use ubi:prompt-cult/total-recall` spelling still resolves,
-> but mise has deprecated the ubi backend in favour of the `github:` backend.
+mise selects the archive for the OS and CPU from its target triple and verifies
+it against the release's `SHA256SUMS`. The older `mise use
+ubi:prompt-cult/total-recall` spelling still resolves, but the `github:` backend
+is preferred.
 
 ## aqua
 
-aqua resolves assets through a registry entry rather than by inspecting
-release names, so it needs a `registry.yaml` mapping this project's assets. The
-asset layout below is what such an entry targets:
+aqua needs a registry mapping for the release asset layout:
 
 ```yaml
 packages:
@@ -39,54 +33,44 @@ packages:
       linux: unknown-linux-gnu
 ```
 
-`aqua g -i prompt-cult/total-recall` works once that entry is in a registry
-aqua is configured to read.
-
 ## Plain download
 
-Prebuilt archives ship on every tagged release. Asset names are
-`total-recall_<version>_<target-triple>.tar.gz` — for example
-`total-recall_0.7.0_x86_64-unknown-linux-gnu.tar.gz` — and each archive holds
-the `total-recall` executable and the release's `SKILL.md` at its root.
+Archives are named `total-recall_<version>_<target-triple>.tar.gz`.
 
 ```bash
-VERSION=0.7.0
-curl -fsSLO "https://github.com/prompt-cult/total-recall/releases/download/v${VERSION}/total-recall_${VERSION}_x86_64-unknown-linux-gnu.tar.gz"
+VERSION=0.28.2
+TRIPLE=aarch64-apple-darwin
+curl -fsSLO "https://github.com/prompt-cult/total-recall/releases/download/v${VERSION}/total-recall_${VERSION}_${TRIPLE}.tar.gz"
 curl -fsSLO "https://github.com/prompt-cult/total-recall/releases/download/v${VERSION}/SHA256SUMS"
 sha256sum --check --ignore-missing SHA256SUMS
-tar -xzf "total-recall_${VERSION}_x86_64-unknown-linux-gnu.tar.gz"
+tar -xzf "total-recall_${VERSION}_${TRIPLE}.tar.gz"
 install -m 0755 total-recall /usr/local/bin/
 mkdir -p "${HOME}/.config/opencode/skills/total-recall"
 install -m 0644 SKILL.md "${HOME}/.config/opencode/skills/total-recall/SKILL.md"
 ```
 
-The skill lands in the skills directory — the `help` action serves it from
-there, and OpenCode loads it as the `total-recall` skill.
+The `skill` CLI command or MCP `skill` tool serves the installed skill. `help`
+returns the generated CLI help page.
 
-Substitute the triple for your platform: `aarch64-apple-darwin`,
-`x86_64-apple-darwin`, `x86_64-unknown-linux-gnu`, or
+Target triples are `aarch64-apple-darwin`, `x86_64-apple-darwin`,
+`x86_64-pc-windows-msvc`, `x86_64-unknown-linux-gnu`, and
 `aarch64-unknown-linux-gnu`.
 
 ### Verifying a download
 
-Every release carries a `SHA256SUMS` over all four archives, one line each,
-`<64 hex digits>` then two spaces then the bare asset filename. `sha256sum
---check SHA256SUMS` verifies them all; `--ignore-missing` verifies only the
-archives you downloaded. mise reads the same file automatically. The archives
-are built reproducibly, so a given source tree always yields the same digest.
+Every release carries `SHA256SUMS` over all five archives, one
+`<64 hex digits>  <asset filename>` line per archive. `sha256sum --check
+SHA256SUMS` verifies a complete download; `--ignore-missing` verifies only the
+archives present. mise reads the same file automatically.
 
 ## Build from source
-
-Requires a stable Rust toolchain. The default build compiles both LLM vendors
-and needs an Inception API key for the LLM-backed tools:
 
 ```bash
 cargo build --release
 ./target/release/total-recall --version
 ```
 
-For a vendor-free build — no API key, no LLM calls, every log-mining tool
-working — see [Configuration](configuration.md#build-features):
+For a vendor-free build with no LLM calls or API key:
 
 ```bash
 cargo build --release --no-default-features
@@ -94,28 +78,23 @@ cargo build --release --no-default-features
 
 ## API key
 
-The key is only needed by the LLM-backed tools (`prior_period_summary` /
-`prior-period-summary`). Get one from
-[https://platform.inceptionlabs.ai](https://platform.inceptionlabs.ai), then
-either:
+`INCEPTION_API_KEY` is needed only by Mercury-backed `chat`, uncached
+`summarise-from`, and `prior-period-summary` / `recall` / `compact`. Get one at
+<https://platform.inceptionlabs.ai>.
 
-- copy `.env.template` to `.env` and fill it in — the build-from-source CLI
-  path, since the CLI reads `.env` relative to its working directory; or
-- put the key in the MCP registration snippet's environment block, which is
-  what an MCP server actually reads: see [MCP setup](mcp-setup.md).
+Supply it through the environment/MCP environment block, or a `.env` in the
+working directory or an ancestor. A spawned server's working directory is
+client-controlled, so the registration environment block is the reliable route.
+Only a default build loads `.env`.
 
-A `.env` file is only loaded by a default build, and only relative to the
-process's working directory. A spawned MCP server's working directory is
-chosen by the client, not by you, so the environment block is the reliable
-route for a server.
-
-For `--provider mistral`, set `MISTRAL_API_KEY` instead.
+For CLI `--provider mistral`, set `MISTRAL_API_KEY` instead. Log mining,
+`skill`, `help`, and `line_histogram` need no key.
 
 ## Requirements
 
-- Rust toolchain (stable), for building from source
-- `INCEPTION_API_KEY` in the environment or `.env`, for the LLM-backed tools on a default build
-- Optional: `MISTRAL_API_KEY`, for `--provider mistral`
-- `sqlite3` on `PATH` only for the [store-vacuum runbook](operations/opencode-store-vacuum.md)
+- Stable Rust toolchain, only for building from source
+- `INCEPTION_API_KEY` for Mercury-backed tools on a default build
+- Optional `MISTRAL_API_KEY` for CLI `--provider mistral`
+- `sqlite3` only for the store-vacuum runbook
 
 Licensed `MIT OR Apache-2.0`.
