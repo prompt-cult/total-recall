@@ -116,6 +116,31 @@ fn unified_read_returns_dialogue() {
 }
 
 #[test]
+fn unified_journal_call_identity_survives_public_entry_output() {
+    let root = common::scratch::scratch("vibe_unified_identity");
+    create_unified_store(&root, UUID);
+    let ad = VibeAdapter::with_root(&*root);
+    let entries = ad.read_session_entries(UUID, true, false).expect("entries");
+    let call = entries
+        .iter()
+        .find(|entry| {
+            entry.entry_type == "assistant"
+                && entry.record["tool_calls"]
+                    .as_array()
+                    .is_some_and(|calls| !calls.is_empty())
+        })
+        .expect("assistant tool call entry");
+    assert!(call.record.get("tool_calls_summary").is_none());
+    assert!(
+        call.record["tool_calls"][0]
+            .as_str()
+            .is_some_and(|summary| summary.starts_with("todowrite(")),
+        "{}",
+        call.record
+    );
+}
+
+#[test]
 fn unified_profile_reports_real_counters() {
     let root = common::scratch::scratch("vibe_unified_profile");
     create_unified_store(&root, UUID);

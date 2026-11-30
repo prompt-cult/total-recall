@@ -128,6 +128,7 @@ fn record_to_message(record: &serde_json::Value) -> Option<RolloutMessage> {
         content,
         thinking,
         tool_calls_summary,
+        tool_call_input: None,
         timestamp,
         injected: false,
     })

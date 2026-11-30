@@ -90,7 +90,8 @@ accepts `1..=8388608` bytes.
 When the array would exceed `max_bytes`, the never-torn fitting prefix is
 followed by an `--- [EOF-TRUNCATED] ---` marker naming a mode-600 pure-JSONL
 overflow file containing every selected record. The CLI has its own stream
-rules: extraction is unbounded unless `--limit` or `--max-bytes` is supplied.
+rules: extraction is unbounded unless `--limit` or `--max-bytes` is supplied;
+`--max-record-bytes` independently clamps each record.
 
 ### `extract_by_type` — recovery records
 
@@ -107,7 +108,23 @@ include them.
 
 Legacy Vibe sessions re-parse native `messages.jsonl` records. Unified Vibe
 sessions use the normalized replay projection; other harnesses derive entries
-from the normalized message stream.
+from the normalized message stream. Public message and entry records omit the
+internal `tool_calls_summary` field. Non-empty assistant call summaries move to
+the public `tool_calls` field; `extract_by_type` tool entries also carry
+`tool_call_name` and `tool_call_input`.
+
+For current OpenCode v2 tool states, text items in `state.content[]` are
+preserved verbatim and file items are preserved as compact JSON objects, joined
+in source order with newlines. Legacy `state.output` remains the fallback.
+OpenCode tool records carry native `state.input` as `tool_call_input`; adapters
+without native input retain the summary-derived string fallback.
+
+Exact tool input and result fidelity requires `max_record_bytes: 0`. A positive
+per-record clamp can truncate extracted content; `extract_by_type` emits valid
+JSON, using an `_truncated: true` object preview when the cap can hold the marker
+and a smaller valid JSON preview otherwise. Byte-cap overflow alone does not
+clamp records: the JSONL overflow file carries every selected record after any
+explicit per-record clamp.
 
 ### Question/answer pairs — `extract_by_type` with `questions`
 

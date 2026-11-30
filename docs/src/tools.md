@@ -60,10 +60,32 @@ contains `total_records`, `offset`, `limit`, `max_bytes`, and
 `clamped_record_indices`. It does not contain `next_offset`. Advance by the
 number of returned data records or the EOF marker's `records_returned`.
 
-`max_record_bytes: 0` disables per-record clamping; otherwise it accepts
-`1..=8388608` bytes. CLI extraction is unbounded unless `--limit` or
-`--max-bytes` is supplied. With an explicit byte budget, the CLI reports when
-even one record cannot fit.
+`max_record_bytes: 0` disables per-record clamping and is the exact-fidelity
+setting; otherwise it accepts `1..=8388608` bytes. `extract_messages` clamps
+`content` and `thinking`, while `extract_by_type` emits valid JSON when the
+serialized record exceeds the clamp: an object preview marked `_truncated: true`
+when the cap can hold the marker, otherwise a smaller valid JSON preview.
+Native OpenCode `tool_call_input` is not truncated by the message clamp. CLI
+extraction is unbounded unless `--limit` or `--max-bytes` is supplied;
+`--max-record-bytes` independently clamps each record. With an explicit byte
+budget, the CLI reports when even one record cannot fit.
+
+MCP byte-cap overflow does not itself clamp records. The JSONL overflow file
+carries every selected record after any explicit per-record clamp. Use
+`max_record_bytes: 0` when the complete native tool input and result are
+required.
+
+### Extraction fidelity
+
+Public message and entry records omit the internal `tool_calls_summary` field.
+Non-empty assistant call summaries move to the public `tool_calls` field.
+`extract_by_type` tool entries also carry `tool_call_name` and `tool_call_input`.
+
+Current OpenCode v2 completed tool states use `state.content[]`. Total-recall
+preserves text items verbatim and file items as compact JSON objects, joined in
+source order with newlines. Legacy `state.output` is the fallback when current
+content is unavailable. OpenCode tool records preserve native `state.input` in
+`tool_call_input`; other adapters keep the summary-derived string fallback.
 
 Report tools default to `max_bytes: 16384` and accept `1..=8388608`.
 `list_sessions` selects at most 200 rows before byte capping and reports

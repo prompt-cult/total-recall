@@ -20,6 +20,7 @@ pub const DEFAULT_MAX_RECORD_BYTES: usize = 256 * 1024;
 
 use crate::rollout::truncate_chars;
 use serde::Serialize;
+use serde_json::{Map, Value};
 
 /// Paging + truncation metadata carried in every bounded envelope.
 #[derive(Debug, Clone, Serialize)]
@@ -120,6 +121,101 @@ pub fn clamp_message(msg: &mut crate::rollout::RolloutMessage, max_record_bytes:
         clamped = true;
     }
     clamped
+}
+
+/// Clamp one arbitrary JSON record without tearing its JSON. Normal budgets
+/// return an object preview carrying `_truncated: true`, the role when it fits,
+/// and as much `content`/`thinking` text as the budget allows. Impossibly small
+/// budgets fall back to a valid JSON string or one-byte scalar.
+pub fn clamp_record(record: &Value, max_record_bytes: usize) -> (Value, bool) {
+    let original = serde_json::to_string(record).unwrap_or_default();
+    if max_record_bytes == 0 || max_record_bytes == usize::MAX || original.len() <= max_record_bytes
+    {
+        return (record.clone(), false);
+    }
+
+    let mut preview = Map::new();
+    preview.insert("_truncated".to_string(), Value::Bool(true));
+    if let Some(role) = record.get("role").and_then(|role| role.as_str()) {
+        preview.insert("role".to_string(), Value::String(role.to_string()));
+    }
+    let text = record
+        .get("content")
+        .and_then(|content| content.as_str())
+        .or_else(|| {
+            record
+                .get("thinking")
+                .and_then(|thinking| thinking.as_str())
+        });
+    if let Some(text) = text {
+        let key = if record
+            .get("content")
+            .and_then(|content| content.as_str())
+            .is_some()
+        {
+            "content"
+        } else {
+            "thinking"
+        };
+        fit_preview_text(&mut preview, key, text, max_record_bytes);
+    }
+
+    let preview = Value::Object(preview);
+    if serde_json::to_string(&preview).unwrap_or_default().len() <= max_record_bytes {
+        return (preview, true);
+    }
+
+    // The marker/role skeleton itself did not fit. Try the marker alone.
+    let marker = serde_json::json!({"_truncated": true});
+    if serde_json::to_string(&marker).unwrap_or_default().len() <= max_record_bytes {
+        return (marker, true);
+    }
+
+    // Preserve a valid JSON preview even when the budget cannot hold an object.
+    if max_record_bytes >= 2 {
+        let prefix = fit_json_string_prefix(&original, max_record_bytes);
+        return (Value::String(prefix), true);
+    }
+    (Value::from(0), true)
+}
+
+fn fit_preview_text(preview: &mut Map<String, Value>, key: &str, text: &str, max_bytes: usize) {
+    preview.insert(key.to_string(), Value::String(String::new()));
+    let mut low = 0usize;
+    let mut high = text.len();
+    while low < high {
+        let mid = low + (high - low).div_ceil(2);
+        let candidate = truncate_chars(text, mid).to_string();
+        preview.insert(key.to_string(), Value::String(candidate));
+        let fits = serde_json::to_string(&Value::Object(preview.clone()))
+            .unwrap_or_default()
+            .len()
+            <= max_bytes;
+        if fits {
+            low = mid;
+        } else {
+            high = mid - 1;
+        }
+    }
+    preview.insert(
+        key.to_string(),
+        Value::String(truncate_chars(text, low).to_string()),
+    );
+}
+
+fn fit_json_string_prefix(text: &str, max_bytes: usize) -> String {
+    let mut low = 0usize;
+    let mut high = text.len();
+    while low < high {
+        let mid = low + (high - low).div_ceil(2);
+        let candidate = Value::String(truncate_chars(text, mid).to_string());
+        if serde_json::to_string(&candidate).unwrap_or_default().len() <= max_bytes {
+            low = mid;
+        } else {
+            high = mid - 1;
+        }
+    }
+    truncate_chars(text, low).to_string()
 }
 
 /// Fit as many serialized records as possible under `budget` bytes, taking

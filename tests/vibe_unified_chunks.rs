@@ -247,6 +247,29 @@ fn chunk_store_reads_the_whole_session_in_order() {
         messages[3].tool_calls_summary[0].contains("file_system.read_file"),
         "the effect names the tool: {messages:?}"
     );
+    assert_eq!(
+        serde_json::to_value(&messages[3]).unwrap()["tool_call_input"],
+        serde_json::json!({"path": "/tmp/x"})
+    );
+}
+
+#[test]
+fn chunk_tool_entry_keeps_identity_after_internal_summary_is_removed() {
+    let root = common::scratch::scratch("vibe_chunk_identity");
+    create_chunk_store(&root, UUID);
+    let ad = VibeAdapter::with_root(&*root);
+    let entries = ad.read_session_entries(UUID, true, false).expect("entries");
+    let tool = entries
+        .iter()
+        .find(|entry| entry.entry_type == "tool")
+        .expect("tool entry");
+    assert_eq!(tool.record["content"], "the file says hello");
+    assert_eq!(tool.record["tool_call_name"], "file_system.read_file");
+    assert_eq!(
+        tool.record["tool_call_input"],
+        serde_json::json!({"path": "/tmp/x"})
+    );
+    assert!(tool.record.get("tool_calls_summary").is_none());
 }
 
 #[test]

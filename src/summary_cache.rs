@@ -555,6 +555,7 @@ mod tests {
             content: content.into(),
             thinking: None,
             tool_calls_summary: vec![],
+            tool_call_input: None,
             timestamp: ts.map(str::to_string),
             injected: false,
         }

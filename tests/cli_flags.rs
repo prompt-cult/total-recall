@@ -101,6 +101,48 @@ fn sheep_without_query_exits_nonzero_with_useful_stderr() {
 }
 
 #[test]
+fn user_messages_applies_record_clamp_without_other_bounds() {
+    let root = scratch("user_message_clamp");
+    let dir = root.join("session_20260915_095955_51a9645a");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("messages.jsonl"),
+        format!(
+            "{{\"role\":\"user\",\"content\":\"{}\",\"timestamp\":\"2026-09-15T09:59:55Z\",\"injected\":false}}\n",
+            "u".repeat(500)
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("meta.json"),
+        r#"{"session_id":"uuid-session_20260915_095955_51a9645a","start_time":"2026-09-15T09:59:55+00:00","end_time":"2026-09-15T10:00:00+00:00","title":"clamp","total_messages":1}"#,
+    )
+    .unwrap();
+    let cwd = child_cwd("user_message_clamp");
+    let output = bin(&cwd)
+        .args([
+            "--harness",
+            "vibe",
+            "--session",
+            "51a9645a",
+            "--max-record-bytes",
+            "20",
+            "user-messages",
+        ])
+        .env("TOTAL_RECALL_VIBE_ROOT", &*root)
+        .env("TOTAL_RECALL_SANDBOX", "1")
+        .output()
+        .expect("run user-messages");
+    assert!(output.status.success(), "{output:?}");
+    let messages: Vec<String> =
+        serde_json::from_slice(&output.stdout).expect("user-messages JSON array");
+    assert_eq!(messages.len(), 1);
+    assert!(messages[0].len() <= 20, "{}", messages[0]);
+    assert!(String::from_utf8_lossy(&output.stderr).contains("TRUNCATED"));
+    let _ = std::fs::remove_dir_all(cwd);
+}
+
+#[test]
 fn index_and_sheep_appear_in_help() {
     let cwd = child_cwd("help_flag");
     let output = bin(&cwd)

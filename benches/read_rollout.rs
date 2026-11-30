@@ -113,6 +113,7 @@ fn bench_bounded_recall_prompts(c: &mut Criterion) {
             content: format!("msg{i:06} {}", "lorem ipsum dolor sit amet ".repeat(60)),
             thinking: None,
             tool_calls_summary: Vec::new(),
+            tool_call_input: None,
             timestamp: None,
             injected: false,
         })

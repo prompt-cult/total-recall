@@ -86,13 +86,21 @@ MCP publishes bare names such as `list_sessions`. A client may display a
 ## Extraction came back truncated
 
 MCP extraction returns a compact JSON array. On overflow the fitting prefix is
-followed by an EOF marker naming a pure-JSONL file with every selected record.
-Advance `offset` by the returned data-record count or the marker's
-`records_returned`. Metadata has no `next_offset`. See
-[Tools](tools.md#bounded-output).
+followed by an EOF marker naming a pure-JSONL file with every selected record
+after any explicit per-record clamp. Advance `offset` by the returned
+data-record count or the marker's `records_returned`. Metadata has no
+`next_offset`. See [Tools](tools.md#bounded-output).
+
+For exact OpenCode tool inputs and results, set `max_record_bytes: 0`. Current
+OpenCode text/file tool content and native input are preserved without a
+per-record clamp; a positive clamp can truncate them. `extract_by_type` emits
+valid JSON rather than torn JSON, with an `_truncated: true` object preview when
+the cap can hold the marker and a smaller valid preview otherwise. Byte-cap
+overflow alone does not remove data from the JSONL report.
 
 CLI extraction is unbounded unless `--limit` or `--max-bytes` is supplied;
-notices go to stderr so stdout remains a raw stream.
+`--max-record-bytes` independently clamps each record. Notices go to stderr so
+stdout remains a raw stream.
 
 ## "even one record ... exceeds max_bytes"
 
