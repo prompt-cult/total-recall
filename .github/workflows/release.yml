@@ -65,14 +65,28 @@ jobs:
       run:
         shell: bash
     env:
-      # Tag-stripped version: v0.7.0 -> 0.7.0. Same value on every runner, so
-      # the archive name is identical no matter which matrix leg built it.
+      # The tag is the release version. The build script compiles it into the
+      # binary; staging strips the conventional `v` for the archive name.
+      TOTAL_RECALL_VERSION: ${{ github.ref_name }}
       VERSION: ${{ github.ref_name }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release --locked
+      - name: Verify compiled version
+        run: |
+          set -euo pipefail
+          if [ "${{ matrix.platform }}" = "windows" ]; then
+            EXE=target/release/total-recall.exe
+          else
+            EXE=target/release/total-recall
+          fi
+          EXPECTED="total-recall ${VERSION#v}"
+          test "$("$EXE" --version)" = "$EXPECTED"
+          for HELP_ARG in -h --help help; do
+            test "$("$EXE" "$HELP_ARG" | sed -n '1p')" = "$EXPECTED"
+          done
       # The archive name is the contract with mise/aqua/ubi: <name>_<version>_<target-triple>.tar.gz
       # (goreleaser's convention). mise's asset autodetection reads the OS token
       # (darwin/linux), the arch token (x86_64/aarch64) and the libc token (gnu)
@@ -141,7 +155,17 @@ jobs:
           cd dist
           sha256sum *.tar.gz > SHA256SUMS
           cat SHA256SUMS
+      - name: Extract release notes from CHANGELOG
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          awk -v header="## [${VERSION}] - " '
+            index($0, header) == 1 { found = 1; next }
+            found && /^## \[/ { exit }
+            found { print }
+          ' CHANGELOG.md > release-notes.md
+          test -s release-notes.md
       - name: Create GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" --draft=false --generate-notes dist/*
+        run: gh release create "$GITHUB_REF_NAME" --draft=false --notes-file release-notes.md dist/*

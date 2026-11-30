@@ -52,7 +52,7 @@ See [Tools](tools.md#indexing-and-full-text-search).
 | Tool | What it returns |
 |---|---|
 | `harness` | The harness this server is bound to, as a meta record. |
-| `help` | The generated CLI help page, as text. |
+| `help` | Help and version details: the built release version followed by the generated CLI help page. |
 | `skill` | This release's `SKILL.md`, as capped text. |
 | `list_sessions` | A window listing: meta plus `type=row` records most-recent-first. |
 | `profile_session` | One rollout: size, counts, index flag, and `type=event` records. |

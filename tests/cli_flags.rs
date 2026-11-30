@@ -37,8 +37,8 @@ fn version_flag_is_wired() {
     assert_eq!(err.kind(), ErrorKind::DisplayVersion);
     let rendered = err.render().to_string();
     assert!(
-        rendered.contains(env!("CARGO_PKG_VERSION")),
-        "version output must carry the package version, got: {rendered}"
+        rendered.contains(total_recall::VERSION),
+        "version output must carry the compiled build version, got: {rendered}"
     );
 }
 

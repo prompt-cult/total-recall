@@ -31,7 +31,7 @@ MCP publishes bare tool names. A client may display them with a
 | MCP tool | CLI | What it does |
 |---|---|---|
 | `harness` | — | Report the harness this MCP server is bound to. |
-| `help` | `--help` / `help` | Return the generated CLI help page. |
+| `help` | `--help` / `help` | Return help and version details: the built release version first, then the generated CLI help page. |
 | `skill` | `skill` | Return this file through the capped-text path. |
 | `list_sessions` | `list` | List rollout summaries; MCP returns a meta record followed by `type=row` records. |
 | `profile_session` | `profile` | Profile one rollout; MCP returns meta plus `type=event` records. The profile cache is on by default. |

@@ -49,6 +49,11 @@ MCP publishes bare names; a client may add a `total-recall_` display prefix.
 | `prior_period_summary` | `session_id`, `hours_back`, `max_bytes` | `prior-period-summary` (`recall`, `compact`) |
 | `line_histogram` | `file_path`, `mode`, `line`, `start`, `end` | — |
 
+`help` is the help and version details command: it returns the built release
+version on the first line, followed by the generated CLI help page. The CLI
+forms `-h`, `--help`, and `help` return the same combined text; `--version`
+prints the version line alone.
+
 `chat_with_mercury`, `summarise_from`, and `prior_period_summary` are
 LLM-backed. The other tools need no API key.
 

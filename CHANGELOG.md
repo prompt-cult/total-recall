@@ -5,6 +5,24 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.28.4] - 2026-11-30
+
+### Fixed
+
+- **Help identifies the running build** (#102). `-h`, `--help`, and `help` print
+  the compiled release version on the first line, followed by the existing help
+  page. The MCP `help` tool returns the same combined help and version details,
+  and its description names that contract. `--version` remains the one-line
+  form for scripts.
+
+### Changed
+
+- **The product version is generated at build time.** `Cargo.toml` no longer
+  carries a maintained release version. A build script compiles
+  `TOTAL_RECALL_VERSION` into the binary; release automation supplies the tag,
+  and development builds fall back to Git metadata. The release workflow checks
+  the compiled version before publishing artifacts.
+
 ## [0.28.3] - 2026-11-30
 
 ### Fixed
