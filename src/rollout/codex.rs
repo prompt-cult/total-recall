@@ -111,6 +111,7 @@ fn record_to_message(record: &serde_json::Value) -> Option<RolloutMessage> {
             content: "context compaction".to_string(),
             thinking: None,
             tool_calls_summary: Vec::new(),
+            tool_call_input: None,
             timestamp,
             injected: true,
         });
@@ -135,6 +136,7 @@ fn record_to_message(record: &serde_json::Value) -> Option<RolloutMessage> {
                 content: message_text(payload),
                 thinking: None,
                 tool_calls_summary: Vec::new(),
+                tool_call_input: None,
                 timestamp,
                 injected: false,
             })
@@ -151,6 +153,7 @@ fn record_to_message(record: &serde_json::Value) -> Option<RolloutMessage> {
                 content: String::new(),
                 thinking: None,
                 tool_calls_summary: vec![summarize_tool_call(name, input)],
+                tool_call_input: None,
                 timestamp,
                 injected: false,
             })
@@ -172,6 +175,7 @@ fn record_to_message(record: &serde_json::Value) -> Option<RolloutMessage> {
                 content,
                 thinking: None,
                 tool_calls_summary: Vec::new(),
+                tool_call_input: None,
                 timestamp,
                 injected: false,
             })

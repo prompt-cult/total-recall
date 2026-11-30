@@ -614,6 +614,36 @@ impl VibeAdapter {
     }
 }
 
+fn summarize_vibe_tool_calls(v: &serde_json::Value) -> Vec<String> {
+    if let Some(summaries) = v
+        .get("tool_calls_summary")
+        .and_then(|calls| calls.as_array())
+    {
+        return summaries
+            .iter()
+            .filter_map(|call| call.as_str().map(String::from))
+            .collect();
+    }
+    let mut summaries = Vec::new();
+    if let Some(tool_calls) = v.get("tool_calls").and_then(|tc| tc.as_array()) {
+        for tc in tool_calls {
+            let name = tc
+                .get("function")
+                .and_then(|f| f.get("name"))
+                .or_else(|| tc.get("name"))
+                .and_then(|n| n.as_str())
+                .unwrap_or("?");
+            let args = tc
+                .get("function")
+                .and_then(|f| f.get("arguments"))
+                .and_then(|a| a.as_str())
+                .unwrap_or("{}");
+            summaries.push(summarize_tool_call(name, args));
+        }
+    }
+    summaries
+}
+
 fn json_to_rollout_message(v: &serde_json::Value) -> RolloutMessage {
     let role = v
         .get("role")
@@ -635,29 +665,14 @@ fn json_to_rollout_message(v: &serde_json::Value) -> RolloutMessage {
         .map(|s| s.to_string());
 
     // Summarize tool calls
-    let mut tool_calls_summary = Vec::new();
-    if let Some(tool_calls) = v.get("tool_calls").and_then(|tc| tc.as_array()) {
-        for tc in tool_calls {
-            let name = tc
-                .get("function")
-                .and_then(|f| f.get("name"))
-                .or_else(|| tc.get("name"))
-                .and_then(|n| n.as_str())
-                .unwrap_or("?");
-            let args = tc
-                .get("function")
-                .and_then(|f| f.get("arguments"))
-                .and_then(|a| a.as_str())
-                .unwrap_or("{}");
-            tool_calls_summary.push(summarize_tool_call(name, args));
-        }
-    }
+    let tool_calls_summary = summarize_vibe_tool_calls(v);
 
     RolloutMessage {
         role,
         content,
         thinking: None,
         tool_calls_summary,
+        tool_call_input: None,
         timestamp,
         injected,
     }
@@ -1019,6 +1034,8 @@ impl RolloutAdapter for VibeAdapter {
         };
 
         let mut out = Vec::new();
+        let mut pending_tool_calls: Vec<String> = Vec::new();
+        let mut next_tool_call = 0usize;
         for v in &raw[start..] {
             let injected = v.get("injected").and_then(|i| i.as_bool()).unwrap_or(false);
             if injected && !include_injected {
@@ -1029,6 +1046,22 @@ impl RolloutAdapter for VibeAdapter {
                 "user" | "assistant" | "tool" => role.to_string(),
                 _ => continue,
             };
+            if role == "assistant" {
+                pending_tool_calls = summarize_vibe_tool_calls(v);
+                next_tool_call = 0;
+            }
+            let mut record = super::public_entry_record(v);
+            if role == "tool" {
+                if pending_tool_calls.is_empty() {
+                    pending_tool_calls = summarize_vibe_tool_calls(v);
+                    next_tool_call = 0;
+                }
+                super::attach_tool_call_identity(
+                    &mut record,
+                    &pending_tool_calls,
+                    &mut next_tool_call,
+                );
+            }
             let timestamp = v
                 .get("timestamp")
                 .and_then(|t| t.as_str())
@@ -1037,7 +1070,7 @@ impl RolloutAdapter for VibeAdapter {
                 index: out.len(),
                 entry_type,
                 timestamp,
-                record: v.clone(),
+                record,
             });
         }
         Ok(out)
@@ -1310,6 +1343,7 @@ fn unified_record_messages(record: &serde_json::Value) -> Vec<RolloutMessage> {
                 content,
                 thinking: None,
                 tool_calls_summary: Vec::new(),
+                tool_call_input: None,
                 timestamp,
                 injected: false,
             }]
@@ -1362,6 +1396,7 @@ fn unified_record_messages(record: &serde_json::Value) -> Vec<RolloutMessage> {
                 content,
                 thinking: (!thinking.is_empty()).then_some(thinking),
                 tool_calls_summary,
+                tool_call_input: None,
                 timestamp: None,
                 injected: false,
             }]
@@ -1518,13 +1553,17 @@ fn unified_entries(
             Err(_) => continue,
         };
         if m.role == "tool" {
+            if pending_tool_calls.is_empty() && !m.tool_calls_summary.is_empty() {
+                pending_tool_calls = m.tool_calls_summary.clone();
+                next_tool_call = 0;
+            }
             super::attach_tool_call_identity(&mut record, &pending_tool_calls, &mut next_tool_call);
         }
         out.push(super::RolloutEntry {
             index: out.len(),
             entry_type: m.role.clone(),
             timestamp: m.timestamp,
-            record,
+            record: super::public_entry_record(&record),
         });
     }
     out

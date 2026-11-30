@@ -213,6 +213,44 @@ fn v2_partial_id_resolves_and_reads() {
 }
 
 #[test]
+fn v2_current_tool_content_and_native_input_survive_normalized_reads() {
+    use common::opencode_fixture::{
+        SESSION, create_fixture, expected_current_content, legacy_input, native_input,
+    };
+
+    let root = scratch("ocv2_issue99");
+    let db = root.join("opencode.db");
+    create_fixture(&db);
+    let adapter = OpenCodeAdapter::with_root(&db);
+
+    let messages = adapter.read_session(SESSION).expect("current schema read");
+    let tools: Vec<_> = messages.iter().filter(|m| m.role == "tool").collect();
+    assert_eq!(tools.len(), 2, "{messages:?}");
+    let current = serde_json::to_value(tools[0]).expect("serialize current tool message");
+    assert_eq!(current["content"], expected_current_content());
+    assert_eq!(current["tool_call_input"], native_input());
+    assert_eq!(current["tool_calls_summary"], serde_json::json!([]));
+    assert_eq!(tools[1].content, "legacy ok");
+    let legacy = serde_json::to_value(tools[1]).expect("serialize legacy tool message");
+    assert_eq!(legacy["tool_call_input"], legacy_input());
+
+    let entries = adapter
+        .read_session_entries(SESSION, true, false)
+        .expect("current schema entries");
+    let tool_entries: Vec<_> = entries.iter().filter(|e| e.entry_type == "tool").collect();
+    assert_eq!(tool_entries.len(), 2, "{entries:?}");
+    assert_eq!(
+        tool_entries[0].record["content"],
+        expected_current_content()
+    );
+    assert_eq!(tool_entries[0].record["tool_call_input"], native_input());
+    assert_eq!(tool_entries[0].record["tool_call_name"], "bash");
+    assert!(tool_entries[0].record.get("tool_calls_summary").is_none());
+    assert_eq!(tool_entries[1].record["content"], "legacy ok");
+    assert_eq!(tool_entries[1].record["tool_call_input"], legacy_input());
+}
+
+#[test]
 fn v2_hours_window_sees_recent_sessions() {
     let (_r, ad) = v2_fixture("ocv2_window");
     // Issue evidence: list --hours 24 showed nothing after the 2.2 restart.

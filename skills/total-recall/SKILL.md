@@ -103,8 +103,20 @@ The file contains every selected record, one compact object per line, meta
 first. Advance `offset` by the marker's `records_returned` (or by the number
 of returned data records).
 
-`max_record_bytes: 0` disables per-record clamping; otherwise it accepts
-`1..=8388608` bytes.
+`max_record_bytes: 0` disables per-record clamping and preserves exact tool
+inputs/results; otherwise it accepts `1..=8388608` bytes. `extract_messages`
+clamps `content`/`thinking`; `extract_by_type` emits valid JSON, using an
+`_truncated: true` object preview when the cap can hold the marker and a smaller
+valid preview otherwise. Byte-cap overflow alone does not clamp records: the
+JSONL file carries every selected record after any explicit per-record clamp.
+
+Public message and entry records omit the internal `tool_calls_summary` field.
+Non-empty assistant call summaries move to public `tool_calls`; tool entries also
+carry `tool_call_name` and `tool_call_input`.
+Current OpenCode v2 tool results preserve `state.content[]` text items verbatim
+and file items as compact JSON, joined in source order with newlines; legacy
+`state.output` remains the fallback. OpenCode `tool_call_input` is native
+`state.input` when available, not a truncated summary.
 
 Recipes:
 

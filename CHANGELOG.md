@@ -5,6 +5,25 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.28.3] - 2026-11-30
+
+### Fixed
+
+- **OpenCode extraction preserves current tool results and native inputs**
+  (#99). Current v2 `state.content[]` text/file items are rendered into tool
+  result content, with legacy `state.output` retained as a fallback. Native
+  `state.input` is carried on tool records instead of being rebuilt from a
+  truncated summary. Regression coverage exercises normalized reads, MCP
+  extraction, CLI extraction, and JSONL overflow.
+- **Public records omit `tool_calls_summary`** (#95). Normalized messages,
+  `extract_messages`, and `extract_by_type` no longer emit the internal summary
+  field, including legacy raw Vibe records. Non-empty assistant call summaries
+  move to the public `tool_calls` field; tool entries retain `tool_call_name`,
+  `tool_call_input`, and `tool_calls`.
+- **Positive `extract_by_type` clamps stay valid JSON.** Oversized records now
+  produce a bounded preview instead of `record: null` or torn CLI JSON. The
+  preview carries `_truncated: true` when the cap can hold the marker.
+
 ## [0.28.2] - 2026-11-29
 
 ### Fixed

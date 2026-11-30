@@ -322,6 +322,138 @@ fn extract_by_type_include_toggle_at_mcp_level() {
 }
 
 #[test]
+fn legacy_vibe_entries_omit_internal_tool_summary_on_every_role() {
+    let root = scratch("summary-omission");
+    let lines = vec![
+        r#"{"role":"user","content":"run it","tool_calls_summary":[],"timestamp":"2026-09-15T09:59:55Z","injected":false}"#.to_string(),
+        r#"{"role":"assistant","content":"","tool_calls_summary":["bash: echo hi"],"timestamp":"2026-09-15T09:59:56Z","injected":false}"#.to_string(),
+        r#"{"role":"tool","content":"hi","tool_calls_summary":[],"timestamp":"2026-09-15T09:59:57Z","injected":false}"#.to_string(),
+    ];
+    make_session(&root, "session_20260915_095955_51a9645a", &lines);
+    let (mut child, mut reader, mut stdin, cwd) = spawn_mcp(&root);
+    init(&mut reader, &mut stdin);
+    send(
+        &mut stdin,
+        &serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"extract_by_type","arguments":{"session_id":"51a9645a","full":true,"types":["all"]}}}),
+    );
+    let (_meta, records) = parsed_stream(&text_of(&read_id(&mut reader, 2)));
+    assert_eq!(records.len(), 3, "{records:?}");
+    for record in &records {
+        assert!(
+            record["record"].get("tool_calls_summary").is_none(),
+            "legacy raw record must omit the internal field: {record}"
+        );
+    }
+    let tool = records
+        .iter()
+        .find(|record| record["entry_type"] == "tool")
+        .expect("tool record");
+    assert_eq!(tool["record"]["tool_call_name"], "bash");
+    assert_eq!(tool["record"]["tool_call_input"], "echo hi");
+    assert_eq!(
+        tool["record"]["tool_calls"],
+        serde_json::json!(["bash: echo hi"])
+    );
+    reap_mcp(&mut child, &cwd);
+}
+
+#[test]
+fn legacy_vibe_native_tool_calls_attach_identity_to_tool_entry() {
+    let root = scratch("native-call-identity");
+    let lines = vec![
+        r#"{"role":"assistant","content":"","tool_calls":[{"id":"call_0","index":0,"function":{"name":"bash","arguments":"{\"command\":\"cargo test\"}"},"type":"function"}],"timestamp":"2026-09-15T09:59:56Z","injected":false}"#.to_string(),
+        r#"{"role":"tool","content":"test result: ok","timestamp":"2026-09-15T09:59:57Z","injected":false}"#.to_string(),
+    ];
+    make_session(&root, "session_20260915_095955_51a9645a", &lines);
+    let (mut child, mut reader, mut stdin, cwd) = spawn_mcp(&root);
+    init(&mut reader, &mut stdin);
+    send(
+        &mut stdin,
+        &serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"extract_by_type","arguments":{"session_id":"51a9645a","full":true,"types":["tool"]}}}),
+    );
+    let (_meta, records) = parsed_stream(&text_of(&read_id(&mut reader, 2)));
+    assert_eq!(records.len(), 1, "{records:?}");
+    let tool = &records[0]["record"];
+    assert_eq!(tool["content"], "test result: ok");
+    assert_eq!(tool["tool_call_name"], "bash");
+    assert_eq!(tool["tool_call_input"], "cargo test");
+    assert_eq!(tool["tool_calls"], serde_json::json!(["bash: cargo test"]));
+    assert!(tool.get("tool_calls_summary").is_none());
+    reap_mcp(&mut child, &cwd);
+}
+
+#[test]
+fn extract_by_type_positive_clamp_emits_a_valid_marked_preview() {
+    let root = scratch("record-clamp");
+    let lines = vec![format!(
+        "{{\"role\":\"user\",\"content\":\"{}\",\"timestamp\":\"2026-09-15T09:59:55Z\",\"injected\":false}}",
+        "z".repeat(2000)
+    )];
+    make_session(&root, "session_20260915_095955_51a9645a", &lines);
+    let (mut child, mut reader, mut stdin, cwd) = spawn_mcp(&root);
+    init(&mut reader, &mut stdin);
+    send(
+        &mut stdin,
+        &serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"extract_by_type","arguments":{"session_id":"51a9645a","full":true,"types":["user"],"max_record_bytes":128}}}),
+    );
+    let (meta, records) = parsed_stream(&text_of(&read_id(&mut reader, 2)));
+    assert_eq!(
+        meta["bounds"]["clamped_record_indices"],
+        serde_json::json!([0])
+    );
+    assert_eq!(records.len(), 1, "{records:?}");
+    let record = &records[0]["record"];
+    assert_eq!(record["role"], "user", "{record}");
+    assert_eq!(record["_truncated"], true, "{record}");
+    assert!(record["content"].as_str().is_some_and(|s| s.len() < 2000));
+    assert!(
+        serde_json::to_string(record).unwrap().len() <= 128,
+        "record preview respects max_record_bytes: {record}"
+    );
+    reap_mcp(&mut child, &cwd);
+}
+
+#[test]
+fn cli_positive_clamp_emits_valid_json() {
+    let root = scratch("cli-record-clamp");
+    let lines = vec![format!(
+        "{{\"role\":\"user\",\"content\":\"{}\",\"timestamp\":\"2026-09-15T09:59:55Z\",\"injected\":false}}",
+        "z".repeat(2000)
+    )];
+    make_session(&root, "session_20260915_095955_51a9645a", &lines);
+    let cwd = child_cwd("extract-clamp-cli");
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_total-recall"))
+        .args([
+            "--harness",
+            "vibe",
+            "--session",
+            "51a9645a",
+            "--full",
+            "--max-record-bytes",
+            "128",
+            "extract-by-type",
+            "--type",
+            "user",
+        ])
+        .current_dir(&cwd)
+        .env("TOTAL_RECALL_VIBE_ROOT", &*root)
+        .env("TOTAL_RECALL_SANDBOX", "1")
+        .output()
+        .expect("run cli extraction");
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8(output.stdout).expect("utf8 stdout");
+    let mut parts = stdout.trim().splitn(3, ',');
+    assert_eq!(parts.next(), Some("user"));
+    let _timestamp = parts.next().expect("timestamp");
+    let json = parts.next().expect("record json");
+    let record: serde_json::Value = serde_json::from_str(json).expect("valid clamped JSON");
+    assert_eq!(record["role"], "user");
+    assert_eq!(record["_truncated"], true);
+    assert!(json.len() <= 128, "record preview exceeds clamp: {json}");
+    let _ = std::fs::remove_dir_all(cwd);
+}
+
+#[test]
 fn extract_by_type_tiny_max_bytes_overflows_to_the_file() {
     // The "even one record exceeds max_bytes" hard error is DEAD: the meta
     // plus the marker return, and the file carries every entry.

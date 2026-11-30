@@ -31,6 +31,7 @@ fn message(role: &str, content: String) -> RolloutMessage {
         content,
         thinking: None,
         tool_calls_summary: Vec::new(),
+        tool_call_input: None,
         timestamp: None,
         injected: false,
     }

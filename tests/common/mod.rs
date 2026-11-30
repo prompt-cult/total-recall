@@ -9,6 +9,7 @@
 
 #![allow(dead_code)]
 
+pub mod opencode_fixture;
 pub mod scratch;
 
 use std::sync::{Mutex, MutexGuard};

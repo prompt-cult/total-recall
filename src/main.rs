@@ -257,7 +257,7 @@ fn bound_cli_messages(
     max_bytes: usize,
     max_record_bytes: usize,
 ) -> Vec<RolloutMessage> {
-    if limit == 0 && max_bytes == 0 {
+    if limit == 0 && max_bytes == 0 && max_record_bytes == 0 {
         return messages;
     }
     let total = messages.len();
@@ -336,6 +336,7 @@ fn bound_cli_strings(
             content,
             thinking: None,
             tool_calls_summary: Vec::new(),
+            tool_call_input: None,
             timestamp: None,
             injected: false,
         })
@@ -696,10 +697,8 @@ async fn main() -> Result<()> {
                 total_recall::bound::normalize_max_record_bytes(cli.max_record_bytes);
             let mut sized: Vec<total_recall::bound::SizedRecord> = Vec::with_capacity(end - start);
             for e in &filtered[start..end] {
-                let mut rec = serde_json::to_string(&e.record).unwrap_or_else(|_| "{}".to_string());
-                if rec.len() > max_record_bytes {
-                    rec = total_recall::rollout::truncate_chars(&rec, max_record_bytes).to_string();
-                }
+                let (record, _) = total_recall::bound::clamp_record(&e.record, max_record_bytes);
+                let rec = serde_json::to_string(&record).unwrap_or_else(|_| "{}".to_string());
                 let line = format!(
                     "{},{},{}",
                     e.entry_type,

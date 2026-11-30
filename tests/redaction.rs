@@ -20,6 +20,7 @@ fn msg(role: &str, content: &str) -> RolloutMessage {
         content: content.to_string(),
         thinking: None,
         tool_calls_summary: Vec::new(),
+        tool_call_input: None,
         timestamp: None,
         injected: false,
     }

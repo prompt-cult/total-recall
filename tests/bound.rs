@@ -9,6 +9,7 @@ fn msg(content: &str) -> RolloutMessage {
         content: content.to_string(),
         thinking: None,
         tool_calls_summary: Vec::new(),
+        tool_call_input: None,
         timestamp: Some("2026-09-15T09:59:55Z".to_string()),
         injected: false,
     }
@@ -59,6 +60,28 @@ fn clamp_message_unlimited_is_noop() {
     let mut m = msg(&"x".repeat(1_000_000));
     assert!(!clamp_message(&mut m, usize::MAX));
     assert_eq!(m.content.len(), 1_000_000);
+}
+
+#[test]
+fn clamp_record_stays_valid_json_within_every_positive_cap() {
+    let record = serde_json::json!({
+        "role": "user",
+        "content": "é".repeat(2000),
+        "timestamp": "2026-09-15T09:59:55Z",
+        "injected": false
+    });
+    for cap in [1, 2, 18, 19, 20, 128, 1024] {
+        let (clamped, was_clamped) = clamp_record(&record, cap);
+        assert!(was_clamped, "cap {cap} should clamp");
+        let json = serde_json::to_string(&clamped).expect("valid JSON");
+        assert!(json.len() <= cap, "cap {cap}: {json}");
+        serde_json::from_str::<serde_json::Value>(&json).expect("parse clamped JSON");
+    }
+    let (marker, _) = clamp_record(&record, 19);
+    assert_eq!(marker, serde_json::json!({"_truncated": true}));
+    let (unclamped, was_clamped) = clamp_record(&record, 0);
+    assert!(!was_clamped);
+    assert_eq!(unclamped, record);
 }
 
 #[test]

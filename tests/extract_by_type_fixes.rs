@@ -15,6 +15,7 @@ fn msg(role: &str, content: &str, summaries: &[&str], ts: &str) -> RolloutMessag
         content: content.to_string(),
         thinking: None,
         tool_calls_summary: summaries.iter().map(|s| s.to_string()).collect(),
+        tool_call_input: None,
         timestamp: Some(ts.to_string()),
         injected: false,
     }
@@ -42,6 +43,41 @@ fn tool_entry_carries_call_name_and_arguments() {
     assert_eq!(tool.record["tool_call_name"], "read_file");
     assert_eq!(tool.record["tool_call_input"], "/etc/hosts");
     assert_eq!(tool.record["tool_calls"][0], "read_file(/etc/hosts)");
+    let assistant = entries
+        .iter()
+        .find(|e| e.entry_type == "assistant")
+        .expect("assistant entry exists");
+    assert!(
+        assistant.record.get("tool_calls_summary").is_none(),
+        "public assistant entry omits the internal summary: {}",
+        assistant.record
+    );
+    assert_eq!(
+        assistant.record["tool_calls"],
+        serde_json::json!(["read_file(/etc/hosts)"])
+    );
+    for entry in &entries {
+        assert!(
+            entry.record.get("tool_calls_summary").is_none(),
+            "public entries omit the internal summary: {}",
+            entry.record
+        );
+    }
+}
+
+#[test]
+fn message_serde_round_trip_preserves_internal_summary() {
+    let message = msg("assistant", "", &["bash: echo hi"], "2026-11-01T10:00:01Z");
+    let encoded = serde_json::to_value(&message).expect("serialize message");
+    assert_eq!(
+        encoded["tool_calls_summary"],
+        serde_json::json!(["bash: echo hi"])
+    );
+    assert_eq!(message.tool_calls_summary, vec!["bash: echo hi"]);
+
+    let decoded: RolloutMessage =
+        serde_json::from_value(encoded).expect("normalized input remains readable");
+    assert_eq!(decoded.tool_calls_summary, vec!["bash: echo hi"]);
 }
 
 #[test]
@@ -111,13 +147,24 @@ fn parse_tool_call_summary_shapes() {
 
 #[test]
 fn attach_identity_never_rewrites_existing_fields() {
-    let mut record = serde_json::json!({"role": "tool", "content": "out"});
+    let mut record = serde_json::json!({
+        "role": "tool",
+        "content": "out",
+        "tool_call_name": "native-name",
+        "tool_call_input": {"command": "full native command"},
+        "tool_calls": ["native summary"]
+    });
     let pending = vec!["read_file(/etc/hosts)".to_string()];
     let mut cursor = 0;
     attach_tool_call_identity(&mut record, &pending, &mut cursor);
     assert_eq!(record["role"], "tool");
     assert_eq!(record["content"], "out");
-    assert_eq!(record["tool_call_name"], "read_file");
+    assert_eq!(record["tool_call_name"], "native-name");
+    assert_eq!(
+        record["tool_call_input"],
+        serde_json::json!({"command": "full native command"})
+    );
+    assert_eq!(record["tool_calls"], serde_json::json!(["native summary"]));
     assert_eq!(cursor, 1);
 }
 

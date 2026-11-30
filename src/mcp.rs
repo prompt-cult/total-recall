@@ -933,7 +933,7 @@ impl TotalRecallServer {
     }
 
     #[tool(
-        description = "Total-recall MCP tool: extract messages from a session as a compact JSON record array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"extract_messages\",\"session_id\":\"…\",\"harness\":\"…\",\"full\":bool,\"bounds\":{\"total_records\":N,\"offset\":N,\"limit\":N,\"max_bytes\":N,\"clamped_record_indices\":[…]}} carrying the paging inputs, followed by one {\"type\":\"message\",…} record per message. max_record_bytes 0 disables clamping. Output is capped (default most-recent-100, 8 MiB ceiling); page by offset, stepping by the records the response returned — the array's data-record count under the cap, the EOF marker's records_returned over it; the overflow file carries every record in the window."
+        description = "Total-recall MCP tool: extract messages from a session as a compact JSON record array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"extract_messages\",\"session_id\":\"…\",\"harness\":\"…\",\"full\":bool,\"bounds\":{\"total_records\":N,\"offset\":N,\"limit\":N,\"max_bytes\":N,\"clamped_record_indices\":[…]}} carrying the paging inputs, followed by one {\"type\":\"message\",…} record per message. Public records omit the internal tool_calls_summary field. OpenCode tool records preserve native tool_call_input and current text/file result content. max_record_bytes 0 disables content/thinking clamping and is the exact-fidelity setting. Output is capped (default most-recent-100, 8 MiB ceiling); page by offset, stepping by the records the response returned — the array's data-record count under the cap, the EOF marker's records_returned over it; the overflow file carries every record in the window after any explicit per-record clamp."
     )]
     async fn extract_messages(
         &self,
@@ -1035,7 +1035,7 @@ impl TotalRecallServer {
 
     #[tool(
         name = "extract_by_type",
-        description = "Total-recall MCP tool: extract a session's entries filtered by type (user|assistant|tool|thinking|todo|compaction|questions, or \"all\") as a compact JSON record array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"extract_by_type\",\"session_id\":\"…\",\"harness\":\"…\",\"full\":bool,\"types\":[…],\"bounds\":{\"total_records\":N,\"offset\":N,\"limit\":N,\"max_bytes\":N,\"clamped_record_indices\":[…]},\"notes\":[…],\"window\":{…}}, followed by one {\"type\":\"entry\",\"entry_type\":\"…\",\"ts\":\"…\",\"record\":{…}} record per entry. Tool entries may carry tool_call_name, tool_call_input, and tool_calls. No summarization; max_record_bytes 0 disables clamping. Over max_bytes the fitting-prefix array is followed by the EOF marker; the overflow file carries every entry in the window, one per line."
+        description = "Total-recall MCP tool: extract a session's entries filtered by type (user|assistant|tool|thinking|todo|compaction|questions, or \"all\") as a compact JSON record array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"extract_by_type\",\"session_id\":\"…\",\"harness\":\"…\",\"full\":bool,\"types\":[…],\"bounds\":{\"total_records\":N,\"offset\":N,\"limit\":N,\"max_bytes\":N,\"clamped_record_indices\":[…]},\"notes\":[…],\"window\":{…}}, followed by one {\"type\":\"entry\",\"entry_type\":\"…\",\"ts\":\"…\",\"record\":{…}} record per entry. Public records omit the internal tool_calls_summary field. Tool entries may carry tool_call_name, tool_call_input, and tool_calls; OpenCode preserves native input and current text/file result content. max_record_bytes 0 disables serialized-record clamping and is the exact-fidelity setting. Over max_bytes the fitting-prefix array is followed by the EOF marker; the overflow file carries every entry in the window after any explicit per-record clamp, one per line."
     )]
     async fn extract_by_type(
         &self,
@@ -2022,22 +2022,18 @@ fn bounded_message_records(
         },
     }));
     for m in &clamped {
-        sink.push(&MessageRecord {
-            record_type: "message",
-            message: m,
-        });
+        let mut message = crate::rollout::public_entry_record(
+            &serde_json::to_value(m).unwrap_or(serde_json::Value::Null),
+        );
+        if let Some(map) = message.as_object_mut() {
+            map.insert(
+                "type".to_string(),
+                serde_json::Value::String("message".to_string()),
+            );
+        }
+        sink.push(&message);
     }
     sink.finish()
-}
-
-/// One message stream record: the message's own serde fields flattened under
-/// the record stream's `type` discriminator.
-#[derive(serde::Serialize)]
-struct MessageRecord<'a> {
-    #[serde(rename = "type")]
-    record_type: &'a str,
-    #[serde(flatten)]
-    message: &'a crate::RolloutMessage,
 }
 
 /// Build the `extract_by_type` record stream: the same bounded shape as
@@ -2069,13 +2065,11 @@ fn extract_by_type_records(
     let mut clamped_indices = Vec::new();
     let mut clamped_records = Vec::with_capacity(windowed.len());
     for (i, e) in windowed.iter().enumerate() {
-        let mut record_json = serde_json::to_string(&e.record).unwrap_or_else(|_| "{}".to_string());
-        if record_json.len() > max_record_bytes {
-            record_json =
-                crate::rollout::truncate_chars(&record_json, max_record_bytes).to_string();
+        let (record, clamped) = crate::bound::clamp_record(&e.record, max_record_bytes);
+        if clamped {
             clamped_indices.push(i);
         }
-        clamped_records.push((e, record_json));
+        clamped_records.push((e, record));
     }
 
     let mut sink = crate::jsonl_sink::JsonlSink::new("extract_by_type", session_id, max_bytes);
@@ -2096,12 +2090,12 @@ fn extract_by_type_records(
             "clamped_record_indices": clamped_indices,
         },
     }));
-    for (e, record_json) in &clamped_records {
+    for (e, record) in &clamped_records {
         sink.push(&EntryRecord {
             record_type: "entry",
             entry_type: &e.entry_type,
             ts: crate::rollout::entry_timestamp(e.timestamp.as_deref()),
-            record: serde_json::from_str(record_json).unwrap_or(serde_json::Value::Null),
+            record: record.clone(),
         });
     }
     sink.finish()

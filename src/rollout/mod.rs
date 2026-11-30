@@ -41,7 +41,14 @@ pub struct RolloutMessage {
     pub content: String,
     #[serde(default)]
     pub thinking: Option<String>,
+    /// Internal call summaries used to attach identity to later tool records.
+    /// Public extraction records strip this field at the output boundary.
+    #[serde(default)]
     pub tool_calls_summary: Vec<String>,
+    /// Native tool-call input when the harness supplies it. Summary-derived
+    /// identity remains a fallback for adapters that do not carry native input.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_call_input: Option<serde_json::Value>,
     pub timestamp: Option<String>,
     pub injected: bool,
 }
@@ -55,6 +62,21 @@ pub struct RolloutEntry {
     pub entry_type: String,
     pub timestamp: Option<String>,
     pub record: serde_json::Value,
+}
+
+/// Remove internal normalized-message fields from a public record. Non-empty
+/// call summaries move to the existing public `tool_calls` field so assistant
+/// call records keep their identity even when no tool-result record follows.
+pub(crate) fn public_entry_record(record: &serde_json::Value) -> serde_json::Value {
+    let mut public = record.clone();
+    if let Some(map) = public.as_object_mut()
+        && let Some(summary) = map.remove("tool_calls_summary")
+        && summary.as_array().is_some_and(|calls| !calls.is_empty())
+        && !map.contains_key("tool_calls")
+    {
+        map.insert("tool_calls".to_string(), summary);
+    }
+    public
 }
 
 /// Derive typed entries from the normalized message stream (default source for
@@ -82,13 +104,17 @@ pub fn entries_from_messages<'a>(
         };
         let mut record = serde_json::to_value(m).unwrap_or(serde_json::Value::Null);
         if entry_type == "tool" {
+            if pending_tool_calls.is_empty() && !m.tool_calls_summary.is_empty() {
+                pending_tool_calls = m.tool_calls_summary.clone();
+                next_tool_call = 0;
+            }
             attach_tool_call_identity(&mut record, &pending_tool_calls, &mut next_tool_call);
         }
         out.push(RolloutEntry {
             index: out.len(),
             entry_type,
             timestamp: m.timestamp.clone(),
-            record,
+            record: public_entry_record(&record),
         });
         if let Some(t) = &m.thinking
             && !t.is_empty()
@@ -1175,12 +1201,12 @@ pub fn attach_tool_call_identity(
     let (name, args) = parse_tool_call_summary(&pending[idx]);
     *cursor = cursor.saturating_add(1);
     if let serde_json::Value::Object(map) = record {
-        map.insert(
-            "tool_call_name".to_string(),
-            serde_json::Value::String(name),
-        );
-        map.insert("tool_call_input".to_string(), serde_json::json!(args));
-        map.insert("tool_calls".to_string(), serde_json::json!(pending));
+        map.entry("tool_call_name".to_string())
+            .or_insert_with(|| serde_json::Value::String(name));
+        map.entry("tool_call_input".to_string())
+            .or_insert_with(|| serde_json::json!(args));
+        map.entry("tool_calls".to_string())
+            .or_insert_with(|| serde_json::json!(pending));
     }
 }
 

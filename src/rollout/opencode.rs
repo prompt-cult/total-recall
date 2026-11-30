@@ -329,6 +329,7 @@ fn append_part(messages: &mut Vec<RolloutMessage>, role: &str, timestamp: &str, 
                 content,
                 thinking: None,
                 tool_calls_summary: Vec::new(),
+                tool_call_input: None,
                 timestamp: Some(timestamp.to_string()),
                 injected: false,
             });
@@ -354,6 +355,7 @@ fn append_part(messages: &mut Vec<RolloutMessage>, role: &str, timestamp: &str, 
                 content: String::new(),
                 thinking: Some(thinking),
                 tool_calls_summary: Vec::new(),
+                tool_call_input: None,
                 timestamp: Some(timestamp.to_string()),
                 injected: false,
             });
@@ -365,7 +367,8 @@ fn append_part(messages: &mut Vec<RolloutMessage>, role: &str, timestamp: &str, 
                 .unwrap_or("?")
                 .to_string();
             let state = part.get("state").cloned().unwrap_or(Value::Null);
-            let input = state.get("input").cloned().unwrap_or(Value::Null);
+            let native_input = state.get("input").cloned();
+            let input = native_input.clone().unwrap_or(Value::Null);
             let args = serde_json::to_string(&input).unwrap_or_else(|_| "{}".to_string());
             let summary = summarize_tool_call(&tool, &args);
             messages.push(RolloutMessage {
@@ -373,20 +376,17 @@ fn append_part(messages: &mut Vec<RolloutMessage>, role: &str, timestamp: &str, 
                 content: String::new(),
                 thinking: None,
                 tool_calls_summary: vec![summary],
+                tool_call_input: None,
                 timestamp: Some(timestamp.to_string()),
                 injected: false,
             });
-            let output = state.get("output").cloned().unwrap_or(Value::Null);
-            let out = match output {
-                Value::String(s) => s,
-                Value::Null => String::new(),
-                other => serde_json::to_string(&other).unwrap_or_default(),
-            };
+            let out = render_tool_state_content(&state);
             messages.push(RolloutMessage {
                 role: "tool".to_string(),
                 content: out,
                 thinking: None,
                 tool_calls_summary: Vec::new(),
+                tool_call_input: native_input,
                 timestamp: Some(timestamp.to_string()),
                 injected: false,
             });
@@ -397,11 +397,48 @@ fn append_part(messages: &mut Vec<RolloutMessage>, role: &str, timestamp: &str, 
                 content: "context compaction".to_string(),
                 thinking: None,
                 tool_calls_summary: Vec::new(),
+                tool_call_input: None,
                 timestamp: Some(timestamp.to_string()),
                 injected: true,
             });
         }
         _ => {}
+    }
+}
+
+/// Render a tool state's model-facing result. Current OpenCode states carry
+/// ordered text/file content; legacy states carry `output`. Text stays
+/// verbatim, file/unknown items stay lossless as compact JSON, and fragments
+/// are joined in source order.
+fn render_tool_state_content(state: &Value) -> String {
+    if let Some(content) = state.get("content") {
+        match content {
+            Value::String(text) => return text.clone(),
+            Value::Array(items) if !items.is_empty() => {
+                return items
+                    .iter()
+                    .map(render_tool_content_item)
+                    .collect::<Vec<_>>()
+                    .join("\n");
+            }
+            _ => {}
+        }
+    }
+    match state.get("output") {
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Null) | None => String::new(),
+        Some(other) => serde_json::to_string(other).unwrap_or_default(),
+    }
+}
+
+fn render_tool_content_item(item: &Value) -> String {
+    match item.get("type").and_then(|kind| kind.as_str()) {
+        Some("text") => item
+            .get("text")
+            .and_then(|text| text.as_str())
+            .unwrap_or("")
+            .to_string(),
+        _ => serde_json::to_string(item).unwrap_or_default(),
     }
 }
 
@@ -1393,8 +1430,8 @@ fn load_qa_pairs(conn: &Connection, full_id: &str) -> ReadResult<Vec<QaPair>> {
             if answers.is_empty() {
                 // Fallback: the `"question"="answer"` pairs of the
                 // output text, matched by question text first.
-                let output = state.get("output").and_then(|o| o.as_str()).unwrap_or("");
-                let from_output = answers_from_output(output);
+                let output = render_tool_state_content(state);
+                let from_output = answers_from_output(&output);
                 match from_output
                     .iter()
                     .find(|(question, _)| question == &q.question)
