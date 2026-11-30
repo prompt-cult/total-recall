@@ -38,7 +38,7 @@ packages:
 Archives are named `total-recall_<version>_<target-triple>.tar.gz`.
 
 ```bash
-VERSION=0.28.2
+VERSION=0.28.3
 TRIPLE=aarch64-apple-darwin
 curl -fsSLO "https://github.com/prompt-cult/total-recall/releases/download/v${VERSION}/total-recall_${VERSION}_${TRIPLE}.tar.gz"
 curl -fsSLO "https://github.com/prompt-cult/total-recall/releases/download/v${VERSION}/SHA256SUMS"
