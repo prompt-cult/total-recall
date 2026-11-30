@@ -38,7 +38,7 @@ packages:
 Archives are named `total-recall_<version>_<target-triple>.tar.gz`.
 
 ```bash
-VERSION=0.28.3
+VERSION=0.28.4
 TRIPLE=aarch64-apple-darwin
 curl -fsSLO "https://github.com/prompt-cult/total-recall/releases/download/v${VERSION}/total-recall_${VERSION}_${TRIPLE}.tar.gz"
 curl -fsSLO "https://github.com/prompt-cult/total-recall/releases/download/v${VERSION}/SHA256SUMS"
@@ -50,7 +50,8 @@ install -m 0644 SKILL.md "${HOME}/.config/opencode/skills/total-recall/SKILL.md"
 ```
 
 The `skill` CLI command or MCP `skill` tool serves the installed skill. `help`
-returns the generated CLI help page.
+returns help and version details: the built release version followed by the
+generated CLI help page.
 
 Target triples are `aarch64-apple-darwin`, `x86_64-apple-darwin`,
 `x86_64-pc-windows-msvc`, `x86_64-unknown-linux-gnu`, and
@@ -68,7 +69,13 @@ archives present. mise reads the same file automatically.
 ```bash
 cargo build --release
 ./target/release/total-recall --version
+./target/release/total-recall --help
 ```
+
+A source build reports the nearest Git tag or commit. Release automation sets
+`TOTAL_RECALL_VERSION` from the tag and compiles that value into every artifact,
+so `--version` and the first line of `-h`, `--help`, `help`, and MCP `help` all
+identify the built release. The product version is not stored in `Cargo.toml`.
 
 For a vendor-free build with no LLM calls or API key:
 

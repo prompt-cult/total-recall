@@ -449,12 +449,22 @@ text; `list --markdown` and `user-messages --markdown` select Markdown;
 `--json` selects JSON where supported. `extract-by-type` always emits raw
 `type,timestamp,json` lines and ignores the presentation flags.
 
+`--version` prints the compiled build version. `-h`, `--help`, and `help` print
+that same version line first, followed by the generated help page; the MCP
+`help` tool returns the same combined text. Release builds receive the version
+from the release tag, while source builds use Git metadata. The product version
+is not maintained in `Cargo.toml`; see
+[the build-version design](docs/rust-build-version.md).
+
 ```bash
 cargo build --release
 B=./target/release/total-recall
 
-# Version (matches the Cargo package / release tag)
+# Built version (release automation supplies the tag; source builds use Git)
 $B --version
+
+# Help and version details: the same version line first, then the help page
+$B --help
 
 # List rollouts for a harness (--harness is required; vibe | opencode | codex | pi;
 # mistral-vibe is an alias for vibe)
@@ -559,8 +569,10 @@ The binary runs as an MCP JSON-RPC 2.0 stdio server exposing `harness`,
 `prior_period_summary`, `line_histogram`, and
 `he_said_she_said_they_did`.
 
-`help`, `skill`, and `line_histogram` return text. Record-shaped tools return
-a bare compact JSON array whose first element is a `type=meta` record.
+`help` returns help and version details: the built release version followed by
+the generated CLI help page. `skill` and `line_histogram` also return text.
+Record-shaped tools return a bare compact JSON array whose first element is a
+`type=meta` record.
 Session tools take one `session_id`; listing/index/search tools take a window
 when it is empty; `harness`, `help`, `skill`, `line_histogram`, and
 `chat_with_mercury` need no session. The generated schemas are the parameter
@@ -667,9 +679,10 @@ Prebuilt archives ship on every tagged release. Asset names are
 `total-recall_<version>_<target-triple>.tar.gz` — for example
 `total-recall_0.7.0_x86_64-unknown-linux-gnu.tar.gz` — and each archive holds
 the `total-recall` executable and the release's `SKILL.md` at its root. The
-The binary goes on your `PATH`; the skill goes into the skills directory
+binary goes on your `PATH`; the skill goes into the skills directory
 (`~/.config/opencode/skills/total-recall/SKILL.md`). The `skill` CLI command or
-MCP `skill` tool serves it; `help` returns the generated CLI help page.
+MCP `skill` tool serves it; `help` returns help and version details, with the
+built release version first.
 
 ### mise
 

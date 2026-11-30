@@ -8,6 +8,11 @@ the contract — the user bumps, tests locally, and rolls out if they like it.
 Tag main only when it is tested. Squash-merge keeps history at one commit per
 issue. Never leave a branch hanging: merge it or kill it.
 
+Branch names are founder-directed. Do not invent, infer, or normalise a branch
+name: use exactly the name the founder specifies for the issue. A release-line
+name such as `0.28.x` is a PR branch from current `main`, not a persistent
+release branch.
+
 Every release carries release notes about the recent significant changes: the
 CHANGELOG gains its version entry at release time, and the GitHub release
 body is populated from that entry before the release is called done. A tag

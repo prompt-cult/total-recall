@@ -461,7 +461,7 @@ impl TotalRecallServer {
     pub fn with_harness(harness: String) -> Self {
         Self {
             harness,
-            cli_help: CLI_HELP_FALLBACK.to_string(),
+            cli_help: format!("total-recall {}\n\n{}", crate::VERSION, CLI_HELP_FALLBACK),
         }
     }
 
@@ -637,7 +637,7 @@ impl TotalRecallServer {
 
     #[tool(
         name = "skill",
-        description = "Total-recall MCP tool: return the release's skills/total-recall/SKILL.md (the tool surface and usage guide) through the text flood-control path — capped at max_bytes, cut at a line boundary, overflow to a text file named by the EOF marker with its line histogram. Resolution: TOTAL_RECALL_SKILL_PATH if set and non-empty, else <HOME>/.config/opencode/skills/total-recall/SKILL.md, else walk up from the server binary looking for skills/total-recall/SKILL.md. A missing skill returns a descriptive error. The `help` tool carries the generated CLI help page instead."
+        description = "Total-recall MCP tool: return the release's skills/total-recall/SKILL.md (the tool surface and usage guide) through the text flood-control path — capped at max_bytes, cut at a line boundary, overflow to a text file named by the EOF marker with its line histogram. Resolution: TOTAL_RECALL_SKILL_PATH if set and non-empty, else <HOME>/.config/opencode/skills/total-recall/SKILL.md, else walk up from the server binary looking for skills/total-recall/SKILL.md. A missing skill returns a descriptive error. The `help` tool carries help and version details instead."
     )]
     async fn skill_tool(
         &self,
@@ -679,7 +679,7 @@ impl TotalRecallServer {
 
     #[tool(
         name = "help",
-        description = "Total-recall MCP tool: return the CLI's generated help page (clap) as text. MCP is the preferred mode for harness agents; the core session-mining actions are also available through the CLI. Points to the `skill` tool (or `total-recall skill` on the CLI) for the full tool surface and usage guide. No parameters."
+        description = "Total-recall MCP tool: return help and version details — the built release version on the first line, followed by the CLI's generated help page (clap) as text. MCP is the preferred mode for harness agents; the core session-mining actions are also available through the CLI. Points to the `skill` tool (or `total-recall skill` on the CLI) for the full tool surface and usage guide. No parameters."
     )]
     async fn help_tool(&self) -> Result<CallToolResult, McpError> {
         Ok(capped_text(

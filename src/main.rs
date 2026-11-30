@@ -19,8 +19,11 @@ use total_recall::{
 };
 
 #[derive(Parser)]
-#[command(name = "total-recall")]
-#[command(version)]
+#[command(
+    name = "total-recall",
+    version = total_recall::VERSION,
+    help_template = "{name} {version}\n\n{about-with-newline}\n{usage-heading} {usage}\n\n{all-args}{after-help}"
+)]
 #[command(about = "Total-recall MCP tool for log mining of session rollouts")]
 #[command(
     long_about = "Total-recall MCP tool and CLI for log mining of session rollouts as a long-term memory store.
