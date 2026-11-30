@@ -37,7 +37,7 @@ MCP publishes bare tool names. A client may display them with a
 | `profile_session` | `profile` | Profile one rollout; MCP returns meta plus `type=event` records. The profile cache is on by default. |
 | `extract_messages` | — | MCP-only normalized message extraction; returns meta plus `type=message` records. There is no CLI `extract` command. |
 | `extract_user_messages` | `user-messages` | Extract verbatim user messages; injected records are skipped by default. |
-| `extract_by_type` | `extract-by-type` | Select `user|assistant|tool|thinking|todo|compaction|questions|all`. MCP returns meta plus `type=entry` records; the CLI emits raw `type,timestamp,json` lines. |
+| `extract_by_type` | `extract-by-type` | Select `user\|assistant\|tool\|thinking\|todo\|compaction\|questions\|all`. MCP returns meta plus `type=entry` records; the CLI emits raw `type,timestamp,json` lines. |
 | `index_sessions` | `index` | Build or refresh per-session tantivy shadow indexes. |
 | `do_android_dream_of_electric_sheep` | `do-android-dream-of-electric-sheep` | Ranked full-text search over indexed content and thinking. |
 | `summary_cache` | `summary-cache` | Inspect summary-cache blocks and the unsummarised tail without calling an LLM. |
