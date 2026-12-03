@@ -243,23 +243,19 @@ fn session_meta_directory(path: &Path) -> Option<String> {
 
 pub struct PiAdapter {
     root: PathBuf,
-    from_env: bool,
 }
 
 impl PiAdapter {
     pub fn new() -> Self {
-        let (root, from_env) = match crate::rollout::env_root(PI_ROOT_ENV_VAR) {
-            Some(path) => (path, true),
+        let root = match crate::rollout::env_root(PI_ROOT_ENV_VAR) {
+            Some(path) => path,
             None => resolve_root(PI_ROOT_ENV_VAR, &[".pi", "agent", "sessions"]),
         };
-        Self { root, from_env }
+        Self { root }
     }
 
     pub fn with_root<P: Into<PathBuf>>(root: P) -> Self {
-        Self {
-            root: root.into(),
-            from_env: true,
-        }
+        Self { root: root.into() }
     }
 
     /// Walk the project-slug store and collect every session file with its
@@ -390,10 +386,6 @@ impl Default for PiAdapter {
 impl RolloutAdapter for PiAdapter {
     fn name(&self) -> &'static str {
         "pi"
-    }
-
-    fn root_is_from_env(&self) -> bool {
-        self.from_env
     }
 
     fn shadow_index_root(&self) -> PathBuf {

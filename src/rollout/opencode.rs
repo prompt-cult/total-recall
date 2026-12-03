@@ -28,27 +28,22 @@ use crate::todo_history::{TodoItemState, TodoWrite};
 /// otherwise. Nothing is written to the database.
 pub struct OpenCodeAdapter {
     db_path: PathBuf,
-    from_env: bool,
 }
 
 impl OpenCodeAdapter {
     pub fn new() -> Self {
-        let (db_path, from_env) = resolve_root(
+        let db_path = normalize_db_path(resolve_root(
             OPENCODE_ROOT_ENV_VAR,
             &[".local/share/opencode", "opencode.db"],
-        );
-        let db_path = normalize_db_path(db_path);
-        Self { db_path, from_env }
+        ));
+        Self { db_path }
     }
 
     /// Path points at the opencode SQLite database file. If a directory is
     /// given, `opencode.db` inside it is used.
     pub fn with_root<P: Into<PathBuf>>(root: P) -> Self {
         let db_path = normalize_db_path(root.into());
-        Self {
-            db_path,
-            from_env: true,
-        }
+        Self { db_path }
     }
 
     fn connect(&self) -> ReadResult<Connection> {
@@ -494,10 +489,6 @@ impl Default for OpenCodeAdapter {
 impl RolloutAdapter for OpenCodeAdapter {
     fn name(&self) -> &'static str {
         "opencode"
-    }
-
-    fn root_is_from_env(&self) -> bool {
-        self.from_env
     }
 
     fn most_recent_session_id(&self) -> Option<String> {

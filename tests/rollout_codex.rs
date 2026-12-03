@@ -1,11 +1,7 @@
-mod common;
-
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
 use total_recall::{CodexAdapter, EventType, RolloutAdapter};
-
-use common::lock_env;
 
 fn codex_test_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("rollouts/codex_sessions")
@@ -319,19 +315,6 @@ fn test_codex_no_session_error() {
     let err = adapter().read_session("nope").unwrap_err();
     assert!(err.contains("no session matching 'nope'"), "{err}");
     assert!(err.contains("codex_sessions"), "{err}");
-}
-
-#[test]
-fn test_codex_root_env_override() {
-    let _guard = lock_env();
-    let root = codex_test_root();
-    let _env = common::EnvGuard::set("TOTAL_RECALL_CODEX_ROOT", root.to_str().unwrap());
-    let adapter = CodexAdapter::new();
-    assert!(
-        adapter.root_is_from_env(),
-        "env override must mark from_env"
-    );
-    assert_eq!(adapter.read_session(SESSION_A).unwrap().len(), 8);
 }
 
 /// Resumed-segment rollouts (`rollout-<ts>-<conv-uuid>_<segment-uuid>.jsonl`)

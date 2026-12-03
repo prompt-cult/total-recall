@@ -1,11 +1,7 @@
-mod common;
-
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
 use total_recall::{EventType, PiAdapter, RolloutAdapter};
-
-use common::lock_env;
 
 fn pi_test_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("rollouts/pi_sessions")
@@ -253,17 +249,4 @@ fn test_pi_no_session_error() {
     let err = adapter().read_session("nope").unwrap_err();
     assert!(err.contains("no session matching 'nope'"), "{err}");
     assert!(err.contains("pi_sessions"), "{err}");
-}
-
-#[test]
-fn test_pi_root_env_override() {
-    let _guard = lock_env();
-    let root = pi_test_root();
-    let _env = common::EnvGuard::set("TOTAL_RECALL_PI_ROOT", root.to_str().unwrap());
-    let adapter = PiAdapter::new();
-    assert!(
-        adapter.root_is_from_env(),
-        "env override must mark from_env"
-    );
-    assert_eq!(adapter.read_session(SESSION_A).unwrap().len(), 6);
 }

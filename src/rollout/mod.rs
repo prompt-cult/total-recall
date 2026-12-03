@@ -690,14 +690,6 @@ pub trait RolloutAdapter: Send + Sync {
     /// [`RolloutAdapter::payload_stamp`] + a clock check — one stamp per
     /// session, valid or stale, everywhere.
     fn shadow_index_root(&self) -> PathBuf;
-
-    /// Whether this adapter's storage root came from its `TOTAL_RECALL_<H>_ROOT`
-    /// environment override (true) or the `$HOME`-derived live default (false).
-    /// Used by the sandbox guard; adapters that take an explicit root (`with_root`,
-    /// mock) report true so they are never refused.
-    fn root_is_from_env(&self) -> bool {
-        true
-    }
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -1410,11 +1402,6 @@ pub const PI_ROOT_ENV_VAR: &str = "TOTAL_RECALL_PI_ROOT";
 /// this tool calls `vibe`, and this variable points at the same store.
 pub const MISTRAL_VIBE_ROOT_ENV_VAR: &str = "TOTAL_RECALL_MISTRAL_VIBE_ROOT";
 
-/// When set to "1"/"true", `make_adapter` refuses to build any adapter whose
-/// root did NOT come from its env override — mechanically enforcing that no
-/// code path reads a live store in sandboxed dev/test runs.
-pub const SANDBOX_ENV_VAR: &str = "TOTAL_RECALL_SANDBOX";
-
 /// Read a root-override env var. Empty string counts as unset.
 pub fn env_root(var: &str) -> Option<PathBuf> {
     std::env::var(var)
@@ -1423,19 +1410,12 @@ pub fn env_root(var: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// Whether the sandbox guard is armed.
-pub fn sandbox_enabled() -> bool {
-    std::env::var(SANDBOX_ENV_VAR)
-        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-        .unwrap_or(false)
-}
-
-/// Resolve an adapter storage root. Precedence:
-/// `TOTAL_RECALL_<H>_ROOT` (non-empty) > `$HOME`-derived default > relative fallback.
-/// Returns the path and whether it came from the env override.
-pub fn resolve_root(var: &str, home_segments: &[&str]) -> (PathBuf, bool) {
-    if let Some(p) = env_root(var) {
-        return (p, true);
+/// Resolve an adapter storage root from its non-empty environment override or
+/// built-in `$HOME`-derived default. Explicit roots are selected above this
+/// helper by `make_adapter` and the adapters' `with_root` constructors.
+pub fn resolve_root(var: &str, home_segments: &[&str]) -> PathBuf {
+    if let Some(path) = env_root(var) {
+        return path;
     }
     let mut path = std::env::var("HOME")
         .map(PathBuf::from)
@@ -1443,7 +1423,7 @@ pub fn resolve_root(var: &str, home_segments: &[&str]) -> (PathBuf, bool) {
     for seg in home_segments {
         path.push(seg);
     }
-    (path, false)
+    path
 }
 
 /// The full extract-by-type kind list: the four raw message-derived kinds

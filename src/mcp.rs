@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use rmcp::{
     ErrorData as McpError, RoleServer, ServerHandler,
     handler::server::{tool::ToolCallContext, wrapper::Parameters},
@@ -434,6 +436,7 @@ pub struct LineHistogramParams {
 #[derive(Clone)]
 pub struct TotalRecallServer {
     harness: String,
+    root: Option<PathBuf>,
     /// The CLI's rendered clap help page, injected by `main` (the binary is
     /// also the MCP server, so it can hand the page over at startup). The
     /// `help` tool serves it; a server built without the injection serves
@@ -461,8 +464,14 @@ impl TotalRecallServer {
     pub fn with_harness(harness: String) -> Self {
         Self {
             harness,
+            root: None,
             cli_help: format!("total-recall {}\n\n{}", crate::VERSION, CLI_HELP_FALLBACK),
         }
+    }
+
+    pub fn with_root(mut self, root: Option<PathBuf>) -> Self {
+        self.root = root;
+        self
     }
 
     pub fn with_cli_help(mut self, cli_help: String) -> Self {
@@ -475,7 +484,8 @@ impl TotalRecallServer {
     }
 
     fn adapter(&self) -> Result<Box<dyn RolloutAdapter>, McpError> {
-        make_adapter(&self.harness).map_err(|e| McpError::internal_error(e, None))
+        make_adapter(&self.harness, self.root.as_deref())
+            .map_err(|e| McpError::internal_error(e, None))
     }
 }
 

@@ -1,4 +1,5 @@
 use std::io::Write;
+use std::path::PathBuf;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
@@ -43,6 +44,11 @@ pub struct Cli {
     /// Required for store-backed CLI commands; optional for mcp (falls back to HARNESS).
     #[arg(long, global = true)]
     pub harness: Option<String>,
+
+    /// Storage root for the selected harness. Overrides its environment
+    /// override and built-in default.
+    #[arg(long, global = true, value_name = "PATH")]
+    pub root: Option<PathBuf>,
 
     /// Session ID (partial match). Defaults to most recent.
     #[arg(long, global = true)]
@@ -375,8 +381,9 @@ async fn main() -> Result<()> {
             use clap::CommandFactory;
             Cli::command().render_help().to_string()
         };
-        let server =
-            total_recall::mcp::TotalRecallServer::with_harness(harness).with_cli_help(cli_help);
+        let server = total_recall::mcp::TotalRecallServer::with_harness(harness)
+            .with_root(cli.root)
+            .with_cli_help(cli_help);
         let service = server.serve(stdio()).await?;
         service.waiting().await?;
         return Ok(());
@@ -478,7 +485,7 @@ async fn main() -> Result<()> {
             std::process::exit(2);
         }
     };
-    let adapter = make_adapter(harness_name).unwrap_or_else(|e| {
+    let adapter = make_adapter(harness_name, cli.root.as_deref()).unwrap_or_else(|e| {
         eprintln!("error: {}", e);
         std::process::exit(2);
     });

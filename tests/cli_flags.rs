@@ -61,7 +61,7 @@ fn global_flags_accepted_after_subcommand() {
 
 #[test]
 fn each_documented_global_flag_works_after_subcommand() {
-    let cases: [FlagCheck; 6] = [
+    let cases: [FlagCheck; 7] = [
         (vec!["bin", "list", "--json"], |c| c.json),
         (vec!["bin", "list", "--markdown"], |c| c.markdown),
         (vec!["bin", "list", "--full"], |c| c.full),
@@ -72,12 +72,26 @@ fn each_documented_global_flag_works_after_subcommand() {
         (vec!["bin", "list", "--harness", "vibe"], |c| {
             c.harness.as_deref() == Some("vibe")
         }),
+        (vec!["bin", "list", "--root", "/tmp/store"], |c| {
+            c.root.as_deref() == Some(Path::new("/tmp/store"))
+        }),
     ];
     for (args, check) in cases {
         let cli = Cli::try_parse_from(args)
             .unwrap_or_else(|e| panic!("clap rejected flag after subcommand: {e}"));
         assert!(check(&cli));
     }
+}
+
+#[test]
+fn root_flag_is_global_and_parses_as_a_path() {
+    let before = Cli::try_parse_from(["bin", "--root", "fixtures/store", "list"])
+        .expect("--root before subcommand");
+    assert_eq!(before.root.as_deref(), Some(Path::new("fixtures/store")));
+
+    let after = Cli::try_parse_from(["bin", "list", "--root", "fixtures/store"])
+        .expect("--root after subcommand");
+    assert_eq!(after.root.as_deref(), Some(Path::new("fixtures/store")));
 }
 
 #[test]
@@ -130,7 +144,6 @@ fn user_messages_applies_record_clamp_without_other_bounds() {
             "user-messages",
         ])
         .env("TOTAL_RECALL_VIBE_ROOT", &*root)
-        .env("TOTAL_RECALL_SANDBOX", "1")
         .output()
         .expect("run user-messages");
     assert!(output.status.success(), "{output:?}");

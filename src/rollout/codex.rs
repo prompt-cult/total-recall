@@ -320,23 +320,19 @@ fn session_meta_directory(path: &Path) -> Option<String> {
 
 pub struct CodexAdapter {
     root: PathBuf,
-    from_env: bool,
 }
 
 impl CodexAdapter {
     pub fn new() -> Self {
-        let (root, from_env) = match crate::rollout::env_root(CODEX_ROOT_ENV_VAR) {
-            Some(path) => (path, true),
+        let root = match crate::rollout::env_root(CODEX_ROOT_ENV_VAR) {
+            Some(path) => path,
             None => resolve_root(CODEX_ROOT_ENV_VAR, &[".codex", "sessions"]),
         };
-        Self { root, from_env }
+        Self { root }
     }
 
     pub fn with_root<P: Into<PathBuf>>(root: P) -> Self {
-        Self {
-            root: root.into(),
-            from_env: true,
-        }
+        Self { root: root.into() }
     }
 
     /// Walk the date-hierarchical store and collect every rollout file with
@@ -460,10 +456,6 @@ impl Default for CodexAdapter {
 impl RolloutAdapter for CodexAdapter {
     fn name(&self) -> &'static str {
         "codex"
-    }
-
-    fn root_is_from_env(&self) -> bool {
-        self.from_env
     }
 
     fn shadow_index_root(&self) -> PathBuf {

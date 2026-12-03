@@ -25,25 +25,21 @@ use super::{
 /// messages.jsonl, each id namespace its own.
 pub struct VibeAdapter {
     root: PathBuf,
-    from_env: bool,
 }
 
 impl VibeAdapter {
     pub fn new() -> Self {
-        let (root, from_env) = match crate::rollout::env_root(VIBE_ROOT_ENV_VAR)
+        let root = match crate::rollout::env_root(VIBE_ROOT_ENV_VAR)
             .or_else(|| crate::rollout::env_root(MISTRAL_VIBE_ROOT_ENV_VAR))
         {
-            Some(path) => (path, true),
+            Some(path) => path,
             None => resolve_root(VIBE_ROOT_ENV_VAR, &[".vibe", "logs", "session"]),
         };
-        Self { root, from_env }
+        Self { root }
     }
 
     pub fn with_root<P: Into<PathBuf>>(root: P) -> Self {
-        Self {
-            root: root.into(),
-            from_env: true,
-        }
+        Self { root: root.into() }
     }
 
     fn session_dir(&self, session_id: &str) -> Option<PathBuf> {
@@ -687,10 +683,6 @@ impl Default for VibeAdapter {
 impl RolloutAdapter for VibeAdapter {
     fn name(&self) -> &'static str {
         "vibe"
-    }
-
-    fn root_is_from_env(&self) -> bool {
-        self.from_env
     }
 
     fn shadow_index_root(&self) -> PathBuf {

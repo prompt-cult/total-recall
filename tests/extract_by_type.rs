@@ -437,7 +437,6 @@ fn cli_positive_clamp_emits_valid_json() {
         ])
         .current_dir(&cwd)
         .env("TOTAL_RECALL_VIBE_ROOT", &*root)
-        .env("TOTAL_RECALL_SANDBOX", "1")
         .output()
         .expect("run cli extraction");
     assert!(output.status.success(), "{output:?}");
