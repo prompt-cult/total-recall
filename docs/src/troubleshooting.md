@@ -70,8 +70,7 @@ Install the release's `SKILL.md` at
 ## Search reports "not indexed" or "corrupt"
 
 Run `total-recall --harness <name> index` or MCP `index_sessions`, then search
-again. File-backed indexes refresh automatically when their source changes.
-OpenCode indexes are not freshness-checked; rerun `index` after sessions change.
+again. Search rebuilds an index automatically when its payload stamp changes.
 
 A corrupt index is reported in the search metadata. Delete the affected
 disposable [shadow root](configuration.md#generated-files) and rebuild if the
@@ -102,8 +101,8 @@ text. Tool calls appear in `they_did` without their results.
 
 ## Todo, question, or thinking entries are missing
 
-An empty result can mean the harness did not record that data. Todo history is
-currently OpenCode-only. Question entries appear only for sessions with recorded
+An empty result can mean the harness did not record that data. Todo history
+requires recorded todo updates; question entries require recorded
 question/answer interactions. Codex reasoning is encrypted at rest and cannot
 be extracted or indexed.
 

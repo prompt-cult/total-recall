@@ -5,6 +5,51 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.29.0] - 2026-12-03
+
+### Added
+
+- **Global `--root PATH` for CLI and MCP.** Storage roots resolve as built-in
+  default, then the harness environment override, then the explicit global
+  option. Empty environment overrides are treated as unset.
+- **Cross-harness conformance coverage.** One suite exercises Vibe, OpenCode,
+  Codex, and Pi against equivalent session fixtures for listing, profile,
+  extraction, typed entries, todo and question history, cache identity, and
+  search freshness.
+
+### Changed
+
+- **One feature contract across harnesses.** Multi-part user turns, tool calls
+  and results, todo history, question/answer extraction, compaction boundaries,
+  canonical session IDs, directory filters, and cache keys now follow shared
+  adapter behaviour wherever the harness recorded the data.
+- **Search freshness follows source changes.** Vibe uses payload and chunk
+  modification times; OpenCode uses its store's payload stamp; canonical IDs
+  are used for index metadata.
+- **Untimestamped sessions can use summary-cache blocks.** Cache coverage is
+  based on message IDs rather than requiring fabricated timestamps.
+- **README, mdBook, skill, and operational documentation are concise and
+  harness-neutral.** Legacy external chat-history pointers and Rust build
+  tutorials are removed.
+
+### Fixed
+
+- **Vibe preserves readable thinking and question/answer interactions** in both
+  legacy and unified session formats. Native tool call identity is retained.
+- **OpenCode groups parts from one source message** so listing, profile, and
+  extraction counts agree, while preserving reasoning, tool inputs, and results.
+- **Compaction slicing uses typed or injected markers** across adapters, so
+  ordinary prose cannot forge a boundary.
+- **MCP user-message extraction delegates to the selected adapter** instead of
+  duplicating role filtering.
+
+### Removed
+
+- **The pseudo-sandbox guard and provenance bookkeeping.** Root selection is a
+  path choice, not an operating-system sandbox.
+- **The `compact` and `recall` CLI aliases.** `prior-period-summary` is the
+  canonical command.
+
 ## [0.28.4] - 2026-11-30
 
 ### Fixed

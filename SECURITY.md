@@ -4,8 +4,8 @@
 
 | Version | Supported |
 |---------|-----------|
-| 0.28.x | yes |
-| < 0.28 | no |
+| 0.29.x | yes |
+| < 0.29 | no |
 
 Security fixes land on `main` and are released in the next patch tag; see
 [CHANGELOG.md](CHANGELOG.md). There is no LTS branch.

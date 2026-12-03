@@ -41,7 +41,8 @@ accepts `--session <id>`; `index` and search accept repeatable `--sessions <id>`
 For listing, indexing, and search, an MCP call without `session_id` uses its
 window. `hours_back: 0` means that tool's default window, not the whole store.
 Use `all: true` for the whole MCP store; it cannot be combined with a non-zero
-`hours_back`. `directory` filters by a substring of the session directory.
+`hours_back`. `directory` filters by a case-insensitive literal substring of the
+session directory.
 
 | Operation | MCP default | CLI default | Whole store |
 |---|---|---|---|
@@ -111,11 +112,9 @@ rest, so that content is unavailable. Search uses Tantivy query syntax over the
 `content` and `thinking` fields and returns up to 10 hits per searched session,
 merged by relevance.
 
-File-backed indexes are rebuilt when search detects a stale source file.
-OpenCode database sessions do not expose a reliable source modification time, so
-rerun `index` after their sessions change. Missing OpenCode indexes and corrupt
-indexes are reported in the search metadata rather than treated as empty
-history.
+Search freshness-checks each index against the adapter's payload stamp and
+rebuilds it when the source changes. Missing or corrupt indexes are reported in
+the search metadata rather than treated as empty history.
 
 Indexes and caches are disposable. Their locations are listed in
 [Configuration](configuration.md#generated-files).
@@ -135,9 +134,8 @@ plan/todo information, commits, and an orientation summary. It does not infer
 in-flight work or next steps. Its prompts are byte-bounded; when older context
 is dropped, the metadata reports the dropped bytes and message count.
 
-Todo history is currently available only from OpenCode sessions. Other
-harnesses report that section as unavailable rather than inventing an empty
-history.
+Todo history is derived from recorded todo updates on every harness. Sessions
+without recorded updates have no todo history to report.
 
 ## Parameters
 
