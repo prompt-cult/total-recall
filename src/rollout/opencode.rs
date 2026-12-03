@@ -13,9 +13,9 @@ use super::{
 use crate::todo_history::{TodoItemState, TodoWrite};
 
 /// OpenCode adapter. Reads session history from the local SQLite database at
-/// ~/.local/share/opencode/opencode.db (read-only), mirroring the schema used
-/// by opencode-chat-history: session(id, parent_id, title, time_created,
-/// time_updated), message(id, session_id, data JSON with role and time.created),
+/// ~/.local/share/opencode/opencode.db (read-only), using the legacy schema:
+/// session(id, parent_id, title, time_created, time_updated),
+/// message(id, session_id, data JSON with role and time.created),
 /// part(id, message_id, data JSON with type text|tool|compaction|...).
 ///
 /// OpenCode 2.2 moved the log store: the registry is `session_v2` and the

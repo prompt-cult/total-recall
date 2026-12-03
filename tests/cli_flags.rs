@@ -176,6 +176,17 @@ fn index_and_sheep_appear_in_help() {
 }
 
 #[test]
+fn legacy_summary_aliases_are_not_cli_commands() {
+    for alias in ["compact", "recall"] {
+        let err = match Cli::try_parse_from(["bin", alias]) {
+            Ok(_) => panic!("the removed {alias} alias must not parse"),
+            Err(e) => e,
+        };
+        assert_eq!(err.kind(), ErrorKind::InvalidSubcommand);
+    }
+}
+
+#[test]
 fn harness_global_flag_works_after_index_and_sheep() {
     let index = Cli::try_parse_from(["bin", "index", "--harness", "vibe"])
         .unwrap_or_else(|e| panic!("clap rejected --harness after index: {e}"));

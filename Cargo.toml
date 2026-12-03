@@ -3,12 +3,12 @@ name = "total-recall"
 publish = false
 edition = "2024"
 authors = ["Simon Massey"]
-description = "Total-recall MCP tool for fast compaction and log mining of session rollouts as a long-term memory store"
+description = "MCP tool and CLI for mining session rollouts into searchable long-term memory"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/prompt-cult/total-recall"
 documentation = "https://docs.rs/total-recall"
 readme = "README.md"
-keywords = ["mcp", "compaction", "agents", "opencode", "rollout"]
+keywords = ["mcp", "log-mining", "session-memory", "agents", "rollout"]
 categories = [
     "command-line-utilities",
     "development-tools",
@@ -32,7 +32,7 @@ exclude = [
 # LLM vendors are compile-time features. A vendor-free build
 # (`--no-default-features`) keeps every log-mining tool and makes no LLM call;
 # the LLM-backed tools fail with an explicit "not compiled into this build"
-# error instead. See README "Build features".
+# error instead.
 default = ["mercury", "mistral"]
 # Inception Mercury 3 (`--provider mercury`, the default).
 mercury = ["dep:dotenvy"]
