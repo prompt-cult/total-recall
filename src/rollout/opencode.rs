@@ -7,8 +7,8 @@ use rusqlite::{Connection, OpenFlags};
 use super::{
     BackendKind, EventType, InterestingEvent, LISTING_ROW_CAP, OPENCODE_ROOT_ENV_VAR, QaPair,
     ReadResult, RolloutAdapter, RolloutMessage, SessionListing, SessionProfile, SessionSummary,
-    no_session_error, parse_questions_payload, parse_quoted_string, resolve_root,
-    summarize_tool_call,
+    ToolCallDetail, no_session_error, pair_tool_results, parse_questions_payload,
+    parse_quoted_string, resolve_root, summarize_tool_call,
 };
 use crate::todo_history::{TodoItemState, TodoWrite};
 
@@ -137,11 +137,11 @@ fn legacy_part_stream(
 ) -> ReadResult<Vec<(Value, Value, i64, bool)>> {
     let mut stmt = conn
         .prepare(
-            "SELECT m.data, p.data, p.time_created
+            "SELECT m.id, m.data, p.data, p.time_created
               FROM message m
               JOIN part p ON m.id = p.message_id
               WHERE m.session_id = ?1
-              ORDER BY m.time_created ASC, p.time_created ASC",
+              ORDER BY m.time_created ASC, m.id ASC, p.time_created ASC, p.id ASC",
         )
         .map_err(|e| format!("cannot query opencode messages for {full_id}: {e}"))?;
     let rows = stmt
@@ -149,20 +149,27 @@ fn legacy_part_stream(
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
-                row.get::<_, i64>(2)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, i64>(3)?,
             ))
         })
         .map_err(|e| format!("cannot read opencode messages for {full_id}: {e}"))?;
     let mut stream = Vec::new();
     for row in rows.flatten() {
-        let (msg_json, part_json, part_time) = row;
-        let msg: Value = match serde_json::from_str(&msg_json) {
+        let (message_id, msg_json, part_json, part_time) = row;
+        let mut msg: Value = match serde_json::from_str(&msg_json) {
             Ok(v) => v,
             Err(e) => {
                 tracing::warn!("opencode session {full_id}: skipping unparseable message: {e}");
                 continue;
             }
         };
+        if let Some(object) = msg.as_object_mut() {
+            object.insert(
+                "__total_recall_message_id".to_string(),
+                Value::String(message_id),
+            );
+        }
         let part: Value = match serde_json::from_str(&part_json) {
             Ok(v) => v,
             Err(e) => {
@@ -189,7 +196,7 @@ fn legacy_part_stream(
 fn v2_part_stream(conn: &Connection, full_id: &str) -> ReadResult<Vec<(Value, Value, i64, bool)>> {
     let mut stmt = conn
         .prepare(
-            "SELECT type, data, time_created
+            "SELECT id, type, data, time_created
               FROM session_message
               WHERE session_id = ?1
               ORDER BY seq ASC",
@@ -200,13 +207,14 @@ fn v2_part_stream(conn: &Connection, full_id: &str) -> ReadResult<Vec<(Value, Va
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
-                row.get::<_, i64>(2)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, i64>(3)?,
             ))
         })
         .map_err(|e| format!("cannot read opencode messages for {full_id}: {e}"))?;
     let mut stream = Vec::new();
     for row in rows.flatten() {
-        let (row_type, data_json, time_created) = row;
+        let (message_id, row_type, data_json, time_created) = row;
         let data: Value = match serde_json::from_str(&data_json) {
             Ok(v) => v,
             Err(e) => {
@@ -216,7 +224,7 @@ fn v2_part_stream(conn: &Connection, full_id: &str) -> ReadResult<Vec<(Value, Va
         };
         match row_type.as_str() {
             "user" => stream.push((
-                serde_json::json!({"role": "user", "time": {"created": time_created}}),
+                serde_json::json!({"role": "user", "time": {"created": time_created}, "__total_recall_message_id": message_id}),
                 serde_json::json!({"type": "text", "text": data.get("text")}),
                 time_created,
                 false,
@@ -227,8 +235,11 @@ fn v2_part_stream(conn: &Connection, full_id: &str) -> ReadResult<Vec<(Value, Va
                     .and_then(|c| c.as_array())
                     .cloned()
                     .unwrap_or_default();
-                let msg =
-                    serde_json::json!({"role": "assistant", "time": {"created": time_created}});
+                let msg = serde_json::json!({
+                    "role": "assistant",
+                    "time": {"created": time_created},
+                    "__total_recall_message_id": message_id
+                });
                 for part in content {
                     if let Some(normalized) = v2_normalize_part(part) {
                         stream.push((msg.clone(), normalized, time_created, false));
@@ -236,20 +247,20 @@ fn v2_part_stream(conn: &Connection, full_id: &str) -> ReadResult<Vec<(Value, Va
                 }
             }
             "compaction" => stream.push((
-                serde_json::json!({"role": "user", "time": {"created": time_created}}),
+                serde_json::json!({"role": "user", "time": {"created": time_created}, "__total_recall_message_id": message_id}),
                 serde_json::json!({"type": "compaction"}),
                 time_created,
                 true,
             )),
             "system" | "synthetic" => stream.push((
-                serde_json::json!({"role": "user", "time": {"created": time_created}}),
+                serde_json::json!({"role": "user", "time": {"created": time_created}, "__total_recall_message_id": message_id}),
                 serde_json::json!({
                     "type": "text",
                     "text": data.get("text"),
                     "synthetic": true
                 }),
                 time_created,
-                false,
+                true,
             )),
             _ => {}
         }
@@ -279,125 +290,240 @@ fn v2_normalize_part(part: Value) -> Option<Value> {
     }
 }
 
-/// Load every message of a session in log order — the dialogue projection of
-/// the layout-agnostic part stream.
+/// Load every message of a session in log order. Parts from one source
+/// message become one normalized dialogue message; tool results, synthetic
+/// text, and compaction markers remain separate records.
 fn load_messages(conn: &Connection, full_id: &str) -> ReadResult<Vec<RolloutMessage>> {
     let stream = load_part_stream(conn, full_id)?;
     let mut messages = Vec::new();
-    for (msg, part, _, _) in stream {
-        let role = msg
-            .get("role")
-            .and_then(|r| r.as_str())
-            .unwrap_or("unknown")
-            .to_string();
-        let ts_ms = msg
-            .get("time")
-            .and_then(|t| t.get("created"))
-            .and_then(|t| t.as_i64())
-            .unwrap_or(0);
-        let timestamp = ms_to_iso8601(ts_ms);
-        append_part(&mut messages, &role, &timestamp, &part);
+    let mut index = 0usize;
+    while index < stream.len() {
+        let message_id = stream[index]
+            .0
+            .get("__total_recall_message_id")
+            .and_then(Value::as_str);
+        let mut end = index + 1;
+        if let Some(message_id) = message_id {
+            while end < stream.len()
+                && stream[end]
+                    .0
+                    .get("__total_recall_message_id")
+                    .and_then(Value::as_str)
+                    == Some(message_id)
+            {
+                end += 1;
+            }
+        }
+        append_source_message(&mut messages, &stream[index..end]);
+        index = end;
     }
+    pair_tool_results(&mut messages);
     Ok(messages)
 }
 
-/// Render one part of the log stream into dialogue messages: text prose,
-/// reasoning, tool calls with their outputs, and the compaction marker.
-fn append_part(messages: &mut Vec<RolloutMessage>, role: &str, timestamp: &str, part: &Value) {
-    let ptype = part.get("type").and_then(|t| t.as_str()).unwrap_or("");
-    match ptype {
-        "text" => {
-            if part
+/// Aggregate one source message, splitting at typed compaction parts so a
+/// marker can never move prose from one side of the boundary to the other.
+fn append_source_message(messages: &mut Vec<RolloutMessage>, stream: &[(Value, Value, i64, bool)]) {
+    let (msg, _, _, _) = &stream[0];
+    let role = msg
+        .get("role")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown")
+        .to_string();
+    let ts_ms = msg
+        .get("time")
+        .and_then(|time| time.get("created"))
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+    let timestamp = ms_to_iso8601(ts_ms);
+    let mut segment: Vec<(usize, &Value, bool)> = Vec::new();
+
+    for (position, (_, part, _, stream_injected)) in stream.iter().enumerate() {
+        if part.get("type").and_then(Value::as_str) == Some("compaction") {
+            flush_source_segment(messages, &role, &timestamp, &segment);
+            segment.clear();
+            messages.push(compaction_message(&timestamp));
+        } else {
+            segment.push((position, part, *stream_injected));
+        }
+    }
+    flush_source_segment(messages, &role, &timestamp, &segment);
+}
+
+/// Render the non-compaction parts of one source message. Real text,
+/// reasoning, and tool calls share one aggregate; synthetic text and tool
+/// results keep their own records and source ordering.
+fn flush_source_segment(
+    messages: &mut Vec<RolloutMessage>,
+    role: &str,
+    timestamp: &str,
+    segment: &[(usize, &Value, bool)],
+) {
+    let mut texts = Vec::new();
+    let mut thinking = Vec::new();
+    let mut summaries = Vec::new();
+    let mut details = Vec::new();
+    let mut events: Vec<(usize, RolloutMessage)> = Vec::new();
+    let mut first_real_part = None;
+
+    for (position, part, stream_injected) in segment {
+        let injected = *stream_injected
+            || part
                 .get("synthetic")
-                .and_then(|s| s.as_bool())
-                .unwrap_or(false)
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+        if injected {
+            if part.get("type").and_then(Value::as_str) == Some("text")
+                && let Some(text) = part.get("text").and_then(Value::as_str)
             {
-                return;
+                events.push((
+                    *position,
+                    RolloutMessage {
+                        role: role.to_string(),
+                        content: text.to_string(),
+                        thinking: None,
+                        tool_calls_summary: Vec::new(),
+                        tool_call_details: Vec::new(),
+                        tool_call_input: None,
+                        tool_call_id: None,
+                        tool_call_name: None,
+                        tool_call_output: None,
+                        timestamp: Some(timestamp.to_string()),
+                        injected: true,
+                    },
+                ));
             }
-            let content = part
-                .get("text")
-                .and_then(|t| t.as_str())
-                .unwrap_or("")
-                .to_string();
-            messages.push(RolloutMessage {
-                role: role.to_string(),
-                content,
-                thinking: None,
-                tool_calls_summary: Vec::new(),
-                tool_call_input: None,
-                timestamp: Some(timestamp.to_string()),
-                injected: false,
-            });
+            continue;
         }
-        "reasoning" => {
-            if part
-                .get("synthetic")
-                .and_then(|s| s.as_bool())
-                .unwrap_or(false)
-            {
-                return;
+
+        match part.get("type").and_then(Value::as_str).unwrap_or("") {
+            "text" => {
+                if let Some(text) = part.get("text").and_then(Value::as_str) {
+                    texts.push(text.to_string());
+                    first_real_part.get_or_insert(*position);
+                }
             }
-            let thinking = part
-                .get("text")
-                .and_then(|t| t.as_str())
-                .unwrap_or("")
-                .to_string();
-            if thinking.is_empty() {
-                return;
+            "reasoning" => {
+                if let Some(text) = part.get("text").and_then(Value::as_str)
+                    && !text.is_empty()
+                {
+                    thinking.push(text.to_string());
+                    first_real_part.get_or_insert(*position);
+                }
             }
-            messages.push(RolloutMessage {
-                role: role.to_string(),
-                content: String::new(),
-                thinking: Some(thinking),
-                tool_calls_summary: Vec::new(),
-                tool_call_input: None,
-                timestamp: Some(timestamp.to_string()),
-                injected: false,
-            });
+            "tool" => {
+                let (summary, detail) = tool_call_from_part(part);
+                summaries.push(summary);
+                details.push(detail);
+                first_real_part.get_or_insert(*position);
+                if let Some(result) = tool_result_from_part(part, timestamp) {
+                    events.push((*position, result));
+                }
+            }
+            _ => {}
         }
-        "tool" => {
-            let tool = part
-                .get("tool")
-                .and_then(|t| t.as_str())
-                .unwrap_or("?")
-                .to_string();
-            let state = part.get("state").cloned().unwrap_or(Value::Null);
-            let native_input = state.get("input").cloned();
-            let input = native_input.clone().unwrap_or(Value::Null);
-            let args = serde_json::to_string(&input).unwrap_or_else(|_| "{}".to_string());
-            let summary = summarize_tool_call(&tool, &args);
-            messages.push(RolloutMessage {
-                role: "assistant".to_string(),
-                content: String::new(),
-                thinking: None,
-                tool_calls_summary: vec![summary],
-                tool_call_input: None,
-                timestamp: Some(timestamp.to_string()),
-                injected: false,
-            });
-            let out = render_tool_state_content(&state);
-            messages.push(RolloutMessage {
-                role: "tool".to_string(),
-                content: out,
-                thinking: None,
-                tool_calls_summary: Vec::new(),
-                tool_call_input: native_input,
-                timestamp: Some(timestamp.to_string()),
-                injected: false,
-            });
+    }
+
+    if let Some(first_real_part) = first_real_part {
+        for (position, event) in &events {
+            if *position < first_real_part {
+                messages.push(event.clone());
+            }
         }
-        "compaction" => {
-            messages.push(RolloutMessage {
-                role: "user".to_string(),
-                content: "context compaction".to_string(),
-                thinking: None,
-                tool_calls_summary: Vec::new(),
-                tool_call_input: None,
-                timestamp: Some(timestamp.to_string()),
-                injected: true,
-            });
+        messages.push(RolloutMessage {
+            role: role.to_string(),
+            content: texts.join("\n"),
+            thinking: (!thinking.is_empty()).then_some(thinking.join("\n")),
+            tool_calls_summary: summaries,
+            tool_call_details: details,
+            tool_call_input: None,
+            tool_call_id: None,
+            tool_call_name: None,
+            tool_call_output: None,
+            timestamp: Some(timestamp.to_string()),
+            injected: false,
+        });
+        for (position, event) in &events {
+            if *position >= first_real_part {
+                messages.push(event.clone());
+            }
         }
-        _ => {}
+    } else {
+        messages.extend(events.into_iter().map(|(_, event)| event));
+    }
+}
+
+fn tool_call_from_part(part: &Value) -> (String, ToolCallDetail) {
+    let tool = part
+        .get("tool")
+        .and_then(Value::as_str)
+        .unwrap_or("?")
+        .to_string();
+    let state = part.get("state").cloned().unwrap_or(Value::Null);
+    let input = state.get("input").cloned().unwrap_or(Value::Null);
+    let args = serde_json::to_string(&input).unwrap_or_else(|_| "{}".to_string());
+    let summary = summarize_tool_call(&tool, &args);
+    let id = part
+        .get("callID")
+        .or_else(|| part.get("callId"))
+        .or_else(|| part.get("id"))
+        .and_then(Value::as_str)
+        .map(String::from);
+    (
+        summary,
+        ToolCallDetail {
+            id,
+            name: tool,
+            input,
+        },
+    )
+}
+
+fn tool_result_from_part(part: &Value, timestamp: &str) -> Option<RolloutMessage> {
+    let tool = part
+        .get("tool")
+        .and_then(Value::as_str)
+        .unwrap_or("?")
+        .to_string();
+    let state = part.get("state").cloned().unwrap_or(Value::Null);
+    let call_id = part
+        .get("callID")
+        .or_else(|| part.get("callId"))
+        .or_else(|| part.get("id"))
+        .and_then(Value::as_str)
+        .map(String::from);
+    Some(RolloutMessage {
+        role: "tool".to_string(),
+        content: render_tool_state_content(&state),
+        thinking: None,
+        tool_calls_summary: Vec::new(),
+        tool_call_details: Vec::new(),
+        tool_call_input: state.get("input").cloned(),
+        tool_call_id: call_id,
+        tool_call_name: Some(tool),
+        tool_call_output: state
+            .get("output")
+            .or_else(|| state.get("content"))
+            .or_else(|| state.get("metadata"))
+            .cloned(),
+        timestamp: Some(timestamp.to_string()),
+        injected: false,
+    })
+}
+
+fn compaction_message(timestamp: &str) -> RolloutMessage {
+    RolloutMessage {
+        role: "user".to_string(),
+        content: "context compaction".to_string(),
+        thinking: None,
+        tool_calls_summary: Vec::new(),
+        tool_call_details: Vec::new(),
+        tool_call_input: None,
+        tool_call_id: None,
+        tool_call_name: None,
+        tool_call_output: None,
+        timestamp: Some(timestamp.to_string()),
+        injected: true,
     }
 }
 
@@ -508,6 +634,20 @@ impl RolloutAdapter for OpenCodeAdapter {
         self.resolve_session_id(&conn, session_id)
     }
 
+    fn payload_stamp(&self, session_id: &str) -> Option<i64> {
+        let conn = self.connect().ok()?;
+        let full_id = self.resolve_session_id(&conn, session_id)?;
+        session_time_updated(&conn, &full_id).map(|ms| ms.div_euclid(1000))
+    }
+
+    fn resolve_location(&self, session_id: &str) -> ReadResult<(String, PathBuf)> {
+        let conn = self.connect()?;
+        let full_id = self
+            .resolve_session_id(&conn, session_id)
+            .ok_or_else(|| no_session_error(&self.db_path, session_id))?;
+        Ok((full_id, self.db_path.clone()))
+    }
+
     fn shadow_index_root(&self) -> PathBuf {
         self.db_path
             .parent()
@@ -554,15 +694,41 @@ impl RolloutAdapter for OpenCodeAdapter {
                 COALESCE(p.bytes, 0)
             FROM session s
             LEFT JOIN (
-                SELECT session_id,
-                    SUM(CASE WHEN json_extract(data, '$.role') = 'user' THEN 1 ELSE 0 END) AS user_count,
-                    SUM(CASE WHEN json_extract(data, '$.role') = 'assistant' THEN 1 ELSE 0 END) AS assistant_count,
-                    SUM(length(data)) AS bytes
-                FROM message GROUP BY session_id
+                SELECT m.session_id,
+                    SUM(CASE WHEN json_extract(m.data, '$.role') = 'user'
+                        AND r.message_id IS NOT NULL THEN 1 ELSE 0 END) AS user_count,
+                    SUM(CASE WHEN json_extract(m.data, '$.role') = 'assistant'
+                        AND r.message_id IS NOT NULL THEN 1 ELSE 0 END) AS assistant_count,
+                    SUM(length(m.data)) AS bytes
+                FROM message m
+                LEFT JOIN (
+                    SELECT DISTINCT message_id, segment
+                    FROM (
+                        SELECT message_id, data,
+                            COALESCE(SUM(CASE WHEN json_extract(data, '$.type') = 'compaction'
+                                THEN 1 ELSE 0 END) OVER (
+                                    PARTITION BY message_id
+                                    ORDER BY time_created ASC, id ASC
+                                    ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+                                ), 0) AS segment
+                        FROM part
+                    ) ordered_part
+                    WHERE json_extract(data, '$.synthetic') IS NOT 1
+                      AND (
+                          json_extract(data, '$.type') = 'tool'
+                          OR (json_extract(data, '$.type') = 'text'
+                              AND json_type(data, '$.text') = 'text')
+                          OR (json_extract(data, '$.type') = 'reasoning'
+                              AND json_type(data, '$.text') = 'text'
+                              AND length(json_extract(data, '$.text')) > 0)
+                      )
+                ) r ON r.message_id = m.id
+                GROUP BY m.session_id
             ) m ON m.session_id = s.id
             LEFT JOIN (
                 SELECT session_id,
-                    SUM(CASE WHEN json_extract(data, '$.type') = 'tool' THEN 1 ELSE 0 END) AS tool_count,
+                    SUM(CASE WHEN json_extract(data, '$.type') = 'tool'
+                        AND json_extract(data, '$.synthetic') IS NOT 1 THEN 1 ELSE 0 END) AS tool_count,
                     SUM(CASE WHEN json_extract(data, '$.type') = 'compaction' THEN 1 ELSE 0 END) AS compaction_count,
                     COUNT(*) AS part_count,
                     SUM(length(data)) AS bytes
@@ -741,11 +907,15 @@ impl RolloutAdapter for OpenCodeAdapter {
     }
 
     fn read_qa_pairs(&self, session_id: &str) -> ReadResult<Vec<QaPair>> {
+        self.read_qa_pairs_window(session_id, true)
+    }
+
+    fn read_qa_pairs_window(&self, session_id: &str, full: bool) -> ReadResult<Vec<QaPair>> {
         let conn = self.connect()?;
         let full_id = self
             .resolve_session_id(&conn, session_id)
             .ok_or_else(|| no_session_error(&self.db_path, session_id))?;
-        load_qa_pairs(&conn, &full_id)
+        load_qa_pairs(&conn, &full_id, full)
     }
 }
 
@@ -771,7 +941,7 @@ fn scoped_listing_sqlite(
     let window_count: usize = match conn.query_row(
         "SELECT COUNT(*) FROM session
          WHERE (?1 = 0 OR time_updated >= ?2)
-           AND (?3 IS NULL OR directory LIKE '%' || ?3 || '%')",
+           AND (?3 IS NULL OR ?3 = '' OR directory IS NULL OR instr(lower(directory), lower(?3)) > 0)",
         rusqlite::params![hours_back as i64, cutoff, directory],
         |r| r.get::<_, i64>(0),
     ) {
@@ -793,7 +963,7 @@ fn scoped_listing_sqlite(
             SELECT id, title, parent_id, directory, time_created, time_updated
             FROM session
             WHERE (?1 = 0 OR time_updated >= ?2)
-              AND (?3 IS NULL OR directory LIKE '%' || ?3 || '%')
+              AND (?3 IS NULL OR ?3 = '' OR directory IS NULL OR instr(lower(directory), lower(?3)) > 0)
             ORDER BY time_updated DESC
             LIMIT ?4
         )
@@ -807,17 +977,43 @@ fn scoped_listing_sqlite(
             COALESCE(p.bytes, 0)
         FROM window w
         LEFT JOIN (
-            SELECT session_id,
-                SUM(CASE WHEN json_extract(data, '$.role') = 'user' THEN 1 ELSE 0 END) AS user_count,
-                SUM(CASE WHEN json_extract(data, '$.role') = 'assistant' THEN 1 ELSE 0 END) AS assistant_count,
-                SUM(length(data)) AS bytes
-            FROM message
-            WHERE session_id IN (SELECT id FROM window)
-            GROUP BY session_id
+            SELECT m.session_id,
+                SUM(CASE WHEN json_extract(m.data, '$.role') = 'user'
+                    AND r.message_id IS NOT NULL THEN 1 ELSE 0 END) AS user_count,
+                SUM(CASE WHEN json_extract(m.data, '$.role') = 'assistant'
+                    AND r.message_id IS NOT NULL THEN 1 ELSE 0 END) AS assistant_count,
+                SUM(length(m.data)) AS bytes
+            FROM message m
+            LEFT JOIN (
+                SELECT DISTINCT message_id, segment
+                FROM (
+                    SELECT message_id, data,
+                        COALESCE(SUM(CASE WHEN json_extract(data, '$.type') = 'compaction'
+                            THEN 1 ELSE 0 END) OVER (
+                                PARTITION BY message_id
+                                ORDER BY time_created ASC, id ASC
+                                ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+                            ), 0) AS segment
+                    FROM part
+                    WHERE session_id IN (SELECT id FROM window)
+                ) ordered_part
+                WHERE json_extract(data, '$.synthetic') IS NOT 1
+                  AND (
+                      json_extract(data, '$.type') = 'tool'
+                      OR (json_extract(data, '$.type') = 'text'
+                          AND json_type(data, '$.text') = 'text')
+                      OR (json_extract(data, '$.type') = 'reasoning'
+                          AND json_type(data, '$.text') = 'text'
+                          AND length(json_extract(data, '$.text')) > 0)
+                  )
+            ) r ON r.message_id = m.id
+            WHERE m.session_id IN (SELECT id FROM window)
+            GROUP BY m.session_id
         ) m ON m.session_id = w.id
         LEFT JOIN (
             SELECT session_id,
-                SUM(CASE WHEN json_extract(data, '$.type') = 'tool' THEN 1 ELSE 0 END) AS tool_count,
+                SUM(CASE WHEN json_extract(data, '$.type') = 'tool'
+                    AND json_extract(data, '$.synthetic') IS NOT 1 THEN 1 ELSE 0 END) AS tool_count,
                 SUM(CASE WHEN json_extract(data, '$.type') = 'compaction' THEN 1 ELSE 0 END) AS compaction_count,
                 COUNT(*) AS part_count,
                 SUM(length(data)) AS bytes
@@ -936,7 +1132,6 @@ fn scoped_listing_sqlite(
     for summary in &mut summaries {
         summary.child_sessions = children.remove(&summary.session_id).unwrap_or_default();
     }
-
     SessionListing {
         sessions: summaries,
         window_count,
@@ -1005,8 +1200,9 @@ fn v2_summary_from_row(row: V2Row) -> SessionSummary {
 }
 
 /// The full 2.2 listing. The message log aggregates read `session_message`
-/// directly: role/type counts from the row types, tool/part counts from the
-/// inlined content arrays via `json_each`, bytes from the row data sizes.
+/// directly: dialogue counts include only rows with real renderable content,
+/// tool counts come from non-synthetic inline parts, and part counts mirror
+/// the profile's one-row-or-content-array contract.
 fn v2_list_all(conn: &Connection) -> SessionListing {
     let sql = "
         SELECT s.id, COALESCE(s.title, s.slug, s.id), s.parent_id, s.directory,
@@ -1016,27 +1212,43 @@ fn v2_list_all(conn: &Connection) -> SessionListing {
             COALESCE(m.bytes, 0),
             COALESCE(p.tool_count, 0),
             COALESCE(p.compaction_count, 0),
-            COALESCE(p.part_count, 0),
+            COALESCE(m.part_count, 0),
             COALESCE(p.bytes, 0)
         FROM session_v2 s
         LEFT JOIN (
             SELECT session_id,
-                SUM(CASE WHEN type = 'user' THEN 1 ELSE 0 END) AS user_count,
-                SUM(CASE WHEN type = 'assistant' THEN 1 ELSE 0 END) AS assistant_count,
-                SUM(length(data)) AS bytes
+                SUM(CASE WHEN type = 'user'
+                    AND json_type(data, '$.text') = 'text' THEN 1 ELSE 0 END) AS user_count,
+                SUM(CASE WHEN type = 'assistant' AND EXISTS (
+                    SELECT 1 FROM json_each(session_message.data, '$.content') j
+                    WHERE json_extract(j.value, '$.synthetic') IS NOT 1
+                      AND (
+                          json_extract(j.value, '$.type') = 'tool'
+                          OR (json_extract(j.value, '$.type') = 'text'
+                              AND json_type(j.value, '$.text') = 'text')
+                          OR (json_extract(j.value, '$.type') = 'reasoning'
+                              AND json_type(j.value, '$.text') = 'text'
+                              AND length(json_extract(j.value, '$.text')) > 0)
+                      )
+                ) THEN 1 ELSE 0 END) AS assistant_count,
+                SUM(length(data)) AS bytes,
+                SUM(CASE WHEN type = 'assistant'
+                    THEN json_array_length(data, '$.content') ELSE 1 END) AS part_count
             FROM session_message GROUP BY session_id
         ) m ON m.session_id = s.id
         LEFT JOIN (
             SELECT r.session_id,
-                SUM(CASE WHEN json_extract(j.value, '$.type') = 'tool' THEN 1 ELSE 0 END) AS tool_count,
-                SUM(CASE WHEN json_extract(j.value, '$.type') = 'compaction' THEN 1 ELSE 0 END) AS compaction_count,
-                COUNT(*) AS part_count,
+                SUM(CASE WHEN r.type = 'assistant'
+                    AND json_extract(j.value, '$.type') = 'tool'
+                    AND json_extract(j.value, '$.synthetic') IS NOT 1 THEN 1 ELSE 0 END) AS tool_count,
+                SUM(CASE WHEN r.type = 'compaction' THEN 1 ELSE 0 END) AS compaction_count,
                 0 AS bytes
             FROM (
-                SELECT session_id, data,
-                    CASE WHEN type = 'assistant' THEN '$.content' ELSE '$.type' END AS path
+                SELECT session_id, type, data,
+                    CASE WHEN type = 'assistant' THEN '$.content' ELSE NULL END AS path
                 FROM session_message
-            ) r, json_each(r.data, r.path) j
+            ) r
+            LEFT JOIN json_each(r.data, r.path) j
             GROUP BY r.session_id
         ) p ON p.session_id = s.id
         ORDER BY s.time_updated DESC";
@@ -1065,7 +1277,7 @@ fn v2_scoped_listing(
         .query_row(
             "SELECT COUNT(*) FROM session_v2
              WHERE (?1 = 0 OR time_updated >= ?2)
-               AND (?3 IS NULL OR directory LIKE '%' || ?3 || '%')",
+               AND (?3 IS NULL OR ?3 = '' OR directory IS NULL OR instr(lower(directory), lower(?3)) > 0)",
             rusqlite::params![hours_back as i64, cutoff, directory],
             |r| r.get::<_, i64>(0),
         )
@@ -1077,7 +1289,7 @@ fn v2_scoped_listing(
             SELECT id, title, parent_id, directory, time_created, time_updated
             FROM session_v2
             WHERE (?1 = 0 OR time_updated >= ?2)
-              AND (?3 IS NULL OR directory LIKE '%' || ?3 || '%')
+              AND (?3 IS NULL OR ?3 = '' OR directory IS NULL OR instr(lower(directory), lower(?3)) > 0)
             ORDER BY time_updated DESC
             LIMIT ?4
         )
@@ -1088,30 +1300,46 @@ fn v2_scoped_listing(
             COALESCE(m.bytes, 0),
             COALESCE(p.tool_count, 0),
             COALESCE(p.compaction_count, 0),
-            COALESCE(p.part_count, 0),
+            COALESCE(m.part_count, 0),
             COALESCE(p.bytes, 0)
         FROM window w
         LEFT JOIN (
             SELECT session_id,
-                SUM(CASE WHEN type = 'user' THEN 1 ELSE 0 END) AS user_count,
-                SUM(CASE WHEN type = 'assistant' THEN 1 ELSE 0 END) AS assistant_count,
-                SUM(length(data)) AS bytes
+                SUM(CASE WHEN type = 'user'
+                    AND json_type(data, '$.text') = 'text' THEN 1 ELSE 0 END) AS user_count,
+                SUM(CASE WHEN type = 'assistant' AND EXISTS (
+                    SELECT 1 FROM json_each(session_message.data, '$.content') j
+                    WHERE json_extract(j.value, '$.synthetic') IS NOT 1
+                      AND (
+                          json_extract(j.value, '$.type') = 'tool'
+                          OR (json_extract(j.value, '$.type') = 'text'
+                              AND json_type(j.value, '$.text') = 'text')
+                          OR (json_extract(j.value, '$.type') = 'reasoning'
+                              AND json_type(j.value, '$.text') = 'text'
+                              AND length(json_extract(j.value, '$.text')) > 0)
+                      )
+                ) THEN 1 ELSE 0 END) AS assistant_count,
+                SUM(length(data)) AS bytes,
+                SUM(CASE WHEN type = 'assistant'
+                    THEN json_array_length(data, '$.content') ELSE 1 END) AS part_count
             FROM session_message
             WHERE session_id IN (SELECT id FROM window)
             GROUP BY session_id
         ) m ON m.session_id = w.id
         LEFT JOIN (
             SELECT r.session_id,
-                SUM(CASE WHEN json_extract(j.value, '$.type') = 'tool' THEN 1 ELSE 0 END) AS tool_count,
-                SUM(CASE WHEN json_extract(j.value, '$.type') = 'compaction' THEN 1 ELSE 0 END) AS compaction_count,
-                COUNT(*) AS part_count,
+                SUM(CASE WHEN r.type = 'assistant'
+                    AND json_extract(j.value, '$.type') = 'tool'
+                    AND json_extract(j.value, '$.synthetic') IS NOT 1 THEN 1 ELSE 0 END) AS tool_count,
+                SUM(CASE WHEN r.type = 'compaction' THEN 1 ELSE 0 END) AS compaction_count,
                 0 AS bytes
             FROM (
-                SELECT session_id, data,
-                    CASE WHEN type = 'assistant' THEN '$.content' ELSE '$.type' END AS path
+                SELECT session_id, type, data,
+                    CASE WHEN type = 'assistant' THEN '$.content' ELSE NULL END AS path
                 FROM session_message
                 WHERE session_id IN (SELECT id FROM window)
-            ) r, json_each(r.data, r.path) j
+            ) r
+            LEFT JOIN json_each(r.data, r.path) j
             GROUP BY r.session_id
         ) p ON p.session_id = w.id
         ORDER BY w.time_updated DESC";
@@ -1147,7 +1375,6 @@ fn v2_scoped_listing(
     for summary in &mut sessions {
         summary.child_sessions = children.remove(&summary.session_id).unwrap_or_default();
     }
-
     SessionListing {
         sessions,
         window_count,
@@ -1361,11 +1588,22 @@ fn todo_items_from_part(part: &Value, full_id: &str) -> Option<Vec<TodoItemState
 /// several. A completed part without metadata falls back to the
 /// `state.output` text (`"question"="answer"` pairs). Pending or otherwise
 /// unfinished question parts yield no pair.
-fn load_qa_pairs(conn: &Connection, full_id: &str) -> ReadResult<Vec<QaPair>> {
+fn load_qa_pairs(conn: &Connection, full_id: &str, full: bool) -> ReadResult<Vec<QaPair>> {
     let stream = load_part_stream(conn, full_id)?;
+    let last_compaction = stream
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, part, _, _))| {
+            part.get("type").and_then(|t| t.as_str()) == Some("compaction")
+        })
+        .map(|(index, _)| index)
+        .next_back();
 
     let mut pairs = Vec::new();
-    for (msg, part, _time, _) in stream {
+    for (index, (msg, part, _time, _)) in stream.into_iter().enumerate() {
+        if !full && last_compaction.is_some_and(|marker| index < marker) {
+            continue;
+        }
         if part.get("type").and_then(|t| t.as_str()) != Some("tool")
             || part.get("tool").and_then(|t| t.as_str()) != Some("question")
         {
@@ -1523,7 +1761,9 @@ fn profile_session_sqlite(conn: &Connection, full_id: &str) -> ReadResult<Sessio
 
     for (i, msg) in messages.iter().enumerate() {
         let line_num = (i + 1) as u64;
-        *role_counts.entry(msg.role.clone()).or_insert(0) += 1;
+        if !msg.injected {
+            *role_counts.entry(msg.role.clone()).or_insert(0) += 1;
+        }
 
         if msg.content.contains("context compaction") && msg.injected {
             interesting_events.push(InterestingEvent {
@@ -1570,10 +1810,4 @@ pub(crate) fn now_ms() -> i64 {
         .duration_since(std::time::SystemTime::UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as i64
-}
-
-/// ISO8601 cutoff string for `hours_back` hours ago (used for string
-/// comparisons against SessionSummary::end_time).
-pub(crate) fn iso_cutoff(hours_back: u64) -> String {
-    ms_to_iso8601(now_ms() - (hours_back as i64) * 3_600_000)
 }

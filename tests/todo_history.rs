@@ -464,7 +464,7 @@ fn adapter_unknown_session_is_the_house_no_session_error() {
 }
 
 #[test]
-fn a_non_opencode_harness_gets_the_explicit_unsupported_error() {
+fn a_harness_without_todo_calls_reads_as_an_empty_history() {
     let dir = scratch("todo_history_mock");
     let path = dir.join("messages.jsonl");
     std::fs::write(
@@ -473,14 +473,10 @@ fn a_non_opencode_harness_gets_the_explicit_unsupported_error() {
     )
     .unwrap();
     let adapter = total_recall::MockAdapter::new(&path);
-    let err = adapter
+    let writes = adapter
         .read_todo_writes("mock", true)
-        .expect_err("a non-opencode harness must refuse, never return an empty list");
-    assert!(
-        err.contains("todo_history is only available for the opencode harness"),
-        "{err}"
-    );
-    assert!(err.contains("mock"), "the error names the harness: {err}");
+        .expect("the shared reader serves every harness");
+    assert!(writes.is_empty(), "{writes:?}");
 }
 
 // --- MCP stdio server -------------------------------------------------------

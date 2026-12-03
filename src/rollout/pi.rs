@@ -25,9 +25,9 @@ use std::path::{Path, PathBuf};
 
 use super::{
     BackendKind, EventType, InterestingEvent, PI_ROOT_ENV_VAR, ReadResult, RolloutAdapter,
-    RolloutMessage, SessionListing, SessionProfile, SessionSummary, listing_by_mtime, mmap_error,
-    mtime_in_window, no_session_error, read_error, resolve_root, slice_from_compaction,
-    summarize_tool_call,
+    RolloutMessage, SessionListing, SessionProfile, SessionSummary, ToolCallDetail,
+    directory_passes, listing_by_mtime, mmap_error, mtime_in_window, no_session_error,
+    pair_tool_results, read_error, resolve_root, slice_from_markers, summarize_tool_call,
 };
 
 /// The UUID in a session filename: `<ISOts>_<uuid>.jsonl`.
@@ -71,8 +71,8 @@ fn parts_thinking(content: &serde_json::Value) -> Option<String> {
     (!joined.is_empty()).then_some(joined)
 }
 
-/// The tool-call summaries of an assistant message (`toolCall` parts).
-fn parts_tool_calls(content: &serde_json::Value) -> Vec<String> {
+/// The native tool calls of an assistant message (`toolCall` parts).
+fn parts_tool_calls(content: &serde_json::Value) -> Vec<ToolCallDetail> {
     let Some(parts) = content.as_array() else {
         return Vec::new();
     };
@@ -81,11 +81,14 @@ fn parts_tool_calls(content: &serde_json::Value) -> Vec<String> {
         .filter(|p| p.get("type").and_then(|t| t.as_str()) == Some("toolCall"))
         .filter_map(|p| {
             let name = p.get("name").and_then(|n| n.as_str())?;
-            let args = p.get("arguments");
-            let args_json = args
-                .map(|a| serde_json::to_string(a).unwrap_or_default())
-                .unwrap_or_else(|| "{}".to_string());
-            Some(summarize_tool_call(name, &args_json))
+            Some(ToolCallDetail {
+                id: p.get("id").and_then(|id| id.as_str()).map(String::from),
+                name: name.to_string(),
+                input: p
+                    .get("arguments")
+                    .cloned()
+                    .unwrap_or(serde_json::Value::Null),
+            })
         })
         .collect()
 }
@@ -106,20 +109,65 @@ fn record_to_message(record: &serde_json::Value) -> Option<RolloutMessage> {
         .get("timestamp")
         .and_then(|t| t.as_str())
         .map(String::from);
-    let content = inner
+    let raw_content = inner
         .get("content")
         .cloned()
         .unwrap_or(serde_json::Value::Null);
 
-    let (normalized_role, content, thinking, tool_calls_summary) = match role {
-        "user" => ("user", parts_text(&content), None, Vec::new()),
-        "assistant" => (
-            "assistant",
-            parts_text(&content),
-            parts_thinking(&content),
-            parts_tool_calls(&content),
+    let injected = inner
+        .get("injected")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    if role == "user"
+        && injected
+        && inner
+            .get("content")
+            .and_then(|content| content.as_str())
+            .is_some_and(|content| content.contains("context compaction"))
+    {
+        return Some(RolloutMessage {
+            role: "user".to_string(),
+            content: "context compaction".to_string(),
+            thinking: None,
+            tool_calls_summary: Vec::new(),
+            tool_call_details: Vec::new(),
+            tool_call_input: None,
+            tool_call_id: None,
+            tool_call_name: None,
+            tool_call_output: None,
+            timestamp,
+            injected: true,
+        });
+    }
+    let (normalized_role, content, thinking, tool_call_details, tool_calls_summary) = match role {
+        "user" => (
+            "user",
+            parts_text(&raw_content),
+            None,
+            Vec::new(),
+            Vec::new(),
         ),
-        "toolResult" => ("tool", parts_text(&content), None, Vec::new()),
+        "assistant" => {
+            let details = parts_tool_calls(&raw_content);
+            let summaries = details
+                .iter()
+                .map(|call| summarize_tool_call(&call.name, &call.input.to_string()))
+                .collect();
+            (
+                "assistant",
+                parts_text(&raw_content),
+                parts_thinking(&raw_content),
+                details,
+                summaries,
+            )
+        }
+        "toolResult" => (
+            "tool",
+            parts_text(&raw_content),
+            None,
+            Vec::new(),
+            Vec::new(),
+        ),
         _ => return None,
     };
 
@@ -128,9 +176,31 @@ fn record_to_message(record: &serde_json::Value) -> Option<RolloutMessage> {
         content,
         thinking,
         tool_calls_summary,
+        tool_call_details,
         tool_call_input: None,
+        tool_call_id: if role == "toolResult" {
+            inner
+                .get("toolCallId")
+                .and_then(|id| id.as_str())
+                .map(String::from)
+        } else {
+            None
+        },
+        tool_call_name: if role == "toolResult" {
+            inner
+                .get("toolName")
+                .and_then(|name| name.as_str())
+                .map(String::from)
+        } else {
+            None
+        },
+        tool_call_output: if role == "toolResult" {
+            Some(raw_content)
+        } else {
+            None
+        },
         timestamp,
-        injected: false,
+        injected,
     })
 }
 
@@ -141,6 +211,7 @@ struct LineStats {
     user: u64,
     assistant: u64,
     tool: u64,
+    compacted: bool,
 }
 
 impl LineStats {
@@ -148,8 +219,19 @@ impl LineStats {
         let Some(inner) = record.get("message") else {
             return;
         };
+        let injected = inner
+            .get("injected")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
         match inner.get("role").and_then(|r| r.as_str()) {
-            Some("user") => self.user += 1,
+            Some("user")
+                if injected
+                    && parts_text(inner.get("content").unwrap_or(&serde_json::Value::Null))
+                        .contains("context compaction") =>
+            {
+                self.compacted = true;
+            }
+            Some("user") if !injected => self.user += 1,
             Some("assistant") => self.assistant += 1,
             Some("toolResult") => self.tool += 1,
             _ => {}
@@ -174,6 +256,7 @@ fn parse_jsonl(data: &[u8]) -> Vec<RolloutMessage> {
             Err(e) => tracing::warn!("pi rollout: skipping unparseable line {}: {e}", i + 1),
         }
     }
+    pair_tool_results(&mut messages);
     messages
 }
 
@@ -239,6 +322,17 @@ fn session_meta_directory(path: &Path) -> Option<String> {
     let first = text.lines().find(|l| !l.trim().is_empty())?;
     let v: serde_json::Value = serde_json::from_str(first.trim()).ok()?;
     v.get("cwd").and_then(|c| c.as_str()).map(String::from)
+}
+
+fn session_meta_title(path: &Path) -> Option<String> {
+    let data = std::fs::read(path).ok()?;
+    let text = String::from_utf8_lossy(&data);
+    let first = text.lines().find(|line| !line.trim().is_empty())?;
+    let value: serde_json::Value = serde_json::from_str(first.trim()).ok()?;
+    ["title", "name"]
+        .iter()
+        .find_map(|key| value.get(*key).and_then(|title| title.as_str()))
+        .map(String::from)
 }
 
 pub struct PiAdapter {
@@ -307,9 +401,10 @@ impl PiAdapter {
             return files.into_iter().next().map(|(path, _)| path);
         }
         files
-            .into_iter()
-            .find(|(_, uuid)| uuid.starts_with(session_id))
-            .map(|(path, _)| path)
+            .iter()
+            .find(|(_, uuid)| uuid == session_id)
+            .or_else(|| files.iter().find(|(_, uuid)| uuid.starts_with(session_id)))
+            .map(|(path, _)| path.clone())
     }
 
     fn summarize_file(&self, path: &Path, uuid: &str) -> SessionSummary {
@@ -341,11 +436,14 @@ impl PiAdapter {
         };
         let (first_ts, last_ts) = first_last_timestamps(path);
         let directory = session_meta_directory(path);
-        let title = directory
-            .as_deref()
-            .and_then(|d| Path::new(d).file_name())
-            .and_then(|n| n.to_str())
-            .map(String::from)
+        let title = session_meta_title(path)
+            .or_else(|| {
+                directory
+                    .as_deref()
+                    .and_then(|d| Path::new(d).file_name())
+                    .and_then(|n| n.to_str())
+                    .map(String::from)
+            })
             .or_else(|| {
                 path.parent()
                     .and_then(|p| p.file_name())
@@ -363,7 +461,7 @@ impl PiAdapter {
             user_count: stats.user,
             assistant_count: stats.assistant,
             tool_count: stats.tool,
-            has_compaction: false,
+            has_compaction: stats.compacted,
             directory,
             parent_session_id: None,
             child_sessions: Vec::new(),
@@ -396,13 +494,7 @@ impl RolloutAdapter for PiAdapter {
     }
 
     fn list_sessions(&self) -> Vec<SessionSummary> {
-        let mut summaries: Vec<SessionSummary> = self
-            .session_files()
-            .iter()
-            .map(|(path, uuid)| self.summarize_file(path, uuid))
-            .collect();
-        summaries.sort_by(|a, b| b.start_time.cmp(&a.start_time));
-        summaries
+        self.list_sessions_scoped(0, None).sessions
     }
 
     fn list_sessions_scoped(&self, hours_back: u64, directory: Option<&str>) -> SessionListing {
@@ -413,13 +505,7 @@ impl RolloutAdapter for PiAdapter {
                 continue;
             }
             let summary = self.summarize_file(&path, &uuid);
-            let passes = match (summary.directory.as_deref(), directory) {
-                (Some(dir), Some(filter)) if !filter.is_empty() => {
-                    dir.to_lowercase().contains(&filter.to_lowercase())
-                }
-                _ => true,
-            };
-            if !passes {
+            if !directory_passes(summary.directory.as_deref(), directory) {
                 continue;
             }
             rows.push((mtime, summary));
@@ -444,15 +530,31 @@ impl RolloutAdapter for PiAdapter {
 
     fn read_session_from_compaction(&self, session_id: &str) -> ReadResult<Vec<RolloutMessage>> {
         let messages = self.read_session_mmap(session_id)?;
-        Ok(slice_from_compaction(messages))
+        let markers = self.compaction_markers(&messages);
+        Ok(slice_from_markers(messages, &markers))
+    }
+
+    /// Pi has no separate compaction record in the observed format. Only an
+    /// explicitly injected continuation marker is a boundary; user prose that
+    /// quotes the phrase is not.
+    fn compaction_markers(&self, messages: &[RolloutMessage]) -> Vec<usize> {
+        messages
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m.injected && m.content.contains("context compaction"))
+            .map(|(i, _)| i)
+            .collect()
     }
 
     fn profile_session_opts(&self, session_id: &str, cache: bool) -> ReadResult<SessionProfile> {
+        let canonical = self
+            .resolve_canonical_id(session_id)
+            .unwrap_or_else(|| session_id.to_string());
         let path = self
-            .resolve_path(session_id)
+            .resolve_path(&canonical)
             .ok_or_else(|| no_session_error(&self.root, session_id))?;
 
-        let cache_path = crate::profile_cache::cache_path(&self.shadow_index_root(), session_id);
+        let cache_path = crate::profile_cache::cache_path(&self.shadow_index_root(), &canonical);
         if cache
             && let Some(cached) = crate::profile_cache::read_fresh(
                 &cache_path,
@@ -484,6 +586,16 @@ impl RolloutAdapter for PiAdapter {
             };
             let mut stats = LineStats::default();
             stats.tally(&v);
+
+            if stats.compacted {
+                interesting_events.push(InterestingEvent {
+                    line_number: line_num,
+                    event_type: EventType::Compaction,
+                    summary: "Compaction marker".to_string(),
+                    gap_lines: line_num - last_event_line,
+                });
+                last_event_line = line_num;
+            }
 
             if stats.user > 0 {
                 *role_counts.entry("user".to_string()).or_insert(0) += stats.user;
@@ -524,7 +636,7 @@ impl RolloutAdapter for PiAdapter {
         }
 
         let profile = SessionProfile {
-            session_id: session_id.to_string(),
+            session_id: canonical,
             file_size: data.len() as u64,
             line_count,
             first_ts,
@@ -548,11 +660,31 @@ impl RolloutAdapter for PiAdapter {
             .collect())
     }
 
+    fn payload_stamp(&self, session_id: &str) -> Option<i64> {
+        let canonical = self.resolve_canonical_id(session_id)?;
+        let path = self.resolve_path(&canonical)?;
+        std::fs::metadata(path)
+            .and_then(|meta| meta.modified())
+            .ok()
+            .and_then(super::system_time_secs)
+    }
+
+    fn resolve_location(&self, session_id: &str) -> ReadResult<(String, PathBuf)> {
+        let canonical = self
+            .resolve_canonical_id(session_id)
+            .ok_or_else(|| no_session_error(&self.root, session_id))?;
+        let path = self
+            .resolve_path(&canonical)
+            .ok_or_else(|| no_session_error(&self.root, session_id))?;
+        Ok((canonical, path))
+    }
+
     fn most_recent_session_id(&self) -> Option<String> {
-        self.session_files()
+        self.list_sessions_scoped(0, None)
+            .sessions
             .into_iter()
             .next()
-            .map(|(_, uuid)| uuid)
+            .map(|summary| summary.session_id)
     }
 
     fn resolve_canonical_id(&self, session_id: &str) -> Option<String> {

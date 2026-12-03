@@ -39,7 +39,11 @@ fn message(role: &str, content: &str, ts: Option<&str>, calls: &[&str]) -> Rollo
         content: content.to_string(),
         thinking: None,
         tool_calls_summary: calls.iter().map(|c| c.to_string()).collect(),
+        tool_call_details: Vec::new(),
         tool_call_input: None,
+        tool_call_id: None,
+        tool_call_name: None,
+        tool_call_output: None,
         timestamp: ts.map(str::to_string),
         injected: false,
     }

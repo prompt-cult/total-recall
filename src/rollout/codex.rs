@@ -33,9 +33,9 @@ use std::path::{Path, PathBuf};
 
 use super::{
     BackendKind, CODEX_ROOT_ENV_VAR, EventType, InterestingEvent, ReadResult, RolloutAdapter,
-    RolloutMessage, SessionListing, SessionProfile, SessionSummary, listing_by_mtime, mmap_error,
-    mtime_in_window, no_session_error, read_error, resolve_root, slice_from_compaction,
-    summarize_tool_call,
+    RolloutMessage, SessionListing, SessionProfile, SessionSummary, ToolCallDetail,
+    directory_passes, listing_by_mtime, mmap_error, mtime_in_window, no_session_error,
+    pair_tool_results, read_error, resolve_root, slice_from_markers, summarize_tool_call,
 };
 
 /// The UUID in a rollout filename: `rollout-<ts>-<uuid>.jsonl`, or for a
@@ -107,11 +107,15 @@ fn record_to_message(record: &serde_json::Value) -> Option<RolloutMessage> {
     // shared compaction machinery (slicing, markers, listing flag) sees it.
     if record_type == "compacted" {
         return Some(RolloutMessage {
-            role: "system".to_string(),
+            role: "user".to_string(),
             content: "context compaction".to_string(),
             thinking: None,
             tool_calls_summary: Vec::new(),
+            tool_call_details: Vec::new(),
             tool_call_input: None,
+            tool_call_id: None,
+            tool_call_name: None,
+            tool_call_output: None,
             timestamp,
             injected: true,
         });
@@ -136,24 +140,43 @@ fn record_to_message(record: &serde_json::Value) -> Option<RolloutMessage> {
                 content: message_text(payload),
                 thinking: None,
                 tool_calls_summary: Vec::new(),
+                tool_call_details: Vec::new(),
                 tool_call_input: None,
+                tool_call_id: None,
+                tool_call_name: None,
+                tool_call_output: None,
                 timestamp,
                 injected: false,
             })
         }
         "custom_tool_call" | "function_call" => {
             let name = payload.get("name").and_then(|n| n.as_str()).unwrap_or("?");
-            let input = payload
+            let raw_input = payload
                 .get("input")
                 .or_else(|| payload.get("arguments"))
                 .and_then(|a| a.as_str())
                 .unwrap_or("{}");
+            let input = serde_json::from_str::<serde_json::Value>(raw_input)
+                .unwrap_or_else(|_| serde_json::json!(raw_input));
+            let id = payload
+                .get("call_id")
+                .or_else(|| payload.get("id"))
+                .and_then(|id| id.as_str())
+                .map(String::from);
             Some(RolloutMessage {
                 role: "assistant".to_string(),
                 content: String::new(),
                 thinking: None,
-                tool_calls_summary: vec![summarize_tool_call(name, input)],
+                tool_calls_summary: vec![summarize_tool_call(name, raw_input)],
+                tool_call_details: vec![ToolCallDetail {
+                    id: id.clone(),
+                    name: name.to_string(),
+                    input: input.clone(),
+                }],
                 tool_call_input: None,
+                tool_call_id: None,
+                tool_call_name: None,
+                tool_call_output: None,
                 timestamp,
                 injected: false,
             })
@@ -175,7 +198,18 @@ fn record_to_message(record: &serde_json::Value) -> Option<RolloutMessage> {
                 content,
                 thinking: None,
                 tool_calls_summary: Vec::new(),
+                tool_call_details: Vec::new(),
                 tool_call_input: None,
+                tool_call_id: payload
+                    .get("call_id")
+                    .or_else(|| payload.get("id"))
+                    .and_then(|id| id.as_str())
+                    .map(String::from),
+                tool_call_name: payload
+                    .get("name")
+                    .and_then(|name| name.as_str())
+                    .map(String::from),
+                tool_call_output: payload.get("output").cloned(),
                 timestamp,
                 injected: false,
             })
@@ -246,6 +280,7 @@ fn parse_jsonl(data: &[u8]) -> Vec<RolloutMessage> {
             Err(e) => tracing::warn!("codex rollout: skipping unparseable line {}: {e}", i + 1),
         }
     }
+    pair_tool_results(&mut messages);
     messages
 }
 
@@ -315,6 +350,18 @@ fn session_meta_directory(path: &Path) -> Option<String> {
     payload
         .get("cwd")
         .and_then(|c| c.as_str())
+        .map(String::from)
+}
+
+fn session_meta_title(path: &Path) -> Option<String> {
+    let data = std::fs::read(path).ok()?;
+    let text = String::from_utf8_lossy(&data);
+    let first = text.lines().find(|line| !line.trim().is_empty())?;
+    let value: serde_json::Value = serde_json::from_str(first.trim()).ok()?;
+    value
+        .get("payload")
+        .and_then(|payload| payload.get("title").or_else(|| payload.get("name")))
+        .and_then(|title| title.as_str())
         .map(String::from)
 }
 
@@ -417,11 +464,14 @@ impl CodexAdapter {
         };
         let (first_ts, last_ts) = first_last_timestamps(path);
         let directory = session_meta_directory(path);
-        let title = directory
-            .as_deref()
-            .and_then(|d| Path::new(d).file_name())
-            .and_then(|n| n.to_str())
-            .map(String::from)
+        let title = session_meta_title(path)
+            .or_else(|| {
+                directory
+                    .as_deref()
+                    .and_then(|d| Path::new(d).file_name())
+                    .and_then(|n| n.to_str())
+                    .map(String::from)
+            })
             .unwrap_or_default();
         SessionSummary {
             session_id: uuid.to_string(),
@@ -466,13 +516,7 @@ impl RolloutAdapter for CodexAdapter {
     }
 
     fn list_sessions(&self) -> Vec<SessionSummary> {
-        let mut summaries: Vec<SessionSummary> = self
-            .session_files()
-            .iter()
-            .map(|(path, uuid)| self.summarize_file(path, uuid))
-            .collect();
-        summaries.sort_by(|a, b| b.start_time.cmp(&a.start_time));
-        summaries
+        self.list_sessions_scoped(0, None).sessions
     }
 
     fn list_sessions_scoped(&self, hours_back: u64, directory: Option<&str>) -> SessionListing {
@@ -483,13 +527,7 @@ impl RolloutAdapter for CodexAdapter {
                 continue;
             }
             let summary = self.summarize_file(&path, &uuid);
-            let passes = match (summary.directory.as_deref(), directory) {
-                (Some(dir), Some(filter)) if !filter.is_empty() => {
-                    dir.to_lowercase().contains(&filter.to_lowercase())
-                }
-                _ => true,
-            };
-            if !passes {
+            if !directory_passes(summary.directory.as_deref(), directory) {
                 continue;
             }
             rows.push((mtime, summary));
@@ -514,7 +552,8 @@ impl RolloutAdapter for CodexAdapter {
 
     fn read_session_from_compaction(&self, session_id: &str) -> ReadResult<Vec<RolloutMessage>> {
         let messages = self.read_session_mmap(session_id)?;
-        Ok(slice_from_compaction(messages))
+        let markers = self.compaction_markers(&messages);
+        Ok(slice_from_markers(messages, &markers))
     }
 
     /// The typed `compacted` record replays as an injected marker message;
@@ -529,11 +568,14 @@ impl RolloutAdapter for CodexAdapter {
     }
 
     fn profile_session_opts(&self, session_id: &str, cache: bool) -> ReadResult<SessionProfile> {
+        let canonical = self
+            .resolve_canonical_id(session_id)
+            .unwrap_or_else(|| session_id.to_string());
         let path = self
-            .resolve_path(session_id)
+            .resolve_path(&canonical)
             .ok_or_else(|| no_session_error(&self.root, session_id))?;
 
-        let cache_path = crate::profile_cache::cache_path(&self.shadow_index_root(), session_id);
+        let cache_path = crate::profile_cache::cache_path(&self.shadow_index_root(), &canonical);
         if cache
             && let Some(cached) = crate::profile_cache::read_fresh(
                 &cache_path,
@@ -619,7 +661,7 @@ impl RolloutAdapter for CodexAdapter {
         }
 
         let profile = SessionProfile {
-            session_id: session_id.to_string(),
+            session_id: canonical,
             file_size: data.len() as u64,
             line_count,
             first_ts,
@@ -643,11 +685,31 @@ impl RolloutAdapter for CodexAdapter {
             .collect())
     }
 
+    fn payload_stamp(&self, session_id: &str) -> Option<i64> {
+        let canonical = self.resolve_canonical_id(session_id)?;
+        let path = self.resolve_path(&canonical)?;
+        std::fs::metadata(path)
+            .and_then(|meta| meta.modified())
+            .ok()
+            .and_then(super::system_time_secs)
+    }
+
+    fn resolve_location(&self, session_id: &str) -> ReadResult<(String, PathBuf)> {
+        let canonical = self
+            .resolve_canonical_id(session_id)
+            .ok_or_else(|| no_session_error(&self.root, session_id))?;
+        let path = self
+            .resolve_path(&canonical)
+            .ok_or_else(|| no_session_error(&self.root, session_id))?;
+        Ok((canonical, path))
+    }
+
     fn most_recent_session_id(&self) -> Option<String> {
-        self.session_files()
+        self.list_sessions_scoped(0, None)
+            .sessions
             .into_iter()
             .next()
-            .map(|(_, uuid)| uuid)
+            .map(|summary| summary.session_id)
     }
 
     fn resolve_canonical_id(&self, session_id: &str) -> Option<String> {

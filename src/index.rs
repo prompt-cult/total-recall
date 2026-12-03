@@ -34,32 +34,26 @@ pub enum ReindexDecision {
     Stale,
 }
 
-/// Mtime gate for file-backed harnesses: the meta records the
-/// payload mtime it indexed (`source_mtime`); a build is fresh only while
-/// that matches the payload's mtime now. A harness that cannot report a
-/// payload mtime (database-backed) is always stale — the gate refuses to
-/// claim freshness it cannot verify. No index at all is stale.
+/// Payload-stamp gate: the meta records the source stamp it indexed
+/// (`source_mtime`); a build is fresh only while that matches the adapter's
+/// current payload stamp. A harness that cannot report a stamp is always stale,
+/// so the gate never claims freshness it cannot verify. No index is stale.
 pub fn index_session_fresh(
     adapter: &dyn RolloutAdapter,
     session_id: &str,
 ) -> Result<ReindexDecision, String> {
-    if !index_exists(adapter, session_id) {
+    let canonical = crate::harness::canonical_session_id(adapter, session_id);
+    if !index_exists(adapter, &canonical) {
         return Ok(ReindexDecision::Stale);
     }
-    let meta = std::fs::read_to_string(meta_path(adapter, session_id))
+    let meta = std::fs::read_to_string(meta_path(adapter, &canonical))
         .map_err(|e| format!("cannot read index meta: {e}"))?;
     let meta: serde_json::Value =
         serde_json::from_str(&meta).map_err(|e| format!("cannot parse index meta: {e}"))?;
     let source_mtime = meta.get("source_mtime").and_then(|m| m.as_u64());
-    let payload_mtime = adapter
-        .list_sessions()
-        .into_iter()
-        .find(|s| s.session_id == *session_id)
-        .and_then(|s| s.mtime)
-        .and_then(|m| m.duration_since(std::time::SystemTime::UNIX_EPOCH).ok())
-        .map(|d| d.as_secs());
+    let payload_mtime = adapter.payload_stamp(&canonical);
     match (source_mtime, payload_mtime) {
-        (Some(built), Some(now)) if built == now => Ok(ReindexDecision::Fresh),
+        (Some(built), Some(now)) if built == now as u64 => Ok(ReindexDecision::Fresh),
         _ => Ok(ReindexDecision::Stale),
     }
 }
@@ -79,33 +73,22 @@ pub fn select_sessions(
     hours_back: u64,
     directory: Option<&str>,
 ) -> (Vec<SessionSummary>, Vec<String>) {
-    let all = adapter.list_sessions();
+    let listing = adapter.list_sessions_scoped(hours_back, directory);
     let mut selected: Vec<SessionSummary> = Vec::new();
     let mut unmatched: Vec<String> = Vec::new();
 
     if sessions.is_empty() {
-        let cutoff = if hours_back == 0 {
-            None
-        } else {
-            Some(crate::rollout::opencode::iso_cutoff(hours_back))
-        };
-        for summary in all {
-            if let Some(cut) = &cutoff
-                && crate::rollout::is_iso8601(&summary.end_time)
-                && summary.end_time.as_str() < cut.as_str()
-            {
-                continue;
-            }
-            if let Some(dir) = directory.filter(|d| !d.is_empty())
-                && !summary.directory.as_deref().is_none_or(|d| d.contains(dir))
-            {
-                continue;
-            }
-            selected.push(summary);
-        }
+        selected = listing.sessions;
     } else {
         for partial in sessions {
-            if let Some(found) = all.iter().find(|s| s.session_id.contains(partial.as_str())) {
+            let canonical = adapter
+                .resolve_canonical_id(partial)
+                .unwrap_or_else(|| partial.clone());
+            if let Some(found) = listing
+                .sessions
+                .iter()
+                .find(|summary| summary.session_id == canonical)
+            {
                 if !selected.iter().any(|s| s.session_id == found.session_id) {
                     selected.push(found.clone());
                 }
@@ -133,35 +116,18 @@ fn build_schema() -> Schema {
 pub fn index_session(adapter: &dyn RolloutAdapter, session_id: &str) -> Result<IndexStats, String> {
     let resolved = if session_id.is_empty() {
         adapter
-            .list_sessions()
-            .first()
-            .map(|s| s.session_id.clone())
+            .most_recent_session_id()
             .ok_or_else(|| "no sessions found".to_string())?
     } else {
         adapter
-            .list_sessions()
-            .into_iter()
-            .find(|s| s.session_id == session_id)
-            .or_else(|| {
-                adapter
-                    .list_sessions()
-                    .into_iter()
-                    .find(|s| s.session_id.contains(session_id))
-            })
-            .map(|s| s.session_id)
+            .resolve_canonical_id(session_id)
             .unwrap_or_else(|| session_id.to_string())
     };
 
     let messages = adapter
         .read_session_mmap(&resolved)
         .map_err(|e| format!("cannot index session: {e}"))?;
-    let payload_mtime = adapter
-        .list_sessions()
-        .into_iter()
-        .find(|s| s.session_id == resolved)
-        .and_then(|s| s.mtime)
-        .and_then(|m| m.duration_since(std::time::SystemTime::UNIX_EPOCH).ok())
-        .map(|d| d.as_secs());
+    let payload_mtime = adapter.payload_stamp(&resolved);
     let dir = session_index_dir(adapter, &resolved);
     // Build to a side path; the previous index survives any failure and is
     // swapped away only after the new one committed.
@@ -398,14 +364,16 @@ pub fn search(
     let mut sessions_with_hits = 0usize;
 
     for summary in &selected {
-        // File-backed auto-reindex: a stale index is rebuilt in
-        // the search pass so a hit is never silently served from old
-        // content; database-backed payloads cannot verify staleness and
-        // keep the explicit pass (reported not_indexed).
+        // A stale index is rebuilt whenever the adapter can prove a payload
+        // stamp. A store that cannot prove freshness is reported rather than
+        // silently serving an index of unknown age.
         if index_session_fresh(adapter, &summary.session_id)? == ReindexDecision::Stale {
-            if summary.backend_kind == Some(crate::rollout::BackendKind::File) {
+            let has_index = index_exists(adapter, &summary.session_id);
+            if summary.backend_kind == Some(crate::rollout::BackendKind::File)
+                || (has_index && adapter.payload_stamp(&summary.session_id).is_some())
+            {
                 index_session(adapter, &summary.session_id)?;
-            } else if !index_exists(adapter, &summary.session_id) {
+            } else {
                 not_indexed.push(summary.session_id.clone());
                 continue;
             }

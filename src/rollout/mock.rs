@@ -122,6 +122,26 @@ impl RolloutAdapter for MockAdapter {
         }
     }
 
+    fn payload_stamp(&self, session_id: &str) -> Option<i64> {
+        self.resolve_canonical_id(session_id)?;
+        std::fs::metadata(&self.data_path)
+            .and_then(|meta| meta.modified())
+            .ok()
+            .and_then(super::system_time_secs)
+    }
+
+    fn resolve_location(&self, session_id: &str) -> ReadResult<(String, PathBuf)> {
+        if session_id.is_empty() || "mock".contains(session_id) {
+            Ok(("mock".to_string(), self.data_path.clone()))
+        } else {
+            Err(format!(
+                "no session matching '{}' under {}",
+                session_id,
+                self.data_path.display()
+            ))
+        }
+    }
+
     fn shadow_index_root(&self) -> PathBuf {
         self.data_path
             .parent()

@@ -1016,16 +1016,25 @@ impl TotalRecallServer {
             )]));
         }
 
-        // Derive from the bounded message stream so we bound during iteration
-        // rather than materializing the full unbounded Vec first.
-        let messages = match adapter.read_session_mmap(&session_id) {
-            Ok(m) => m,
+        let user: Vec<crate::RolloutMessage> = match adapter.extract_user_messages(&session_id) {
+            Ok(messages) => messages
+                .into_iter()
+                .map(|content| crate::RolloutMessage {
+                    role: "user".to_string(),
+                    content,
+                    thinking: None,
+                    tool_calls_summary: Vec::new(),
+                    tool_call_details: Vec::new(),
+                    tool_call_input: None,
+                    tool_call_id: None,
+                    tool_call_name: None,
+                    tool_call_output: None,
+                    timestamp: None,
+                    injected: false,
+                })
+                .collect(),
             Err(e) => return Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
         };
-        let user: Vec<crate::RolloutMessage> = messages
-            .into_iter()
-            .filter(|m| m.role == "user" && !m.injected)
-            .collect();
 
         // Bounded extraction: the sink is this tool's flood control.
         Ok(CallToolResult::success(vec![ContentBlock::text(

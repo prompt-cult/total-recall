@@ -184,32 +184,32 @@ fn v2_partial_id_resolves_and_reads() {
     assert_eq!(full, V2_SESSION);
 
     let messages = ad.read_session(V2_SESSION).expect("v2 read");
-    // Each inlined part renders as its own message, exactly like the legacy
-    // layout's part rows: user text, reasoning, tool call + output pairs,
-    // prose, the compaction marker and the post-compaction user turn.
-    assert_eq!(messages.len(), 12, "messages: {messages:?}");
+    // Parts from each source message aggregate into one real message; tool
+    // results and the typed compaction marker remain separate records.
+    assert_eq!(messages.len(), 9, "messages: {messages:?}");
     assert_eq!(messages[0].role, "user");
     assert_eq!(messages[0].content, "please summarise me");
+    assert_eq!(messages[1].role, "assistant");
+    assert_eq!(messages[1].content, "here is the answer");
     assert_eq!(messages[1].thinking.as_deref(), Some("thinking about it"));
-    assert_eq!(messages[2].tool_calls_summary.len(), 1);
-    assert!(messages[2].tool_calls_summary[0].contains("todowrite"));
-    assert_eq!(messages[3].role, "tool");
-    assert_eq!(messages[3].content, "todo");
-    assert_eq!(messages[4].content, "here is the answer");
-    assert_eq!(messages[5].role, "assistant");
-    assert!(messages[5].tool_calls_summary[0].contains("shell"));
-    assert_eq!(messages[6].role, "tool");
-    assert_eq!(messages[6].content, "test result: ok");
-    // The typed compaction row renders the injected marker at index 8, after
-    // the cargo text part: shell call (5), its output (6), prose (7).
-    assert_eq!(messages[7].content, "cargo checklist done");
+    assert_eq!(messages[1].tool_calls_summary.len(), 1);
+    assert!(messages[1].tool_calls_summary[0].contains("todowrite"));
+    assert_eq!(messages[2].role, "tool");
+    assert_eq!(messages[2].content, "todo");
+    assert_eq!(messages[3].role, "assistant");
+    assert_eq!(messages[3].content, "cargo checklist done");
+    assert!(messages[3].tool_calls_summary[0].contains("shell"));
+    assert_eq!(messages[4].role, "tool");
+    assert_eq!(messages[4].content, "test result: ok");
     assert!(
-        messages[8].injected,
+        messages[5].injected,
         "the compaction part must render the injected marker: {messages:?}"
     );
-    assert_eq!(messages[8].content, "context compaction");
-    assert_eq!(messages[9].content, "after compaction");
-    assert!(messages[10].tool_calls_summary[0].contains("question"));
+    assert_eq!(messages[5].content, "context compaction");
+    assert_eq!(messages[6].content, "after compaction");
+    assert_eq!(messages[7].role, "assistant");
+    assert!(messages[7].tool_calls_summary[0].contains("question"));
+    assert_eq!(messages[8].role, "tool");
 }
 
 #[test]
@@ -295,14 +295,13 @@ fn v2_profile_and_extract() {
     let (_r, ad) = v2_fixture("ocv2_profile");
     let profile = ad.profile_session_opts(V2_SESSION, false).expect("profile");
     assert_eq!(profile.session_id, V2_SESSION);
-    assert_eq!(profile.role_counts.get("user"), Some(&3)); // 2 real + the injected compaction marker
+    assert_eq!(profile.role_counts.get("user"), Some(&2)); // injected marker excluded
+    assert_eq!(profile.role_counts.get("assistant"), Some(&3));
+    assert_eq!(profile.role_counts.get("tool"), Some(&3));
+    assert_eq!(profile.line_count, 9);
     assert!(
         profile.file_size > 0,
         "size must come from the v2 log, not the frozen legacy copy"
-    );
-    assert!(
-        profile.line_count > 0,
-        "lines must come from the v2 content arrays"
     );
     assert!(
         profile.first_ts.is_some(),
@@ -315,6 +314,24 @@ fn v2_profile_and_extract() {
             .any(|e| e.summary.contains("please summarise me"))
     );
 
+    for summary in [
+        ad.list_sessions()
+            .into_iter()
+            .find(|s| s.session_id == V2_SESSION)
+            .unwrap(),
+        ad.list_sessions_scoped(0, None)
+            .sessions
+            .into_iter()
+            .find(|s| s.session_id == V2_SESSION)
+            .unwrap(),
+    ] {
+        assert_eq!(summary.user_count, 2, "{summary:?}");
+        assert_eq!(summary.assistant_count, 3, "{summary:?}");
+        assert_eq!(summary.tool_count, 3, "{summary:?}");
+        assert_eq!(summary.line_count, profile.line_count, "{summary:?}");
+        assert!(summary.has_compaction, "{summary:?}");
+    }
+
     let extracted = ad.extract_user_messages(V2_SESSION).expect("extract");
     assert_eq!(
         extracted,
@@ -323,6 +340,60 @@ fn v2_profile_and_extract() {
             "after compaction".to_string()
         ]
     );
+}
+
+#[test]
+fn v2_listing_excludes_empty_and_synthetic_dialogue() {
+    let (root, ad) = v2_fixture("ocv2_unrenderable");
+    let conn = Connection::open(root.join("opencode.db")).unwrap();
+    for (id, row_type, seq, data) in [
+        ("smo_empty", "assistant", 7, r#"{"content":[]}"#),
+        (
+            "smo_unknown",
+            "assistant",
+            8,
+            r#"{"content":[{"type":"file","url":"file:///fixture"}]}"#,
+        ),
+        (
+            "smo_synthetic",
+            "assistant",
+            9,
+            r#"{"content":[{"type":"text","synthetic":true,"text":"hidden"},{"type":"tool","synthetic":true,"name":"hidden","state":{"input":{},"output":"hidden"}}]}"#,
+        ),
+        ("smo_no_text", "user", 10, r#"{"time":{"created":1}}"#),
+        ("smo_system", "system", 11, r#"{"text":"injected"}"#),
+    ] {
+        conn.execute(
+            "INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data)
+             VALUES (?1, ?2, ?3, ?4, 1, 1, ?5)",
+            rusqlite::params![id, V2_SESSION, row_type, seq, data],
+        )
+        .unwrap();
+    }
+    drop(conn);
+
+    let profile = ad.profile_session_opts(V2_SESSION, false).unwrap();
+    assert_eq!(profile.role_counts.get("user"), Some(&2));
+    assert_eq!(profile.role_counts.get("assistant"), Some(&3));
+    assert_eq!(profile.role_counts.get("tool"), Some(&3));
+    assert_eq!(profile.line_count, 14);
+
+    for summary in [
+        ad.list_sessions()
+            .into_iter()
+            .find(|s| s.session_id == V2_SESSION)
+            .unwrap(),
+        ad.list_sessions_scoped(0, None)
+            .sessions
+            .into_iter()
+            .find(|s| s.session_id == V2_SESSION)
+            .unwrap(),
+    ] {
+        assert_eq!(summary.user_count, 2, "{summary:?}");
+        assert_eq!(summary.assistant_count, 3, "{summary:?}");
+        assert_eq!(summary.tool_count, 3, "{summary:?}");
+        assert_eq!(summary.line_count, profile.line_count, "{summary:?}");
+    }
 }
 
 #[test]

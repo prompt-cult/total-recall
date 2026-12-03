@@ -277,16 +277,12 @@ fn extract_by_type_omitted_types_defaults_to_all() {
         7,
         "the meta echoes all seven folded types: {meta}"
     );
-    // A vibe session has no todowrite access: the todo kind degrades to a
-    // skip notice, never a tool error.
+    // Todo history uses the shared normalized reader on every harness. This
+    // fixture has no todo calls, so it is an empty history, not a skip notice.
+    assert_eq!(meta["notes"], serde_json::json!([]), "{meta}");
     assert!(
-        meta["notes"]
-            .as_array()
-            .map(|n| n
-                .iter()
-                .any(|s| s.as_str().unwrap_or("").contains("'todo' unavailable")))
-            .unwrap_or(false),
-        "the todo skip is noticed, not silent: {meta}"
+        records.iter().all(|record| record["entry_type"] != "todo"),
+        "{records:?}"
     );
     reap_mcp(&mut child, &cwd);
 }
@@ -376,7 +372,10 @@ fn legacy_vibe_native_tool_calls_attach_identity_to_tool_entry() {
     let tool = &records[0]["record"];
     assert_eq!(tool["content"], "test result: ok");
     assert_eq!(tool["tool_call_name"], "bash");
-    assert_eq!(tool["tool_call_input"], "cargo test");
+    assert_eq!(
+        tool["tool_call_input"],
+        serde_json::json!({"command":"cargo test"})
+    );
     assert_eq!(tool["tool_calls"], serde_json::json!(["bash: cargo test"]));
     assert!(tool.get("tool_calls_summary").is_none());
     reap_mcp(&mut child, &cwd);
@@ -504,7 +503,7 @@ fn extract_by_type_reports_compaction_window_when_not_full() {
     let root = scratch("compaction-window");
     let lines = vec![
         "{\"role\":\"user\",\"content\":\"before\",\"timestamp\":\"2026-09-15T09:59:55Z\"}".to_string(),
-        "{\"role\":\"assistant\",\"content\":\"context compaction\",\"timestamp\":\"2026-09-15T09:59:56Z\"}".to_string(),
+        "{\"role\":\"assistant\",\"content\":\"context compaction\",\"timestamp\":\"2026-09-15T09:59:56Z\",\"injected\":true}".to_string(),
         "{\"role\":\"user\",\"content\":\"after\",\"timestamp\":\"2026-09-15T09:59:57Z\"}".to_string(),
         "{\"role\":\"assistant\",\"content\":\"answer\",\"timestamp\":\"2026-09-15T09:59:58Z\"}".to_string(),
     ];

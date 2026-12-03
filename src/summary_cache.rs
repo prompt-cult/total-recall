@@ -215,18 +215,16 @@ pub fn append_block(
 ) -> std::io::Result<Block> {
     let dir = parts_dir(shadow_root, session_id);
     std::fs::create_dir_all(&dir)?;
-    let Some((from_ts, to_ts)) = bounds(slice) else {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "block slice has no timestamps to key the ledger row",
-        ));
-    };
     if slice.is_empty() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             "block slice is empty",
         ));
     }
+    // The ledger is keyed by message ids. Timestamps are descriptive metadata;
+    // an untimestamped session leaves these two columns empty rather than
+    // bypassing the cache and repeating the same LLM call.
+    let (from_ts, to_ts) = bounds(slice).unwrap_or_default();
     let to_id = from_id + slice.len() as u64 - 1;
     let file = dir.join(format!("part_{from_id:03}_{to_id:03}.md"));
     std::fs::write(&file, summary)?;
@@ -440,15 +438,16 @@ pub async fn summarise_from_sections(
     from_id: u64,
     requested_provider: Option<&str>,
 ) -> Result<SummariseOutcome, String> {
+    let session_id = crate::harness::canonical_session_id(adapter, session_id);
     let messages = adapter
-        .read_session_mmap(session_id)
+        .read_session_mmap(&session_id)
         .map_err(|e| e.to_string())?;
     if messages.is_empty() {
         return Err("No messages found in session".to_string());
     }
 
     let shadow_root = adapter.shadow_index_root();
-    let ledger = read_ledger(&ledger_path(&shadow_root, session_id));
+    let ledger = read_ledger(&ledger_path(&shadow_root, &session_id));
     let expected = expected_from_id(&ledger);
     if from_id != expected {
         return Err(format!(
@@ -458,7 +457,7 @@ pub async fn summarise_from_sections(
     }
     summarise_delta_sections(
         &shadow_root,
-        session_id,
+        &session_id,
         &messages,
         expected,
         requested_provider,
@@ -466,11 +465,9 @@ pub async fn summarise_from_sections(
     .await
 }
 
-/// The shared delta path behind `summarise_from`:
-/// summarise messages `from_id..=max id`, store the block, return the
-/// composed sections plus the footer. A tail with no timestamps cannot key a
-/// block, so it falls back to a whole-session summarise that touches no
-/// files — the same rule an untimestamped session has always had.
+/// The shared delta path behind `summarise_from`: summarise messages
+/// `from_id..=max id`, store the block, and return the composed sections plus
+/// the footer. Message ids key the ledger; timestamps only describe the block.
 async fn summarise_delta_sections(
     shadow_root: &Path,
     session_id: &str,
@@ -478,16 +475,7 @@ async fn summarise_delta_sections(
     from_id: u64,
     requested_provider: Option<&str>,
 ) -> Result<SummariseOutcome, String> {
-    let Some((first_ts, last_ts)) = bounds(messages) else {
-        let text = summarise_whole(requested_provider, messages.to_vec()).await?;
-        return Ok(SummariseOutcome {
-            from_id,
-            sections: vec![Section {
-                name: "summary".to_string(),
-                text,
-            }],
-        });
-    };
+    let (first_ts, last_ts) = bounds(messages).unwrap_or_default();
     let slice = &messages[(from_id - 1) as usize..];
     if slice.is_empty() {
         // The caller asked to start past the session's end: everything is
@@ -499,17 +487,6 @@ async fn summarise_delta_sections(
             text: format!("{} part(s), {first_ts} → {last_ts}", ledger.len()),
         });
         return Ok(SummariseOutcome { from_id, sections });
-    }
-    if bounds(slice).is_none() {
-        // The uncovered tail carries no timestamps: it cannot key a block.
-        let text = summarise_whole(requested_provider, messages.to_vec()).await?;
-        return Ok(SummariseOutcome {
-            from_id,
-            sections: vec![Section {
-                name: "summary".to_string(),
-                text,
-            }],
-        });
     }
 
     let text = llm_summary(requested_provider, slice).await?;
@@ -537,13 +514,6 @@ async fn llm_summary(
         .map_err(|e| format!("Mercury API error: {e}"))
 }
 
-async fn summarise_whole(
-    requested_provider: Option<&str>,
-    messages: Vec<crate::RolloutMessage>,
-) -> Result<String, String> {
-    llm_summary(requested_provider, &messages).await
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -555,7 +525,11 @@ mod tests {
             content: content.into(),
             thinking: None,
             tool_calls_summary: vec![],
+            tool_call_details: Vec::new(),
             tool_call_input: None,
+            tool_call_id: None,
+            tool_call_name: None,
+            tool_call_output: None,
             timestamp: ts.map(str::to_string),
             injected: false,
         }

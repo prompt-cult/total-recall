@@ -60,7 +60,7 @@ fn test_read_codex_session() {
             "assistant",
             "tool",
             "tool",
-            "system",
+            "user",
             "user",
             "assistant",
         ]

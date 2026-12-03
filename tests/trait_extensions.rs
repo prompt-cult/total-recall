@@ -191,13 +191,12 @@ fn session_map_scope_bridges_to_scoped_listing() {
     assert_eq!(adapter.session_map(&SessionMapScope::default()).len(), 1);
 }
 
-/// Law 2: unknown ⇒ treat as absent. The default returns `None` for every
-/// session — a harness that has not implemented `payload_stamp` yet never
-/// fabricates a stamp.
+/// Law 2: unknown ⇒ treat as absent. The mock now reports its real payload
+/// stamp, but an unresolvable session never fabricates one.
 #[test]
-fn payload_stamp_default_is_absent_for_unknown() {
+fn payload_stamp_unknown_session_is_absent() {
     let adapter = MockAdapter::new(test_data_path());
-    assert_eq!(adapter.payload_stamp("test"), None);
+    assert!(adapter.payload_stamp("mock").is_some());
     assert_eq!(adapter.payload_stamp("nope"), None);
 }
 
@@ -210,13 +209,14 @@ fn payload_stamp_known_vs_unknown() {
     assert_eq!(adapter.payload_stamp("nope"), None);
 }
 
-/// The default `resolve_location` refuses cleanly: not implemented on this
-/// harness, never a silent guess.
+/// The mock resolves its canonical identity and concrete payload path.
 #[test]
-fn resolve_location_default_errors_not_implemented() {
+fn mock_resolve_location_returns_identity_and_path() {
     let adapter = MockAdapter::new(test_data_path());
-    let err = adapter.resolve_location("anything").unwrap_err();
-    assert!(err.contains("not implemented"), "unexpected error: {err}");
+    let (canonical, path) = adapter.resolve_location("moc").unwrap();
+    assert_eq!(canonical, "mock");
+    assert_eq!(path, PathBuf::from(test_data_path()));
+    assert!(adapter.resolve_location("missing").is_err());
 }
 
 /// A harness that implements `resolve_location` resolves a known (even

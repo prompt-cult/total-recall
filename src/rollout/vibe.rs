@@ -6,9 +6,10 @@ use std::path::{Path, PathBuf};
 use super::{
     BackendKind, EventType, InterestingEvent, MISTRAL_VIBE_ROOT_ENV_VAR, QaAnswerRecord, QaPair,
     ReadResult, RolloutAdapter, RolloutMessage, SessionListing, SessionProfile, SessionSummary,
-    VIBE_ROOT_ENV_VAR, listing_by_mtime, mmap_error, mtime_in_window, no_session_error,
-    pair_questions_with_answers, parse_answers_text, parse_questions_payload, read_error,
-    resolve_root, resolve_session_dir, slice_from_compaction, summarize_tool_call,
+    ToolCallDetail, VIBE_ROOT_ENV_VAR, directory_passes, listing_by_mtime, mmap_error,
+    mtime_in_window, no_session_error, pair_questions_with_answers, pair_tool_results,
+    parse_answers_text, parse_questions_payload, qa_pairs_from_messages, read_error, resolve_root,
+    resolve_session_dir, slice_from_markers, summarize_tool_call,
 };
 
 /// Vibe adapter. Reads sessions from ~/.vibe/logs/session/
@@ -72,6 +73,7 @@ impl VibeAdapter {
                 Err(e) => tracing::warn!("vibe rollout: skipping unparseable line {}: {e}", i + 1),
             }
         }
+        pair_tool_results(&mut messages);
         messages
     }
 
@@ -228,6 +230,7 @@ impl VibeAdapter {
                 }
             }
         }
+        pair_tool_results(&mut out);
         out
     }
 
@@ -244,8 +247,11 @@ impl VibeAdapter {
                         store.records
                     ));
                 }
+                let mut messages: Vec<RolloutMessage> =
+                    store.messages.into_iter().map(|m| m.message).collect();
+                pair_tool_results(&mut messages);
                 return Ok(UnifiedRead {
-                    messages: store.messages.into_iter().map(|m| m.message).collect(),
+                    messages,
                     damaged: store.damaged,
                 });
             }
@@ -334,8 +340,8 @@ impl VibeAdapter {
         let mut has_compaction = false;
         for m in &messages {
             match m.role.as_str() {
+                "user" if !m.injected => user_count += 1,
                 "user" => {
-                    user_count += 1;
                     has_compaction |= m.content.contains("context compaction");
                 }
                 "assistant" => assistant_count += 1,
@@ -383,7 +389,7 @@ impl VibeAdapter {
                 has_tantivy_index: false,
                 backend_kind: Some(BackendKind::File),
                 ctime: std::fs::metadata(path).and_then(|m| m.created()).ok(),
-                mtime: std::fs::metadata(path).and_then(|m| m.modified()).ok(),
+                mtime: unified_payload_mtime(path),
                 aliases: Vec::new(),
                 read_error,
             },
@@ -395,11 +401,14 @@ impl VibeAdapter {
     /// The interesting-events classification mirrors the legacy loop's
     /// tool-call families (todo, git operations) over the summarized calls.
     fn profile_unified(&self, session_id: &str, cache: bool) -> ReadResult<SessionProfile> {
+        let canonical = self
+            .resolve_canonical_id(session_id)
+            .unwrap_or_else(|| session_id.to_string());
         let dir = self
-            .unified_session_dir(session_id)
+            .unified_session_dir(&canonical)
             .ok_or_else(|| no_session_error(&self.root, session_id))?;
 
-        let cache_path = crate::profile_cache::cache_path(&self.shadow_index_root(), session_id);
+        let cache_path = crate::profile_cache::cache_path(&self.shadow_index_root(), &canonical);
         let stamp = unified_payload_mtime(&dir)
             .and_then(|t| t.duration_since(std::time::SystemTime::UNIX_EPOCH).ok())
             .map(|d| d.as_millis() as i64)
@@ -421,9 +430,11 @@ impl VibeAdapter {
 
         for (i, m) in messages.iter().enumerate() {
             let line_num = (i + 1) as u64;
-            *role_counts.entry(m.role.clone()).or_insert(0) += 1;
+            if !m.injected {
+                *role_counts.entry(m.role.clone()).or_insert(0) += 1;
+            }
 
-            if m.content.contains("context compaction") {
+            if m.injected && m.content.contains("context compaction") {
                 interesting_events.push(InterestingEvent {
                     line_number: line_num,
                     event_type: EventType::Compaction,
@@ -473,7 +484,7 @@ impl VibeAdapter {
         }
 
         let profile = SessionProfile {
-            session_id: session_id.to_string(),
+            session_id: canonical,
             file_size,
             line_count,
             first_ts,
@@ -494,7 +505,9 @@ impl VibeAdapter {
     /// payload read only ever happens for in-window sessions.
     fn summarize_dir(&self, path: &Path, name: &str) -> (SessionSummary, u64) {
         // A 3.0.3 unified store is hashed journal instead of messages.jsonl.
-        if path.join("journal").is_dir() && !path.join("messages.jsonl").exists() {
+        if (path.join("journal").is_dir() || path.join("chunks").is_dir())
+            && !path.join("messages.jsonl").exists()
+        {
             return self.summarize_unified(path, name);
         }
         let messages_path = path.join("messages.jsonl");
@@ -556,15 +569,12 @@ impl VibeAdapter {
                 continue;
             }
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(line) {
-                let role = v.get("role").and_then(|r| r.as_str()).unwrap_or("");
-                match role {
-                    "user" => {
-                        user_count += 1;
-                        let content = v.get("content").and_then(|c| c.as_str()).unwrap_or("");
-                        if content.contains("context compaction") {
-                            has_compaction = true;
-                        }
+                let message = json_to_rollout_message(&v);
+                match message.role.as_str() {
+                    "user" if message.injected => {
+                        has_compaction |= message.content.contains("context compaction");
                     }
+                    "user" => user_count += 1,
                     "assistant" => assistant_count += 1,
                     "tool" => tool_count += 1,
                     _ => {}
@@ -595,13 +605,19 @@ impl VibeAdapter {
                 assistant_count,
                 tool_count,
                 has_compaction,
-                directory: None,
+                directory: meta
+                    .as_ref()
+                    .and_then(|m| m.pointer("/environment/working_directory"))
+                    .and_then(|d| d.as_str())
+                    .map(str::to_string),
                 parent_session_id,
                 child_sessions: Vec::new(),
                 has_tantivy_index: false,
                 backend_kind: Some(BackendKind::File),
                 ctime: std::fs::metadata(path).and_then(|m| m.created()).ok(),
-                mtime: std::fs::metadata(path).and_then(|m| m.modified()).ok(),
+                mtime: std::fs::metadata(&messages_path)
+                    .and_then(|m| m.modified())
+                    .ok(),
                 aliases: Vec::new(),
                 read_error,
             },
@@ -640,6 +656,41 @@ fn summarize_vibe_tool_calls(v: &serde_json::Value) -> Vec<String> {
     summaries
 }
 
+fn vibe_tool_call_details(v: &serde_json::Value) -> Vec<ToolCallDetail> {
+    v.get("tool_calls")
+        .and_then(|calls| calls.as_array())
+        .map(|calls| {
+            calls
+                .iter()
+                .filter_map(|call| {
+                    let name = call
+                        .get("function")
+                        .and_then(|f| f.get("name"))
+                        .or_else(|| call.get("name"))
+                        .and_then(|name| name.as_str())?;
+                    let raw = call
+                        .get("function")
+                        .and_then(|f| f.get("arguments"))
+                        .or_else(|| call.get("arguments"));
+                    let input = match raw {
+                        Some(serde_json::Value::String(raw)) => {
+                            serde_json::from_str::<serde_json::Value>(raw)
+                                .unwrap_or_else(|_| serde_json::json!(raw))
+                        }
+                        Some(value) => value.clone(),
+                        None => serde_json::Value::Null,
+                    };
+                    Some(ToolCallDetail {
+                        id: call.get("id").and_then(|id| id.as_str()).map(String::from),
+                        name: name.to_string(),
+                        input,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 fn json_to_rollout_message(v: &serde_json::Value) -> RolloutMessage {
     let role = v
         .get("role")
@@ -647,11 +698,17 @@ fn json_to_rollout_message(v: &serde_json::Value) -> RolloutMessage {
         .unwrap_or("unknown")
         .to_string();
 
-    let content = v
-        .get("content")
-        .and_then(|c| c.as_str())
-        .unwrap_or("")
-        .to_string();
+    let content = match v.get("content") {
+        Some(serde_json::Value::String(text)) => text.clone(),
+        Some(serde_json::Value::Array(parts)) => unified_text_parts(parts),
+        _ => String::new(),
+    };
+
+    let thinking = ["reasoning_content", "thinking", "reasoning"]
+        .iter()
+        .find_map(|key| v.get(*key).and_then(|value| value.as_str()))
+        .filter(|text| !text.is_empty())
+        .map(String::from);
 
     let injected = v.get("injected").and_then(|i| i.as_bool()).unwrap_or(false);
 
@@ -660,15 +717,31 @@ fn json_to_rollout_message(v: &serde_json::Value) -> RolloutMessage {
         .and_then(|t| t.as_str())
         .map(|s| s.to_string());
 
-    // Summarize tool calls
+    // Summarize tool calls while retaining their native identity and input.
     let tool_calls_summary = summarize_vibe_tool_calls(v);
+    let tool_call_details = vibe_tool_call_details(v);
+    let tool_result = v.get("tool_result");
+    let tool_call_output = tool_result
+        .and_then(|result| result.get("output"))
+        .cloned()
+        .or_else(|| tool_result.cloned());
 
     RolloutMessage {
         role,
         content,
-        thinking: None,
+        thinking,
         tool_calls_summary,
-        tool_call_input: None,
+        tool_call_details,
+        tool_call_input: v.get("tool_call_input").cloned(),
+        tool_call_id: v
+            .get("tool_call_id")
+            .and_then(|id| id.as_str())
+            .map(String::from),
+        tool_call_name: v
+            .get("tool_name")
+            .and_then(|name| name.as_str())
+            .map(String::from),
+        tool_call_output,
         timestamp,
         injected,
     }
@@ -693,24 +766,64 @@ impl RolloutAdapter for VibeAdapter {
     }
 
     fn list_sessions(&self) -> Vec<SessionSummary> {
-        let mut summaries = Vec::new();
-        // content hash captured alongside each summary for dedupe.
-        let mut identity: Vec<u64> = Vec::new();
+        self.list_sessions_scoped(0, None).sessions
+    }
 
-        for (name, path) in self.session_dirs() {
-            let (summary, content_hash) = self.summarize_dir(&path, &name);
-            summaries.push(summary);
-            identity.push(content_hash);
+    fn most_recent_session_id(&self) -> Option<String> {
+        self.list_sessions_scoped(0, None)
+            .sessions
+            .into_iter()
+            .next()
+            .map(|summary| summary.session_id)
+    }
+
+    fn resolve_canonical_id(&self, session_id: &str) -> Option<String> {
+        if session_id.is_empty() {
+            return self.most_recent_session_id();
         }
+        let listing = self.list_sessions_scoped(0, None);
+        if let Some(summary) = listing.sessions.iter().find(|summary| {
+            summary.session_id == session_id
+                || summary.aliases.iter().any(|alias| alias == session_id)
+        }) {
+            return Some(summary.session_id.clone());
+        }
+        listing.sessions.into_iter().find_map(|summary| {
+            (summary.session_id.contains(session_id)
+                || summary
+                    .aliases
+                    .iter()
+                    .any(|alias| alias.contains(session_id)))
+            .then_some(summary.session_id)
+        })
+    }
 
-        // Dedupe: one canonical entry per rollout payload. Two dirs describing
-        // the same rollout share (file_size, line_count, content hash); the
-        // canonical id is the dir-name whose date prefix agrees with
-        // meta.start_time, and the rest become aliases.
-        let mut summaries = dedupe_vibe_sessions(summaries, identity);
-        // Sort by start_time descending (most recent first)
-        summaries.sort_by(|a, b| b.start_time.cmp(&a.start_time));
-        summaries
+    fn payload_stamp(&self, session_id: &str) -> Option<i64> {
+        let canonical = self.resolve_canonical_id(session_id)?;
+        let stamp = if canonical.contains('-') && self.unified_session_dir(&canonical).is_some() {
+            self.unified_session_dir(&canonical)
+                .and_then(|dir| unified_payload_mtime(&dir))
+        } else {
+            self.messages_path(&canonical).and_then(|path| {
+                std::fs::metadata(path)
+                    .and_then(|meta| meta.modified())
+                    .ok()
+            })
+        };
+        stamp.and_then(super::system_time_secs)
+    }
+
+    fn resolve_location(&self, session_id: &str) -> ReadResult<(String, PathBuf)> {
+        let canonical = self
+            .resolve_canonical_id(session_id)
+            .ok_or_else(|| no_session_error(&self.root, session_id))?;
+        let path = if let Some(dir) = self.unified_session_dir(&canonical) {
+            dir
+        } else {
+            self.messages_path(&canonical)
+                .ok_or_else(|| no_session_error(&self.root, session_id))?
+        };
+        Ok((canonical, path))
     }
 
     fn list_sessions_scoped(&self, hours_back: u64, directory: Option<&str>) -> SessionListing {
@@ -776,25 +889,33 @@ impl RolloutAdapter for VibeAdapter {
 
     fn read_session_from_compaction(&self, session_id: &str) -> ReadResult<Vec<RolloutMessage>> {
         let messages = self.read_session_mmap(session_id)?;
-        if self.unified_session_dir(session_id).is_some() {
-            // The unified store marks a compaction with a synthetic injected
-            // message. Prose that quotes the marker text — the compaction
-            // summary itself does — must not forge a boundary, so only an
-            // injected message counts.
-            return Ok(slice_from_injected_compaction(messages));
-        }
-        Ok(slice_from_compaction(messages))
+        let markers = self.compaction_markers(&messages);
+        Ok(slice_from_markers(messages, &markers))
+    }
+
+    /// Both Vibe layouts mark compaction with an injected continuation
+    /// message. Prose that quotes the marker text never creates a boundary.
+    fn compaction_markers(&self, messages: &[RolloutMessage]) -> Vec<usize> {
+        messages
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m.injected && m.content.contains("context compaction"))
+            .map(|(i, _)| i)
+            .collect()
     }
 
     fn profile_session_opts(&self, session_id: &str, cache: bool) -> ReadResult<SessionProfile> {
         if self.unified_session_dir(session_id).is_some() {
             return self.profile_unified(session_id, cache);
         }
+        let canonical = self
+            .resolve_canonical_id(session_id)
+            .unwrap_or_else(|| session_id.to_string());
         let path = self
-            .messages_path(session_id)
+            .messages_path(&canonical)
             .ok_or_else(|| no_session_error(&self.root, session_id))?;
 
-        let cache_path = crate::profile_cache::cache_path(&self.shadow_index_root(), session_id);
+        let cache_path = crate::profile_cache::cache_path(&self.shadow_index_root(), &canonical);
         if cache
             && let Some(cached) = crate::profile_cache::read_fresh(
                 &cache_path,
@@ -828,12 +949,15 @@ impl RolloutAdapter for VibeAdapter {
                     .and_then(|r| r.as_str())
                     .unwrap_or("unknown")
                     .to_string();
-                *role_counts.entry(role.clone()).or_insert(0) += 1;
+                let injected = v.get("injected").and_then(|i| i.as_bool()).unwrap_or(false);
+                if !injected {
+                    *role_counts.entry(role.clone()).or_insert(0) += 1;
+                }
 
                 let content = v.get("content").and_then(|c| c.as_str()).unwrap_or("");
 
-                // Check for compaction markers
-                if content.contains("context compaction") {
+                // Only the harness's injected continuation is a boundary.
+                if injected && content.contains("context compaction") {
                     interesting_events.push(InterestingEvent {
                         line_number: line_num,
                         event_type: EventType::Compaction,
@@ -936,7 +1060,7 @@ impl RolloutAdapter for VibeAdapter {
         }
 
         let profile = SessionProfile {
-            session_id: session_id.to_string(),
+            session_id: canonical,
             file_size,
             line_count,
             first_ts,
@@ -969,11 +1093,17 @@ impl RolloutAdapter for VibeAdapter {
     /// pair. Pairing follows `tool_call_id`, so a question asked twice in
     /// one session keeps each call's own answer.
     fn read_qa_pairs(&self, session_id: &str) -> ReadResult<Vec<QaPair>> {
-        // No question-tool record shapes are validated in the unified replay
-        // yet, so unified sessions report no pairs — never an error. Legacy
-        // sessions keep the full pairing.
+        self.read_qa_pairs_window(session_id, true)
+    }
+
+    fn read_qa_pairs_window(&self, session_id: &str, full: bool) -> ReadResult<Vec<QaPair>> {
+        if !full {
+            let messages = self.read_session_from_compaction(session_id)?;
+            return Ok(qa_pairs_from_messages(&messages));
+        }
         if self.unified_session_dir(session_id).is_some() {
-            return Ok(Vec::new());
+            let messages = self.read_session_mmap(session_id)?;
+            return Ok(qa_pairs_from_messages(&messages));
         }
         let data = self.read_payload(session_id)?;
         let text = String::from_utf8_lossy(&data);
@@ -996,14 +1126,20 @@ impl RolloutAdapter for VibeAdapter {
         let data = self.read_payload(session_id)?;
         let text = String::from_utf8_lossy(&data);
 
-        // Collect raw (line_value) pairs, then honour the compaction window.
+        // Keep the native line beside its normalized projection: the public
+        // entry stays byte-faithful while slicing and identity use the same
+        // contract as every other harness.
         let mut raw: Vec<serde_json::Value> = Vec::new();
+        let mut normalized = Vec::new();
         for (i, line) in text.lines().enumerate() {
             if line.trim().is_empty() {
                 continue;
             }
             match serde_json::from_str::<serde_json::Value>(line) {
-                Ok(v) => raw.push(v),
+                Ok(v) => {
+                    normalized.push(json_to_rollout_message(&v));
+                    raw.push(v);
+                }
                 Err(e) => {
                     tracing::warn!(
                         "vibe rollout {session_id}: skipping unparseable line {}: {e}",
@@ -1012,58 +1148,61 @@ impl RolloutAdapter for VibeAdapter {
                 }
             }
         }
+        let markers = self.compaction_markers(&normalized);
         let start = if full {
             0
         } else {
-            raw.iter()
-                .rposition(|v| {
-                    v.get("content")
-                        .and_then(|c| c.as_str())
-                        .map(|c| c.contains("context compaction"))
-                        .unwrap_or(false)
-                })
-                .unwrap_or(0)
+            markers.last().copied().unwrap_or(0)
         };
 
         let mut out = Vec::new();
         let mut pending_tool_calls: Vec<String> = Vec::new();
+        let mut pending_details: Vec<ToolCallDetail> = Vec::new();
         let mut next_tool_call = 0usize;
-        for v in &raw[start..] {
-            let injected = v.get("injected").and_then(|i| i.as_bool()).unwrap_or(false);
-            if injected && !include_injected {
+        for (index, v) in raw.iter().enumerate().skip(start) {
+            let message = &normalized[index];
+            if message.injected && !include_injected {
                 continue;
             }
-            let role = v.get("role").and_then(|r| r.as_str()).unwrap_or("");
-            let entry_type = match role {
-                "user" | "assistant" | "tool" => role.to_string(),
+            let entry_type = match message.role.as_str() {
+                "user" | "assistant" | "tool" => message.role.clone(),
                 _ => continue,
             };
-            if role == "assistant" {
-                pending_tool_calls = summarize_vibe_tool_calls(v);
+            if message.role == "assistant" {
+                pending_tool_calls = message.tool_calls_summary.clone();
+                pending_details = message.tool_call_details.clone();
                 next_tool_call = 0;
             }
             let mut record = super::public_entry_record(v);
-            if role == "tool" {
-                if pending_tool_calls.is_empty() {
-                    pending_tool_calls = summarize_vibe_tool_calls(v);
-                    next_tool_call = 0;
-                }
-                super::attach_tool_call_identity(
+            if message.role == "tool" {
+                super::attach_result_identity(
                     &mut record,
+                    message,
                     &pending_tool_calls,
+                    &pending_details,
                     &mut next_tool_call,
                 );
             }
-            let timestamp = v
-                .get("timestamp")
-                .and_then(|t| t.as_str())
-                .map(String::from);
             out.push(super::RolloutEntry {
                 index: out.len(),
                 entry_type,
-                timestamp,
+                timestamp: message.timestamp.clone(),
                 record,
             });
+            if let Some(thinking) = &message.thinking
+                && !thinking.is_empty()
+            {
+                out.push(super::RolloutEntry {
+                    index: out.len(),
+                    entry_type: "thinking".to_string(),
+                    timestamp: message.timestamp.clone(),
+                    record: serde_json::json!({
+                        "role": message.role,
+                        "thinking": thinking,
+                        "timestamp": message.timestamp,
+                    }),
+                });
+            }
         }
         Ok(out)
     }
@@ -1335,7 +1474,11 @@ fn unified_record_messages(record: &serde_json::Value) -> Vec<RolloutMessage> {
                 content,
                 thinking: None,
                 tool_calls_summary: Vec::new(),
+                tool_call_details: Vec::new(),
                 tool_call_input: None,
+                tool_call_id: None,
+                tool_call_name: None,
+                tool_call_output: None,
                 timestamp,
                 injected: false,
             }]
@@ -1351,6 +1494,7 @@ fn unified_record_messages(record: &serde_json::Value) -> Vec<RolloutMessage> {
             let mut content = String::new();
             let mut thinking = String::new();
             let mut tool_calls_summary = Vec::new();
+            let mut tool_call_details = Vec::new();
             for part in parts {
                 match part.get("type").and_then(|t| t.as_str()) {
                     Some("text") => append_text(
@@ -1371,11 +1515,19 @@ fn unified_record_messages(record: &serde_json::Value) -> Vec<RolloutMessage> {
                     }
                     Some("tool_call") => {
                         let name = part.get("name").and_then(|n| n.as_str()).unwrap_or("?");
-                        let args = part
+                        let raw_args = part
                             .get("arguments_json")
                             .and_then(|a| a.as_str())
+                            .or_else(|| part.get("arguments").and_then(|a| a.as_str()))
                             .unwrap_or("{}");
-                        tool_calls_summary.push(summarize_tool_call(name, args));
+                        let input = serde_json::from_str::<serde_json::Value>(raw_args)
+                            .unwrap_or_else(|_| serde_json::json!(raw_args));
+                        tool_calls_summary.push(summarize_tool_call(name, raw_args));
+                        tool_call_details.push(ToolCallDetail {
+                            id: part.get("id").and_then(|id| id.as_str()).map(String::from),
+                            name: name.to_string(),
+                            input,
+                        });
                     }
                     _ => {}
                 }
@@ -1388,7 +1540,11 @@ fn unified_record_messages(record: &serde_json::Value) -> Vec<RolloutMessage> {
                 content,
                 thinking: (!thinking.is_empty()).then_some(thinking),
                 tool_calls_summary,
+                tool_call_details,
                 tool_call_input: None,
+                tool_call_id: None,
+                tool_call_name: None,
+                tool_call_output: None,
                 timestamp: None,
                 injected: false,
             }]
@@ -1462,37 +1618,6 @@ struct UnifiedRead {
     damaged: Vec<String>,
 }
 
-/// The index of the last compaction marker in a unified store's message
-/// stream: the synthetic injected message the harness writes when the
-/// session's context was compacted. Prose that quotes the marker text is not
-/// a marker.
-fn injected_compaction_start(messages: &[RolloutMessage]) -> usize {
-    messages
-        .iter()
-        .rposition(|m| m.injected && m.content.contains("context compaction"))
-        .unwrap_or(0)
-}
-
-/// The messages from the last compaction marker onward.
-fn slice_from_injected_compaction(messages: Vec<RolloutMessage>) -> Vec<RolloutMessage> {
-    let start = injected_compaction_start(&messages);
-    messages[start..].to_vec()
-}
-
-/// The directory filter of a scoped listing: a session with no directory
-/// (the legacy vibe layout) passes every filter, as in the full listing; a
-/// session with one passes when the filter is a substring of it, matched
-/// case-insensitively (the SQLite store's `LIKE` semantics).
-fn directory_passes(session_directory: Option<&str>, filter: Option<&str>) -> bool {
-    let Some(filter) = filter.filter(|f| !f.is_empty()) else {
-        return true;
-    };
-    match session_directory {
-        Some(dir) => dir.to_lowercase().contains(&filter.to_lowercase()),
-        None => true,
-    }
-}
-
 /// Unix milliseconds → ISO8601 UTC (`YYYY-MM-DDTHH:MM:SSZ`), matching the
 /// rollout convention the legacy layout carries. Inverse-free civil-date
 /// math (Hinnant); no calendar dependency.
@@ -1514,49 +1639,28 @@ fn unix_ms_to_iso(ms: i64) -> Option<String> {
     Some(format!("{y:04}-{m:02}-{d:02}T{h:02}:{mi:02}:{s:02}Z"))
 }
 
-/// Unified-store raw entries (for `extract_by_type`): the replayed messages
-/// re-serialized, with the legacy compaction window and injected filter.
+/// Unified-store entries use the shared normalized-entry contract, including
+/// separate thinking records and stable tool-result identity.
 fn unified_entries(
     messages: Vec<RolloutMessage>,
     full: bool,
     include_injected: bool,
 ) -> Vec<super::RolloutEntry> {
+    let markers: Vec<usize> = messages
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| m.injected && m.content.contains("context compaction"))
+        .map(|(i, _)| i)
+        .collect();
     let start = if full {
         0
     } else {
-        injected_compaction_start(&messages)
+        markers.last().copied().unwrap_or(0)
     };
-    let mut out = Vec::new();
-    let mut pending_tool_calls: Vec<String> = Vec::new();
-    let mut next_tool_call = 0usize;
-    for m in messages.into_iter().skip(start) {
-        if !include_injected && m.injected {
-            continue;
-        }
-        if !matches!(m.role.as_str(), "user" | "assistant" | "tool") {
-            continue;
-        }
-        if m.role == "assistant" && !m.tool_calls_summary.is_empty() {
-            pending_tool_calls = m.tool_calls_summary.clone();
-            next_tool_call = 0;
-        }
-        let mut record = match serde_json::to_value(&m) {
-            Ok(v) => v,
-            Err(_) => continue,
-        };
-        if m.role == "tool" {
-            if pending_tool_calls.is_empty() && !m.tool_calls_summary.is_empty() {
-                pending_tool_calls = m.tool_calls_summary.clone();
-                next_tool_call = 0;
-            }
-            super::attach_tool_call_identity(&mut record, &pending_tool_calls, &mut next_tool_call);
-        }
-        out.push(super::RolloutEntry {
-            index: out.len(),
-            entry_type: m.role.clone(),
-            timestamp: m.timestamp,
-            record: super::public_entry_record(&record),
-        });
-    }
-    out
+    super::entries_from_messages(
+        messages
+            .iter()
+            .skip(start)
+            .filter(|m| include_injected || !m.injected),
+    )
 }
