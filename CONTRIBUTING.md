@@ -2,59 +2,71 @@
 
 ## Read `AGENTS.md` first
 
-[`AGENTS.md`](AGENTS.md) is the working contract for this repository: the
-workflow, the commands, the scope rules, and the Andon prime directive. It
-takes precedence over anything written here. Read it before you touch
-anything.
+[`AGENTS.md`](AGENTS.md) defines the repository workflow, commands, scope
+rules, and escalation policy. It takes precedence over this guide.
 
-## Workflow: Trunk Development Lite
+## Workflow
 
-Issue → branch → PR → squash-merge to `main` → pull. No review theatre for
-routine work: **the test suite is the review.** Green tests on `main` are the
-contract. Tag `main` only when it has been tested, and never leave a branch
-hanging — merge it or kill it.
+Follow issue → branch → pull request → squash-merge to `main` → pull. Use the
+branch name specified for the issue. Merge or close every branch; do not leave
+work parked on an unmerged branch.
 
-## The suite is the gate
+The test suite is the review for routine changes. Tag `main` only after the
+checks pass.
+
+## Checks
 
 ```bash
-cargo test                          # tests — write the failing test first
+cargo test --locked
 cargo clippy --all-targets -- -D warnings
 cargo fmt --check
 cargo build --release
 ```
 
-CI runs the same gates. A change is not done until all four are green. For a
-docs-only change, run them anyway — they are cheap and they are the review.
+Run all four before proposing a change, including documentation-only changes.
+CI runs the test, Clippy, and formatting checks on Linux, macOS, and Windows.
 
-## Commit style
+## Storage roots
 
-History is one squash-merge per issue, so the commit message is the issue's
-record. Conventional prefixes, as in `fix: unreadable rollout data is an error,
-never an empty session`. `wip:` while a feature set is still landing.
+Store-backed commands resolve the selected harness's root in this order:
 
-Do not commit `*.env`, `.env`, or anything under `.tmp/`. Rollout fixtures
-under `rollouts/` must be sanitised — no real prompts, keys, or paths — but
-structurally faithful to the real formats.
+1. the global `--root` option;
+2. the harness environment override, when non-empty;
+3. the built-in default under `$HOME`.
 
-## Never touch live session stores
+The environment overrides are:
 
-The adapters read real session data under `$HOME` by default. For any
-development or test run, arm the sandbox:
+| Harness | Variable |
+|---------|----------|
+| `vibe` | `TOTAL_RECALL_VIBE_ROOT`, then `TOTAL_RECALL_MISTRAL_VIBE_ROOT` |
+| `opencode` | `TOTAL_RECALL_OPENCODE_ROOT` |
+| `codex` | `TOTAL_RECALL_CODEX_ROOT` |
+| `pi` | `TOTAL_RECALL_PI_ROOT` |
+
+Use a fixture or scratch copy for development and tests. For example:
 
 ```bash
-export TOTAL_RECALL_SANDBOX=1
-export TOTAL_RECALL_<HARNESS>_ROOT=.tmp/<scratch>/<harness>
+total-recall --root .tmp/opencode-copy --harness opencode list
 ```
 
-With the sandbox armed and no override set, adapter construction fails closed.
-There is no reason to point a dev build at a live store.
+Do not point a development or test run at a live session store.
 
-## Licence
+## Commits and repository hygiene
 
-Dual-licensed `MIT OR Apache-2.0` — see [`LICENSE-MIT`](LICENSE-MIT) and
-[`LICENSE-APACHE`](LICENSE-APACHE). By contributing you agree your work is
-available under those terms.
+Use a concise Conventional Commit prefix, such as
+`fix: reject unreadable rollout data`. Use `wip:` only while a feature set is
+still landing.
 
-Behaviour expectations are in [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md);
-security issues go through the private channel in
+Do not commit `*.env`, `.env`, or anything under `.tmp/`. Rollout fixtures
+under `rollouts/` must be sanitised of real prompts, keys, and paths while
+remaining structurally faithful to the real formats.
+
+## Licence and conduct
+
+Dual-licensed under `MIT OR Apache-2.0`; see
+[`LICENSE-MIT`](LICENSE-MIT) and [`LICENSE-APACHE`](LICENSE-APACHE). By
+contributing, you agree that your work is available under those terms.
+
+Behaviour expectations are in [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md).
+Report security issues through the private channel in
 [`SECURITY.md`](SECURITY.md), not a public issue.

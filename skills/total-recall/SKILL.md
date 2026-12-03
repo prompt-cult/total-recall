@@ -1,6 +1,6 @@
 ---
 name: total-recall
-description: Total-recall MCP tool and CLI for mining agent session rollouts across OpenCode, Vibe/Mistral Vibe, Codex, and Pi. Use it to list, profile, extract, index, and search session history, inspect summary caches, and optionally call Mercury 3 for compaction summaries.
+description: Total-recall MCP tool and CLI for mining agent session rollouts across OpenCode, Vibe/Mistral Vibe, Codex, and Pi. Use it to list, profile, extract, index, and search session history, inspect summary caches, and optionally call Mercury 3 for summaries.
 ---
 
 # Total Recall
@@ -10,18 +10,29 @@ Run it as an MCP server with `total-recall mcp --harness <name>`, or use the
 CLI directly. The CLI requires `--harness <name>` for store-backed commands;
 the MCP server uses `--harness` first, then the `HARNESS` environment variable.
 
-Harnesses:
+## Harnesses and storage roots
 
-- `opencode` — SQLite at `~/.local/share/opencode/opencode.db`
-- `vibe` — JSONL/content-addressed store at `~/.vibe/logs/session/`
-- `mistral-vibe` — alias for `vibe`
-- `codex` — date-hierarchical rollouts at `~/.codex/sessions/`
-- `pi` — project-slug JSONL store at `~/.pi/agent/sessions/`
+One binary and one tool surface serve every harness. `mistral-vibe` is an alias
+for `vibe`.
 
-Each harness can be installed independently through a versioned binary or a
-symlink. OpenCode and Vibe may track `latest`; other harnesses may track a
-`0.21` patch-release symlink. The CLI on `PATH` can remain the latest release
-for ad-hoc use.
+| Harness | Built-in store | Environment override | Shadow root |
+|---------|----------------|----------------------|-------------|
+| `opencode` | `~/.local/share/opencode/opencode.db` (a directory also works) | `TOTAL_RECALL_OPENCODE_ROOT` | `~/.local/share/opencode/.tantivy/` |
+| `vibe` | `~/.vibe/logs/session/` | `TOTAL_RECALL_VIBE_ROOT`, then `TOTAL_RECALL_MISTRAL_VIBE_ROOT` | `~/.vibe/logs/.tantivy/` |
+| `codex` | `~/.codex/sessions/` | `TOTAL_RECALL_CODEX_ROOT` | `~/.codex/.tantivy/` |
+| `pi` | `~/.pi/agent/sessions/` | `TOTAL_RECALL_PI_ROOT` | `~/.pi/agent/.tantivy/` |
+
+Root precedence is **global `--root` > non-empty harness environment override >
+built-in default**. `--root` applies to the selected harness and is a global
+option, so pass it before the subcommand:
+
+```bash
+total-recall --root /path/to/store --harness opencode list
+total-recall --root /path/to/store --harness codex mcp
+```
+
+Register one MCP server per store. `--harness` selects the harness; `HARNESS`
+is the MCP environment fallback.
 
 ## The actions
 
@@ -45,7 +56,7 @@ MCP publishes bare tool names. A client may display them with a
 | `chat_with_mercury` | `chat` | One-call Mercury 3 key check and chat completion. LLM-backed. |
 | `cache_delete_latest` | `cache-delete-latest` | Roll the summary cache back one block. |
 | `he_said_she_said_they_did` | `he-said-she-said-they-did` | Full per-session reading report: user text, assistant text, actions, and compaction boundaries. |
-| `prior_period_summary` | `prior-period-summary` | Orientation summary of a prior period. LLM-backed. CLI aliases `recall` and `compact` remain available. |
+| `prior_period_summary` | `prior-period-summary` | Orientation summary of a prior period. LLM-backed. |
 | `line_histogram` | — | MCP-only file profiler: line-size distribution or a bounded line range. There is no CLI `line-histogram` command. |
 
 ## Choosing the pass
@@ -58,16 +69,8 @@ MCP publishes bare tool names. A client may display them with a
 
 ## Indexing and search
 
-Indexes live in a disposable shadow root beside the session store:
-
-| Harness | Shadow root |
-|---|---|
-| `opencode` | `~/.local/share/opencode/.tantivy/` |
-| `vibe` | `~/.vibe/logs/.tantivy/` |
-| `codex` | `~/.codex/.tantivy/` |
-| `pi` | `~/.pi/agent/.tantivy/` |
-
-Build or refresh indexes from the CLI:
+Indexes live in the disposable shadow root listed above. Build or refresh
+indexes from the CLI:
 
 ```bash
 total-recall --harness opencode index --hours 48
