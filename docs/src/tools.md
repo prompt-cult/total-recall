@@ -38,11 +38,11 @@ A partial `session_id` selects the most recent matching session. An omitted or
 empty ID selects the most recent session for session-scoped MCP tools. The CLI
 accepts `--session <id>`; `index` and search accept repeatable `--sessions <id>`.
 
-For listing, indexing, and search, an MCP call without `session_id` uses its
-window. `hours_back: 0` means that tool's default window, not the whole store.
-Use `all: true` for the whole MCP store; it cannot be combined with a non-zero
-`hours_back`. `directory` filters by a case-insensitive literal substring of the
-session directory.
+MCP listing always uses its window. Indexing and search use their window when
+`session_id` is omitted or empty. `hours_back: 0` means that tool's default
+window, not the whole store. Use `all: true` for the whole MCP store; it cannot
+be combined with a non-zero `hours_back`. `directory` filters by a
+case-insensitive literal substring of the session directory.
 
 | Operation | MCP default | CLI default | Whole store |
 |---|---|---|---|
