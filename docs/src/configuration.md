@@ -54,7 +54,7 @@ requests, but redaction is not a guarantee that all sensitive content is removed
 
 MCP always uses Mercury 3 and has no provider selector. On the CLI,
 `--provider mercury|mistral` applies to `summarise-from` and
-`prior-period-summary` (including its aliases); `chat` always uses Mercury 3.
+`prior-period-summary`; `chat` always uses Mercury 3.
 
 Supply keys through the process environment or the MCP registration's
 environment block. A `.env` in the working directory or an ancestor is also
