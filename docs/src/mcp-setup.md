@@ -1,118 +1,116 @@
 # MCP setup
 
-The binary runs as an MCP JSON-RPC 2.0 stdio server:
+`total-recall` is an MCP JSON-RPC 2.0 stdio server. Start it directly with:
 
-```bash
-total-recall mcp
+```sh
+total-recall mcp --harness <name>
+```
+
+Alternatively, set `HARNESS` in the server environment and run
+`total-recall mcp`. If both are present, `--harness` wins. Valid names are
+`vibe`, `opencode`, `codex`, and `pi`; `mistral-vibe` aliases `vibe`.
+
+Global `--root PATH` also works with MCP and takes precedence over the harness's
+root environment variable:
+
+```sh
+total-recall --root /path/to/store mcp --harness opencode
 ```
 
 ## One harness per server instance
 
-Each server is bound to exactly ONE harness, set by the installing config via
-the `HARNESS` environment variable, or with `--harness <name>` on the `mcp`
-subcommand — the flag wins if both are given:
+Each instance reads one harness store. To query several harnesses, register one
+server per store with a distinct name and the matching `HARNESS` value. Tools do
+not take a harness parameter; the `harness` tool reports the instance's binding.
 
-| Harness | Store |
-|---------|-------|
-| `vibe` | `~/.vibe/logs/session/` |
-| `opencode` | `~/.local/share/opencode/opencode.db` |
-| `codex` | `~/.codex/sessions/<YYYY>/<MM>/<DD>/` — one `rollout-<ts>-<uuid>.jsonl` per session |
-| `pi` | `~/.pi/agent/sessions/<project-slug>/` — one `<ts>_<uuid>.jsonl` per session |
+Use an absolute path to the installed executable in client configuration. The
+server reads the selected harness store directly.
 
-`mistral-vibe` is accepted as a name for the `vibe` harness — the product's
-own name for it.
+## Mistral Vibe
 
-No tool takes a harness parameter; the `harness` tool reports the bound value.
-Register one server per store you want to mine. If the harness is unset or
-unknown the server refuses to start: it prints the reason to stdout and stderr
-and exits 2.
-
-### Pinning per harness (multi-harness setups)
-
-If you run several harnesses (OpenCode, Vibe/Mistral, Pi, Codex), give each MCP
-registration its own binary path or symlink. OpenCode and Vibe can track a
-`latest` symlink; other harnesses can track a `0.21` patch-release symlink. This
-keeps each harness on an intentional release line while the CLI on `PATH`
-remains latest for ad-hoc use (`total-recall --harness <name>` reads any store).
-Bump a symlink target deliberately, then test that harness.
-
-## Keep the server key as `total-recall`
-
-MCP publishes bare tool names such as `prior_period_summary` and
-`list_sessions`. A client may display a `total-recall_` prefix derived from the
-server key. Keep the key `total-recall` for consistent display.
-
-## The environment block
-
-The registration snippet's environment block carries two entries:
-
-- `HARNESS` — which store this server is bound to.
-- `INCEPTION_API_KEY` — the Mercury key for `chat_with_mercury`,
-  `summarise_from`, and `prior_period_summary`. A `.env` is searched in the
-  working directory and its ancestors, but a spawned server's working directory
-  is client-controlled. Alternatively export `INCEPTION_API_KEY` in the shell
-  that launches the client; the server inherits it.
-
-The log-mining tools (`list_sessions`, `profile_session`, the three extraction
-tools, `index_sessions`,
-`do_android_dream_of_electric_sheep`, `he_said_she_said_they_did`, `help`, `skill`) need
-no key. `prior_period_summary`, `summarise_from` and
-`chat_with_mercury` read it.
-
-## The one-call key check
-
-`chat_with_mercury` is THE way to check the key is installed and working: one
-call that chats with Mercury 3 and returns the response, the speed and the
-tokens as data (`elapsed_s`, `prompt_tokens`, `completion_tokens`,
-`total_tokens`, `finish_reason`). If the key is missing or empty the tool
-fails at the front door with the setup places named — the MCP environment
-block above, `export INCEPTION_API_KEY=…` in the shell, or a `.env` at or
-above the working directory — and never attempts the request. The CLI
-form: `total-recall chat "hello"`.
-
-### Mistral Vibe
-
-`~/.vibe/config.toml`:
+Add to `~/.vibe/config.toml`:
 
 ```toml
 [[mcp_servers]]
-name = "total-recall"
+name = "total-recall-vibe"
 transport = "stdio"
-command = "~/.vibe/bin/total-recall-<version>"
+command = "/path/to/total-recall"
 args = ["mcp"]
-
-[mcp_servers.env]
-HARNESS = "vibe"
-INCEPTION_API_KEY = "sk_..."
+env = { HARNESS = "vibe" }
 ```
 
-### OpenCode
+## OpenCode
 
-`~/.config/opencode/opencode.jsonc`:
+Add to `~/.config/opencode/opencode.jsonc`:
 
-```json
-"mcp": {
-  "total-recall": {
-    "type": "local",
-    "command": ["~/.config/opencode/bin/total-recall-<version>", "mcp"],
-    "environment": {"HARNESS": "opencode", "INCEPTION_API_KEY": "sk_..."}
+```jsonc
+{
+  "mcp": {
+    "servers": {
+      "total-recall-opencode": {
+        "type": "local",
+        "command": ["/path/to/total-recall", "mcp"],
+        "environment": { "HARNESS": "opencode" }
+      }
+    }
   }
 }
 ```
 
-## Which vendor the server calls
+Or register the same server from the CLI:
 
-The MCP server constructs the default provider. `--provider` is a CLI flag and
-is not read by the `mcp` subcommand: a server that needs Mistral is not a
-supported configuration, and a vendor-free build answers the three LLM-backed
-tools with an error naming the feature to rebuild with — see
-[Configuration](configuration.md#build-features).
+```sh
+opencode mcp add total-recall-opencode --global \
+  --env HARNESS=opencode -- /path/to/total-recall mcp
+```
 
-## Confirming the binding
+## Codex
 
-The `harness` tool is the cheapest check that a registration is right: it
-returns a bare compact record array whose meta record is
-`{"type":"meta","tool":"harness","harness":"…"}`. If a tool answers "No
-sessions found", check `HARNESS` first, then the store root — a root override in
-the environment is honoured exactly as it is on the CLI; see
-[Configuration](configuration.md#storage-root-overrides).
+Add to `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.total-recall-codex]
+command = "/path/to/total-recall"
+args = ["mcp"]
+
+[mcp_servers.total-recall-codex.env]
+HARNESS = "codex"
+```
+
+## Pi
+
+```sh
+pi mcp add total-recall-pi --env HARNESS=pi -- /path/to/total-recall mcp
+pi mcp list
+```
+
+## Optional API key
+
+The examples above need no key. To enable LLM-backed tools, add
+`INCEPTION_API_KEY` to the same server environment. For example, in Vibe:
+
+```toml
+env = { HARNESS = "vibe", INCEPTION_API_KEY = "your-key" }
+```
+
+In OpenCode, add `"INCEPTION_API_KEY": "your-key"` to `environment`; in Codex,
+add it under `[mcp_servers.total-recall-codex.env]`; in Pi, pass another
+`--env INCEPTION_API_KEY=your-key` before `--`.
+
+MCP always uses Mercury 3 for LLM calls. `--provider` is a CLI option and is not
+read by the `mcp` subcommand. See
+[Configuration](configuration.md#optional-llm-summaries) for which tools need a
+key and what data they send.
+
+## Confirm the binding
+
+Call the `harness` tool. Its meta record names the selected harness:
+
+```json
+{"type":"meta","tool":"harness","harness":"opencode"}
+```
+
+Then call `list_sessions`. If it returns no sessions, check the harness name and
+[storage root](configuration.md#storage-roots). An unset or unknown harness
+makes the server refuse to start with exit code 2 rather than read the wrong
+store.

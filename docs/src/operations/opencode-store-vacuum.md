@@ -1,7 +1,20 @@
-# OpenCode store vacuum
+# Operations
 
-The safe prune/vacuum/swap procedure is implemented by
-[`scripts/opencode-db-vacuum.sh`](https://github.com/prompt-cult/total-recall/blob/main/scripts/opencode-db-vacuum.sh),
-with subcommands `check`, `counts`, `backup`, `vacuum-into`, `prune-events`,
-`swap`, and `verify`. Its store path comes from `OPENCODE_DB`, defaulting to
-`$HOME/.local/share/opencode/opencode.db`.
+total-recall does not compact, prune, vacuum, or otherwise modify harness session
+stores. It reads them and writes only disposable indexes, caches, staging files,
+and response overflow files.
+
+## Reclaim generated data
+
+To discard generated data for a harness, stop total-recall processes using it
+and delete that harness's [shadow root](../configuration.md#generated-files). The
+next profile or search recreates what it needs. Summary caches are lost when
+their shadow root is deleted; source sessions are unaffected.
+
+Overflow files under the system temporary directory's `total-recall/` directory
+are removed by later capped calls once they are older than 24 hours. They can
+also be deleted manually when no process is using them.
+
+Do not delete or reorganise a harness's source store to fix a total-recall
+query. Use the harness's own maintenance tools for source-store cleanup, and
+verify the resulting paths with `total-recall --harness <name> list`.

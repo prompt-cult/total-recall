@@ -1,107 +1,80 @@
 # Installation
 
-Three routes: a release binary fetched by a version manager, a release binary
-downloaded by hand, or a build from source. Every release archive contains the
-`total-recall` executable and the release's `SKILL.md` at its root.
+Release archives contain the `total-recall` executable and `SKILL.md`, the
+bundled usage guide. No Rust toolchain or API key is needed to use a release
+binary for local log mining.
 
 ## mise
 
-```bash
+```sh
 mise use github:prompt-cult/total-recall
 ```
 
-mise selects the archive for the OS and CPU from its target triple and verifies
-it against the release's `SHA256SUMS`. The older `mise use
-ubi:prompt-cult/total-recall` spelling still resolves, but the `github:` backend
-is preferred.
+mise selects the archive for your OS and CPU and verifies it against the
+release's `SHA256SUMS`.
 
-## aqua
+## Download a release
 
-aqua needs a registry mapping for the release asset layout:
+Download `total-recall_<version>_<target-triple>.tar.gz` and `SHA256SUMS` from
+the [latest release](https://github.com/prompt-cult/total-recall/releases/latest).
+The available triples are:
 
-```yaml
-packages:
-  - type: github_release
-    repo_owner: prompt-cult
-    repo_name: total-recall
-    asset: 'total-recall_{{trimV .Version}}_{{.Arch}}-{{.OS}}.tar.gz'
-    format: tar.gz
-    replacements:
-      amd64: x86_64
-      arm64: aarch64
-      darwin: apple-darwin
-      linux: unknown-linux-gnu
-```
+- `aarch64-apple-darwin`
+- `x86_64-apple-darwin`
+- `x86_64-pc-windows-msvc`
+- `x86_64-unknown-linux-gnu`
+- `aarch64-unknown-linux-gnu`
 
-## Plain download
+On macOS or Linux, replace the placeholders and run:
 
-Archives are named `total-recall_<version>_<target-triple>.tar.gz`.
-
-```bash
-VERSION=0.28.4
-TRIPLE=aarch64-apple-darwin
+```sh
+VERSION=<version>
+TRIPLE=<target-triple>
 curl -fsSLO "https://github.com/prompt-cult/total-recall/releases/download/v${VERSION}/total-recall_${VERSION}_${TRIPLE}.tar.gz"
 curl -fsSLO "https://github.com/prompt-cult/total-recall/releases/download/v${VERSION}/SHA256SUMS"
-sha256sum --check --ignore-missing SHA256SUMS
+shasum -a 256 --check --ignore-missing SHA256SUMS
 tar -xzf "total-recall_${VERSION}_${TRIPLE}.tar.gz"
-install -m 0755 total-recall /usr/local/bin/
-mkdir -p "${HOME}/.config/opencode/skills/total-recall"
-install -m 0644 SKILL.md "${HOME}/.config/opencode/skills/total-recall/SKILL.md"
+install -d "$HOME/.local/bin"
+install -m 0755 total-recall "$HOME/.local/bin/total-recall"
+install -d "$HOME/.config/opencode/skills/total-recall"
+install -m 0644 SKILL.md "$HOME/.config/opencode/skills/total-recall/SKILL.md"
 ```
 
-The `skill` CLI command or MCP `skill` tool serves the installed skill. `help`
-returns help and version details: the built release version followed by the
-generated CLI help page.
+On Linux, `sha256sum --check --ignore-missing SHA256SUMS` is equivalent to the
+`shasum` command. Ensure `$HOME/.local/bin` is on `PATH`.
 
-Target triples are `aarch64-apple-darwin`, `x86_64-apple-darwin`,
-`x86_64-pc-windows-msvc`, `x86_64-unknown-linux-gnu`, and
-`aarch64-unknown-linux-gnu`.
+The skill directory above is total-recall's default lookup location, regardless
+of which harness you use. Set `TOTAL_RECALL_SKILL_PATH` to use another location.
 
-### Verifying a download
-
-Every release carries `SHA256SUMS` over all five archives, one
-`<64 hex digits>  <asset filename>` line per archive. `sha256sum --check
-SHA256SUMS` verifies a complete download; `--ignore-missing` verifies only the
-archives present. mise reads the same file automatically.
+On Windows, extract the archive and put `total-recall.exe` on `PATH`. Set
+`TOTAL_RECALL_SKILL_PATH` to the absolute path of `SKILL.md`; the default skill
+lookup uses `HOME`.
 
 ## Build from source
 
-```bash
+A stable Rust toolchain is required only for this route:
+
+```sh
 cargo build --release
 ./target/release/total-recall --version
 ./target/release/total-recall --help
 ```
 
-A source build reports the nearest Git tag or commit. Release automation sets
-`TOTAL_RECALL_VERSION` from the tag and compiles that value into every artifact,
-so `--version` and the first line of `-h`, `--help`, `help`, and MCP `help` all
-identify the built release. The product version is not stored in `Cargo.toml`.
+To install the built binary on `PATH`:
 
-For a vendor-free build with no LLM calls or API key:
-
-```bash
-cargo build --release --no-default-features
+```sh
+cargo install --path . --locked
 ```
 
-## API key
+## Verify the installation
 
-`INCEPTION_API_KEY` is needed only by Mercury-backed `chat`, uncached
-`summarise-from`, and `prior-period-summary` / `recall` / `compact`. Get one at
-<https://platform.inceptionlabs.ai>.
+```sh
+total-recall --version
+total-recall --help
+total-recall skill
+```
 
-Supply it through the environment/MCP environment block, or a `.env` in the
-working directory or an ancestor. A spawned server's working directory is
-client-controlled, so the registration environment block is the reliable route.
-Only a default build loads `.env`.
-
-For CLI `--provider mistral`, set `MISTRAL_API_KEY` instead. Log mining,
-`skill`, `help`, and `line_histogram` need no key.
-
-## Requirements
-
-- Stable Rust toolchain, only for building from source
-- `INCEPTION_API_KEY` for Mercury-backed tools on a default build
-- Optional `MISTRAL_API_KEY` for CLI `--provider mistral`
-- `sqlite3` only for the store-vacuum runbook
-
-Licensed `MIT OR Apache-2.0`.
+Next, follow [MCP setup](mcp-setup.md) or use a store-backed CLI command such as
+`total-recall --harness opencode list`. API keys are optional and are only
+needed for the LLM-backed tools described in
+[Configuration](configuration.md#optional-llm-summaries).
