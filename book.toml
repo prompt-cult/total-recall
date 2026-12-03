@@ -14,10 +14,14 @@ create-missing = false
 # subpath of the Pages host. mdBook emits root-relative asset URLs only when
 # `site-url` is set; leaving it unset keeps every generated link relative, which
 # is what a subpath deployment needs.
-default-theme = "light"
-preferred-dark-theme = "navy"
+default-theme = "ayu"
+preferred-dark-theme = "ayu"
 git-repository-url = "https://github.com/prompt-cult/total-recall"
 edit-url-template = "https://github.com/prompt-cult/total-recall/edit/main/docs/src/{path}"
+# The theme picker: coal and rust are removed from the menu by
+# theme-picker.js so the picker offers only the styled themes (light, navy,
+# ayu — default and auto-dark both ayu).
+additional-js = ["docs/src/theme-picker.js"]
 
 [output.html.search]
 enable = true
