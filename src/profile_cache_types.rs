@@ -11,6 +11,7 @@
 
 use serde_json::Value;
 
+#[allow(non_snake_case)]
 fn validate_interesting_event(v: &Value, e: &mut Vec<(String, String)>, p: &str, sp: &str) {
     if let Some(obj) = v.as_object() {
         if let Some(pv) = obj.get("event_type") {
@@ -69,15 +70,44 @@ fn validate_interesting_event(v: &Value, e: &mut Vec<(String, String)>, p: &str,
     }
 }
 
+#[allow(non_snake_case)]
 fn validate_model_identity(v: &Value, e: &mut Vec<(String, String)>, p: &str, sp: &str) {
     if let Some(obj) = v.as_object() {
-        for key in ["id", "providerID", "variant"] {
-            if let Some(pv) = obj.get(key)
-                && !pv.is_null()
-                && !pv.is_string()
-            {
-                e.push((format!("{p}/{key}"), format!("{sp}/properties/{key}/type")));
+        if let Some(pv) = obj.get("id") {
+            let ip_p_id = format!("{p}/id");
+            let sp_p_id = format!("{sp}/properties/id");
+            if !pv.is_null() {
+                if !pv.is_string() {
+                    e.push((ip_p_id.to_string(), format!("{sp_p_id}/type")));
+                }
             }
+        } else {
+            e.push((p.to_string(), format!("{sp}/properties/id")));
+        }
+        if let Some(pv) = obj.get("providerID") {
+            let ip_p_providerID = format!("{p}/providerID");
+            let sp_p_providerID = format!("{sp}/properties/providerID");
+            if !pv.is_null() {
+                if !pv.is_string() {
+                    e.push((
+                        ip_p_providerID.to_string(),
+                        format!("{sp_p_providerID}/type"),
+                    ));
+                }
+            }
+        } else {
+            e.push((p.to_string(), format!("{sp}/properties/providerID")));
+        }
+        if let Some(pv) = obj.get("variant") {
+            let ip_p_variant = format!("{p}/variant");
+            let sp_p_variant = format!("{sp}/properties/variant");
+            if !pv.is_null() {
+                if !pv.is_string() {
+                    e.push((ip_p_variant.to_string(), format!("{sp_p_variant}/type")));
+                }
+            }
+        } else {
+            e.push((p.to_string(), format!("{sp}/properties/variant")));
         }
         for k in obj.keys() {
             if k.as_str() != "id" && k.as_str() != "providerID" && k.as_str() != "variant" {
@@ -89,6 +119,7 @@ fn validate_model_identity(v: &Value, e: &mut Vec<(String, String)>, p: &str, sp
     }
 }
 
+#[allow(non_snake_case)]
 fn validate_profile(v: &Value, e: &mut Vec<(String, String)>, p: &str, sp: &str) {
     if let Some(obj) = v.as_object() {
         if let Some(pv) = obj.get("file_size") {
@@ -234,6 +265,7 @@ fn validate_profile(v: &Value, e: &mut Vec<(String, String)>, p: &str, sp: &str)
     }
 }
 
+#[allow(non_snake_case)]
 pub fn validate(instance: &Value) -> Vec<(String, String)> {
     let mut e: Vec<(String, String)> = Vec::new();
     let p = "";
