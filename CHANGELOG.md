@@ -5,6 +5,16 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.31.0] - 2026-12-04
+
+### Added
+
+- **Docs-site SEO and discovery artifacts.** The GitHub Pages build now ships
+  `llms.txt`, `robots.txt`, `sitemap.xml`, and a `plain.txt` single-file book,
+  injects canonical and Open Graph meta into every page head, enables the print
+  page, and offers an optional Docker preview. Generation runs in the Pages
+  workflow after the mdBook build (#82).
+
 ## [0.30.0] - 2026-12-04
 
 ### Added
