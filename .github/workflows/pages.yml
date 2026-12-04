@@ -55,6 +55,10 @@ jobs:
       # file that does not exist a build failure rather than a generated stub.
       - name: Build the book
         run: mdbook build
+      # Additive discovery artifacts: llms.txt, robots.txt, sitemap.xml and
+      # plain.txt are generated from the built book (issue #82).
+      - name: Generate SEO and discovery artifacts
+        run: python3 docs/gen-seo.py
       # mdBook resolves links between its own pages at build time but does not
       # verify that a link target exists. This does: every relative href in the
       # built HTML must resolve to a file in the build directory, and every

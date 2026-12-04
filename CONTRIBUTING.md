@@ -27,6 +27,24 @@ followed by `v0.X.1`, `v0.X.2`, and so on. Each tag carries its CHANGELOG entry,
 and the release workflow publishes artifacts and release notes from that entry.
 Install the published release and smoke-test it before calling the release done.
 
+## Docs site
+
+Build and check the mdBook site locally:
+
+```bash
+mdbook build
+python3 docs/gen-seo.py
+```
+
+The generator adds `llms.txt`, `robots.txt`, `sitemap.xml`, `plain.txt`, and
+canonical/Open Graph head meta to `_book/`. The GitHub Pages workflow runs the
+same two steps, then verifies internal links. For a container preview:
+
+```bash
+docker build -t total-recall-docs .
+docker run --rm -p 8080:80 total-recall-docs
+```
+
 ## Checks
 
 ```bash

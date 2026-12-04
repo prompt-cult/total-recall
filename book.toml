@@ -18,10 +18,14 @@ default-theme = "ayu"
 preferred-dark-theme = "ayu"
 git-repository-url = "https://github.com/prompt-cult/total-recall"
 edit-url-template = "https://github.com/prompt-cult/total-recall/edit/main/docs/src/{path}"
-# The theme picker: coal and rust are removed from the menu by
-# theme-picker.js so the picker offers only the styled themes (light, navy,
-# ayu — default and auto-dark both ayu).
+# theme-picker.js trims the theme menu to the styled themes (light, navy,
+# ayu — default and auto-dark both ayu). Canonical/OG meta injection runs as a
+# build-time post-process in docs/gen-seo.py so it works across mdBook
+# versions.
 additional-js = ["docs/src/theme-picker.js"]
 
 [output.html.search]
+enable = true
+
+[output.html.print]
 enable = true
