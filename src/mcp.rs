@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use rmcp::{
     ErrorData as McpError, RoleServer, ServerHandler,
     handler::server::{tool::ToolCallContext, wrapper::Parameters},
@@ -434,6 +436,7 @@ pub struct LineHistogramParams {
 #[derive(Clone)]
 pub struct TotalRecallServer {
     harness: String,
+    root: Option<PathBuf>,
     /// The CLI's rendered clap help page, injected by `main` (the binary is
     /// also the MCP server, so it can hand the page over at startup). The
     /// `help` tool serves it; a server built without the injection serves
@@ -461,8 +464,14 @@ impl TotalRecallServer {
     pub fn with_harness(harness: String) -> Self {
         Self {
             harness,
+            root: None,
             cli_help: format!("total-recall {}\n\n{}", crate::VERSION, CLI_HELP_FALLBACK),
         }
+    }
+
+    pub fn with_root(mut self, root: Option<PathBuf>) -> Self {
+        self.root = root;
+        self
     }
 
     pub fn with_cli_help(mut self, cli_help: String) -> Self {
@@ -475,7 +484,8 @@ impl TotalRecallServer {
     }
 
     fn adapter(&self) -> Result<Box<dyn RolloutAdapter>, McpError> {
-        make_adapter(&self.harness).map_err(|e| McpError::internal_error(e, None))
+        make_adapter(&self.harness, self.root.as_deref())
+            .map_err(|e| McpError::internal_error(e, None))
     }
 }
 
@@ -1006,16 +1016,17 @@ impl TotalRecallServer {
             )]));
         }
 
-        // Derive from the bounded message stream so we bound during iteration
-        // rather than materializing the full unbounded Vec first.
-        let messages = match adapter.read_session_mmap(&session_id) {
-            Ok(m) => m,
+        let user: Vec<crate::RolloutMessage> = match adapter.extract_user_messages(&session_id) {
+            Ok(messages) => messages
+                .into_iter()
+                .map(|content| crate::RolloutMessage {
+                    role: "user".to_string(),
+                    content,
+                    ..Default::default()
+                })
+                .collect(),
             Err(e) => return Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
         };
-        let user: Vec<crate::RolloutMessage> = messages
-            .into_iter()
-            .filter(|m| m.role == "user" && !m.injected)
-            .collect();
 
         // Bounded extraction: the sink is this tool's flood control.
         Ok(CallToolResult::success(vec![ContentBlock::text(
@@ -1384,7 +1395,7 @@ impl TotalRecallServer {
 
     #[tool(
         name = "prior_period_summary",
-        description = "Total-recall MCP tool: an orientation summary of a prior period of work as a compact JSON record array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"prior_period_summary\",\"session_id\":\"…\",…the timing map…} carrying the session, the hours_back window and the timing fields (total_time_s, the message/user counts, the todo opens/closes/events/writes/baseline, commits_in_period, the recent-session and rollout-table counts, and what the prompt byte budgets dropped), followed by one {\"type\":\"section\",\"name\":\"…\",\"text\":\"…\"} record per composed section in the deliberate order: recent_rollouts, plan_files, todo_log, commits, state_summary, goals_summary, compaction_footer, instructions, orientation_warning. The period is the work since the session's last compaction boundary — the work after that boundary; a session with no compaction points has no earlier period, so the summary covers the whole session up to now. Folds in the period's todo log (items opened and closed with timings, the state-change history, a churn note when items open faster than they close with the human's recent steers read into it; todowrite flushes are only readable on opencode — other harnesses say so), the commits made in the period, recent rollouts, and plan/todo files. Appends a compaction-points FYI footer and a fixed orientation warning: the summary does not attempt to show what was in-flight or the next steps — take stock and get your bearings before picking up the work. Makes two parallel LLM calls. Over max_bytes the fitting-prefix array is followed by the EOF marker; the overflow file carries every section, one per line."
+        description = "Total-recall MCP tool: an orientation summary of a prior period of work as a compact JSON record array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"prior_period_summary\",\"session_id\":\"…\",…the timing map…} carrying the session, the hours_back window and the timing fields (total_time_s, the message/user counts, the todo opens/closes/events/writes/baseline, commits_in_period, the recent-session and rollout-table counts, and what the prompt byte budgets dropped), followed by one {\"type\":\"section\",\"name\":\"…\",\"text\":\"…\"} record per composed section in the deliberate order: recent_rollouts, plan_files, todo_log, commits, state_summary, goals_summary, compaction_footer, instructions, orientation_warning. The period is the work since the session's last compaction boundary — the work after that boundary; a session with no compaction points has no earlier period, so the summary covers the whole session up to now. Folds in the period's todo log (items opened and closed with timings, the state-change history, a churn note when items open faster than they close with the human's recent steers read into it; todo flushes are read through the shared adapter contract on every harness; a harness with no todo calls reports that), the commits made in the period, recent rollouts, and plan/todo files. Appends a compaction-points FYI footer and a fixed orientation warning: the summary does not attempt to show what was in-flight or the next steps — take stock and get your bearings before picking up the work. Makes two parallel LLM calls. Over max_bytes the fitting-prefix array is followed by the EOF marker; the overflow file carries every section, one per line."
     )]
     async fn prior_period_summary(
         &self,

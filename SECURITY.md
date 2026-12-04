@@ -4,8 +4,8 @@
 
 | Version | Supported |
 |---------|-----------|
-| 0.7.x | yes |
-| < 0.7 | no |
+| 0.29.x | yes |
+| < 0.29 | no |
 
 Security fixes land on `main` and are released in the next patch tag; see
 [CHANGELOG.md](CHANGELOG.md). There is no LTS branch.
@@ -13,7 +13,8 @@ Security fixes land on `main` and are released in the next patch tag; see
 ## API keys
 
 Two API keys are read, both only by the LLM-backed tools
-(`compact_session` / `compact`, `total_recall` / `recall`):
+(`chat_with_mercury`, `summarise_from`, and `prior_period_summary`, with their
+CLI equivalents):
 
 | Variable | Vendor | Read by |
 |----------|--------|---------|
@@ -49,14 +50,15 @@ two LLM chat-completion endpoints, and only when an LLM-backed tool is called:
 - `https://api.inceptionlabs.ai/v1/chat/completions`
 - `https://api.mistral.ai/v1/chat/completions`
 
-Everything else is local. If you never call `compact` or `recall`, nothing is
-sent anywhere.
+Everything else is local. If no LLM-backed tool is called, nothing is sent
+anywhere.
 
 ### Session content is redacted before it is sent
 
-When you call an LLM-backed tool, the session's messages — your prompts, the
-assistant's replies, and tool calls — are sent to the vendor's API to be
-summarized. Before they go, every credential shape in them is replaced with a
+When you call a session-summary tool, the session's messages — your prompts,
+the assistant's replies and thinking, and tool calls and results — are sent to
+the vendor's API to be summarized. Before they go, every credential shape in
+them is replaced with a
 `[REDACTED:<kind>]` marker. This is unconditional: there is no switch, no
 environment variable, and no vendor-by-vendor opt-out, on the CLI or over MCP.
 
@@ -66,7 +68,7 @@ The classes that are redacted:
 |-------|----------------|--------|
 | Vendor keys | `sk_` (Inception), `sk-` (OpenAI), `sk-ant-` (Anthropic), `tvly-` (Tavily), `ctx7sk-` (Context7), plus Slack, GitLab and Google shapes | `[REDACTED:vendor-key]` |
 | GitHub tokens | `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_` | `[REDACTED:github-token]` |
-| Authorization | the value of a `Bearer`/`Basic`/`Digest` header | `[REDACTED:bearer]` |
+| Authorization | `Bearer` values and `Authorization` assignments using `Basic` or `Digest` | `[REDACTED:bearer]` or `[REDACTED:secret]` |
 | Assignments | `api_key`, `apikey`, `token`, `secret`, `password`, `passwd`, `passphrase`, `private_key`, `credentials`, `authorization` in `key = value`, `key: value`, `"key":"value"` and query-string forms | `[REDACTED:secret]` |
 | Private keys | `-----BEGIN … PRIVATE KEY-----` blocks, including one whose `END` was cut off | `[REDACTED:pem]` |
 | JWTs | three-segment `eyJ…` tokens | `[REDACTED:jwt]` |
@@ -77,8 +79,7 @@ errs towards over-redacting: a hyphenated identifier or a word that reads like
 a credential name can be replaced when it is not one. That costs a little
 summary fidelity and is the correct trade against shipping a key.
 
-Two further guardrails apply to the prompt itself, both documented in
-[README](README.md#ingestion-guardrails):
+Two further guardrails apply to the prompt itself:
 
 - Tool results are snipped to 500 characters during prompt assembly.
 - A per-call input cap rejects an over-large prompt with an error instead of
@@ -103,56 +104,62 @@ whatsoever.
 
 ## Reading your session stores
 
-The session stores are the sensitive part: they are your prompts, your source
-code, and your tool output.
+Session stores contain your prompts, source code, and tool output. The binary
+treats them as read-only: SQLite is opened with `SQLITE_OPEN_READ_ONLY`, and
+no tool writes, migrates, or repairs a store.
 
-**The stores are read-only.** SQLite is opened `SQLITE_OPEN_READ_ONLY`
-(`src/rollout/opencode.rs`). No tool writes, migrates, or repairs a session
-store.
-
-**The only files the binary writes** are inside the adapter's shadow root,
-never inside the session store:
+The binary writes only derived data outside the store:
 
 | Written | Path |
 |---------|------|
 | tantivy indexes | `<shadow root>/<session_id>/` |
 | index marker | `<shadow root>/<session_id>/total-recall-meta.json` |
-| profile cache (opt-in) | `<shadow root>/tr_<session_id>_meta.json` |
+| profile cache (on by default) | `<shadow root>/tr_<session_id>_meta.json` |
+| summary-cache ledger | `<shadow root>/tr_<session_id>_summary.csv` |
+| summary-cache parts | `<shadow root>/tr_<session_id>_summary_parts/` |
+| response overflow files | `$TMPDIR/total-recall/` |
 
 | Harness | Shadow root |
 |---------|-------------|
-| opencode | `~/.local/share/opencode/.tantivy/` |
-| vibe | `~/.vibe/logs/.tantivy/` |
+| `opencode` | `~/.local/share/opencode/.tantivy/` |
+| `vibe` | `~/.vibe/logs/.tantivy/` |
+| `codex` | `~/.codex/.tantivy/` |
+| `pi` | `~/.pi/agent/.tantivy/` |
 
-These are disposable derived data. Deleting them costs only a rebuild. Never
-commit them.
+Indexes and profile caches rebuild from the store; summary caches may need to
+be regenerated. Overflow files are private on Unix and pruned after 24 hours.
+Never commit derived data.
 
-The one script that writes to a live store is
-[`scripts/opencode-db-vacuum.sh`](scripts/opencode-db-vacuum.sh), an
-operator-run maintenance tool for a store that has grown to tens of
-gigabytes. It is not part of the binary, it is never invoked automatically,
-and it takes an explicit subcommand (`prune-events`, `swap`). Read
-[docs/opencode-store-vacuum.md](docs/opencode-store-vacuum.md) before running
-it; back up the store first.
+The operator-run
+[`scripts/opencode-db-vacuum.sh`](scripts/opencode-db-vacuum.sh) script can
+write to a live store. It is not part of the binary and is never invoked
+automatically. Read the
+[store-vacuum runbook](docs/src/operations/opencode-store-vacuum.md) and back
+up the store before using it.
 
-## Storage-root overrides and the sandbox guard
+## Storage roots
 
-By default each adapter resolves its store from `$HOME` — the live store. To
-point it at fixtures or a scratch copy instead, set the harness's override:
+Each harness has a built-in default under `$HOME`. Root selection uses this
+precedence:
 
-| Harness | Env var |
-|---------|---------|
-| vibe | `TOTAL_RECALL_VIBE_ROOT` |
-| opencode | `TOTAL_RECALL_OPENCODE_ROOT` |
+1. the global `--root` option;
+2. the selected harness's non-empty environment override;
+3. the built-in default.
 
-Precedence: an explicit `with_root` (tests) > a non-empty env override > the
-`$HOME` default. An empty value counts as unset, and an override that resolves
-to nothing usable is an error — never a silent fall-back to `$HOME`.
+| Harness | Env var | Built-in default |
+|---------|---------|------------------|
+| `vibe` | `TOTAL_RECALL_VIBE_ROOT`, then `TOTAL_RECALL_MISTRAL_VIBE_ROOT` | `~/.vibe/logs/session/` |
+| `opencode` | `TOTAL_RECALL_OPENCODE_ROOT` | `~/.local/share/opencode/opencode.db` |
+| `codex` | `TOTAL_RECALL_CODEX_ROOT` | `~/.codex/sessions/` |
+| `pi` | `TOTAL_RECALL_PI_ROOT` | `~/.pi/agent/sessions/` |
 
-`TOTAL_RECALL_SANDBOX=1` arms a guard that **fails closed**: `make_adapter`
-refuses to build any adapter whose root did not come from its override. Armed
-with no override set, the tool cannot read a live store at all. Use it for any
-development or test run that touches this code.
+An empty environment value counts as unset. For OpenCode, the override may
+name either the database file or its containing directory. A selected path
+that cannot be read produces an error; it never silently falls back to the
+live store.
+
+Use `--root` or the matching environment variable to point development and
+test runs at a fixture or scratch copy.
 
 ## Unreadable data is an error, not an empty result
 

@@ -1,19 +1,10 @@
+use std::path::Path;
+
 use crate::{
     CodexAdapter, PiAdapter, RolloutAdapter, VibeAdapter, rollout::opencode::OpenCodeAdapter,
 };
 
 pub const HARNESS_ENV_VAR: &str = "HARNESS";
-
-/// Maps a harness name to its storage-root override env var (for sandbox errors).
-pub fn root_env_var(harness: &str) -> &'static str {
-    match harness {
-        "vibe" => crate::rollout::VIBE_ROOT_ENV_VAR,
-        "opencode" => crate::rollout::OPENCODE_ROOT_ENV_VAR,
-        "codex" => crate::rollout::CODEX_ROOT_ENV_VAR,
-        "pi" => crate::rollout::PI_ROOT_ENV_VAR,
-        _ => "TOTAL_RECALL_<H>_ROOT",
-    }
-}
 
 // One match arm + one VALID_HARNESSES entry per harness.
 pub const VALID_HARNESSES: [&str; 4] = ["vibe", "opencode", "codex", "pi"];
@@ -91,13 +82,17 @@ pub fn canonical_session_id(adapter: &dyn RolloutAdapter, session_id: &str) -> S
         .unwrap_or_else(|| session_id.to_string())
 }
 
-pub fn make_adapter(harness: &str) -> Result<Box<dyn RolloutAdapter>, String> {
+/// Build an adapter for a harness. An explicit root wins; without one, the
+/// adapter's existing environment-override and built-in-default resolution
+/// applies.
+pub fn make_adapter(harness: &str, root: Option<&Path>) -> Result<Box<dyn RolloutAdapter>, String> {
     let harness = canonical_harness(harness);
+    let root = root.map(Path::to_path_buf);
     let adapter: Box<dyn RolloutAdapter> = match harness.as_str() {
-        "vibe" => Box::new(VibeAdapter::new()),
-        "opencode" => Box::new(OpenCodeAdapter::new()),
-        "codex" => Box::new(CodexAdapter::new()),
-        "pi" => Box::new(PiAdapter::new()),
+        "vibe" => Box::new(root.map_or_else(VibeAdapter::new, VibeAdapter::with_root)),
+        "opencode" => Box::new(root.map_or_else(OpenCodeAdapter::new, OpenCodeAdapter::with_root)),
+        "codex" => Box::new(root.map_or_else(CodexAdapter::new, CodexAdapter::with_root)),
+        "pi" => Box::new(root.map_or_else(PiAdapter::new, PiAdapter::with_root)),
         other => {
             return Err(format!(
                 "unknown harness '{}'. Valid values: {}",
@@ -106,13 +101,5 @@ pub fn make_adapter(harness: &str) -> Result<Box<dyn RolloutAdapter>, String> {
             ));
         }
     };
-    if crate::rollout::sandbox_enabled() && !adapter.root_is_from_env() {
-        return Err(format!(
-            "{} is set but {} is not: refusing to read the live store. Point {} at a fixture or scratch copy.",
-            crate::rollout::SANDBOX_ENV_VAR,
-            root_env_var(&harness),
-            root_env_var(&harness)
-        ));
-    }
     Ok(adapter)
 }

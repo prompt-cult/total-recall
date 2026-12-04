@@ -256,15 +256,18 @@ fn extract_by_type_works_without_any_vendor() {
 
 #[cfg(not(feature = "mercury"))]
 #[test]
-fn vendor_free_recall_explains_the_build() {
-    let root = scratch("recall");
+fn vendor_free_prior_period_explains_the_build() {
+    let root = scratch("prior-period");
     make_session(&root);
     let out = run_cli(
-        "recall",
+        "prior-period",
         &root,
         &["--harness", "vibe", "prior-period-summary"],
     );
-    assert!(!out.status.success(), "recall must exit non-zero");
+    assert!(
+        !out.status.success(),
+        "prior-period-summary must exit non-zero"
+    );
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
         stderr.contains("not compiled into this build"),
@@ -273,20 +276,6 @@ fn vendor_free_recall_explains_the_build() {
     assert!(
         !stderr.contains(MERCURY_KEY),
         "a vendor-free build must not ask for a key: {stderr}"
-    );
-}
-
-#[cfg(not(feature = "mercury"))]
-#[test]
-fn vendor_free_compact_explains_the_build() {
-    let root = scratch("compact");
-    make_session(&root);
-    let out = run_cli("compact", &root, &["--harness", "vibe", "compact"]);
-    assert!(!out.status.success(), "compact must exit non-zero");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("not compiled into this build"),
-        "must explain the missing feature: {stderr}"
     );
 }
 
@@ -300,7 +289,10 @@ fn default_build_prior_period_reports_the_missing_key() {
         &root,
         &["--harness", "vibe", "prior-period-summary"],
     );
-    assert!(!out.status.success(), "recall must exit non-zero");
+    assert!(
+        !out.status.success(),
+        "prior-period-summary must exit non-zero"
+    );
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
         stderr.contains(MERCURY_KEY),
@@ -320,9 +312,18 @@ fn vendor_free_mistral_selection_explains_the_feature() {
     let out = run_cli(
         "mistral",
         &root,
-        &["--harness", "vibe", "--provider", "mistral", "recall"],
+        &[
+            "--harness",
+            "vibe",
+            "--provider",
+            "mistral",
+            "prior-period-summary",
+        ],
     );
-    assert!(!out.status.success(), "recall must exit non-zero");
+    assert!(
+        !out.status.success(),
+        "prior-period-summary must exit non-zero"
+    );
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
         stderr.contains("--features mistral"),

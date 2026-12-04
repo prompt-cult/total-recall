@@ -331,6 +331,59 @@ fn test_opencode_reasoning_part_becomes_thinking_message() {
 }
 
 #[test]
+fn a_compaction_inside_one_source_message_splits_dialogue_and_counts() {
+    let dir = scratch("opencode_split_source");
+    let path = dir.join("fixture.db");
+    create_fixture(&path);
+    let conn = Connection::open(&path).unwrap();
+    conn.execute(
+        "INSERT INTO message (id, session_id, time_created, time_updated, data)
+         VALUES ('msg_split', 'ses_fixture0001aaaa', 6000, 6000, ?1)",
+        rusqlite::params![r#"{"role":"user","time":{"created":6000}}"#],
+    )
+    .unwrap();
+    for (id, data) in [
+        (
+            "part_split_1_before",
+            r#"{"type":"text","text":"before split"}"#,
+        ),
+        ("part_split_2_marker", r#"{"type":"compaction"}"#),
+        (
+            "part_split_3_after",
+            r#"{"type":"text","text":"after split"}"#,
+        ),
+    ] {
+        conn.execute(
+            "INSERT INTO part (id, message_id, session_id, time_created, time_updated, data)
+             VALUES (?1, 'msg_split', 'ses_fixture0001aaaa', 6000, 6000, ?2)",
+            rusqlite::params![id, data],
+        )
+        .unwrap();
+    }
+    drop(conn);
+
+    let adapter = OpenCodeAdapter::with_root(&path);
+    let messages = adapter.read_session("ses_fixture").unwrap();
+    assert_eq!(messages.len(), 8, "{messages:?}");
+    assert_eq!(messages[5].content, "before split");
+    assert!(messages[6].injected);
+    assert_eq!(messages[6].content, "context compaction");
+    assert_eq!(messages[7].content, "after split");
+
+    let profile = adapter.profile_session("ses_fixture").unwrap();
+    assert_eq!(profile.role_counts.get("user"), Some(&4), "{profile:?}");
+    for summary in [
+        adapter.list_sessions().remove(0),
+        adapter.list_sessions_scoped(0, None).sessions.remove(0),
+    ] {
+        assert_eq!(summary.user_count, 4, "{summary:?}");
+        assert_eq!(summary.assistant_count, 1, "{summary:?}");
+        assert_eq!(summary.tool_count, 1, "{summary:?}");
+        assert!(summary.has_compaction, "{summary:?}");
+    }
+}
+
+#[test]
 fn test_opencode_reasoning_e2e_indexed_and_searchable_as_thinking() {
     use total_recall::index;
 
@@ -619,7 +672,7 @@ fn test_opencode_scoped_listing_ignores_three_thousand_out_of_window_sessions() 
         let mut ins_part = tx
             .prepare(
                 "INSERT INTO part (id, message_id, session_id, time_created, time_updated, data)
-                      VALUES (?1, ?2, ?2, ?3, ?3, ?4)",
+                      VALUES (?1, ?2, ?3, ?4, ?4, ?5)",
             )
             .unwrap();
         for i in 0..OUT_OF_WINDOW + IN_WINDOW {
@@ -649,6 +702,7 @@ fn test_opencode_scoped_listing_ignores_three_thousand_out_of_window_sessions() 
             ins_part
                 .execute(rusqlite::params![
                     format!("bpart{i:04}"),
+                    format!("bmsg{i:04}"),
                     &sid,
                     updated,
                     serde_json::json!({"type":"text","text":format!("bulk body {i} {}", "x".repeat(512))})

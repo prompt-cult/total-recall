@@ -1,103 +1,91 @@
 # Configuration
 
-## Storage-root overrides
+## Harness selection
 
-Each adapter resolves its storage root from `$HOME` by default. Set the
-harness's override to use fixtures or a scratch copy without touching live
-sessions.
+Store-backed CLI commands require `--harness <name>`. The MCP server uses
+`--harness` when supplied, otherwise `HARNESS` from its environment. Valid names
+are `vibe`, `opencode`, `codex`, and `pi`; `mistral-vibe` aliases `vibe`.
 
-| Harness | Env var | Default root |
+## Storage roots
+
+Each harness has a built-in `$HOME`-derived default. Set its environment
+variable to read a fixture or scratch copy instead.
+
+| Harness | Environment variable | Built-in default |
 |---|---|---|
 | `vibe` | `TOTAL_RECALL_VIBE_ROOT`, then `TOTAL_RECALL_MISTRAL_VIBE_ROOT` | `~/.vibe/logs/session/` |
-| `opencode` | `TOTAL_RECALL_OPENCODE_ROOT` | `~/.local/share/opencode/opencode.db` (a directory also works) |
+| `opencode` | `TOTAL_RECALL_OPENCODE_ROOT` | `~/.local/share/opencode/opencode.db` |
 | `codex` | `TOTAL_RECALL_CODEX_ROOT` | `~/.codex/sessions/` |
 | `pi` | `TOTAL_RECALL_PI_ROOT` | `~/.pi/agent/sessions/` |
 
-`mistral-vibe` is an alias for `vibe`; both Vibe variables address the same
-store, with `TOTAL_RECALL_VIBE_ROOT` taking precedence. Set the harness with
-`HARNESS` in the MCP environment or `--harness <name>` on the CLI.
+Root precedence is **built-in default < harness environment override < global
+`--root`**. An empty or whitespace-only environment override counts as unset. A
+non-empty override is used as-is; there is no silent fallback to `$HOME`. The
+OpenCode root may name either the database file or a directory containing
+`opencode.db`.
 
-Precedence is explicit root (tests), then non-empty environment override, then
-the `$HOME` default. An empty override counts as unset. A non-empty override is
-used as-is; there is no silent fallback to `$HOME`.
+`--root PATH` works with both the CLI and MCP and wins over the environment:
 
-## The sandbox guard
-
-`TOTAL_RECALL_SANDBOX=1` refuses to build an adapter whose root did not come
-from its override:
-
-```
-TOTAL_RECALL_SANDBOX is set but TOTAL_RECALL_OPENCODE_ROOT is not: refusing to
-read the live store. Point TOTAL_RECALL_OPENCODE_ROOT at a fixture or scratch copy.
+```sh
+total-recall --harness opencode --root /path/to/opencode-copy list
+total-recall --root /path/to/opencode-copy mcp --harness opencode
 ```
 
-The constructor check covers every tool and every harness.
+If `HOME` is unset and no override is supplied, root resolution falls back to a
+path relative to the working directory.
 
-## API keys
+## Optional LLM summaries
 
-| Variable | Vendor | Needed for |
+Core log mining is local and needs no key: listing, profiling, extraction,
+indexing, search, summary-cache inspection, reading reports, `help`, `skill`, and
+`line_histogram` all work without an API key.
+
+Three MCP tools can call an external LLM:
+
+| MCP tool | CLI command | Provider and key |
 |---|---|---|
-| `INCEPTION_API_KEY` | Inception Mercury 3 | `chat_with_mercury` / `chat`, uncached `summarise_from` / `summarise-from`, and `prior_period_summary` / `prior-period-summary` |
-| `MISTRAL_API_KEY` | Mistral | CLI summarisation flows using `--provider mistral` |
+| `summarise_from` | `summarise-from` | Mercury 3 with `INCEPTION_API_KEY`, or Mistral with `--provider mistral` and `MISTRAL_API_KEY` |
+| `prior_period_summary` | `prior-period-summary` | Same CLI provider choice |
+| `chat_with_mercury` | `chat` | Mercury 3 with `INCEPTION_API_KEY` |
 
-A key reaches the binary through its environment/MCP environment block, or a
-`.env` in the working directory or an ancestor. A spawned server's working
-directory is chosen by the MCP client, so the registration environment block
-is the reliable route. Only a default build loads `.env`.
+These tools send the selected session text to the provider. Do not enable them
+for history that must remain local. Common secret patterns are redacted before
+requests, but redaction is not a guarantee that all sensitive content is removed.
 
-`skill`, `help`, `line_histogram`, and all log-mining tools need no key.
+MCP always uses Mercury 3 and has no provider selector. On the CLI,
+`--provider mercury|mistral` applies to `summarise-from` and
+`prior-period-summary`; `chat` always uses Mercury 3.
 
-## Build features
+Supply keys through the process environment or the MCP registration's
+environment block. A `.env` in the working directory or an ancestor is also
+loaded by provider-enabled builds. Because an MCP client controls the server's
+working directory, the registration environment is the reliable route.
 
-The LLM vendor is a compile-time Cargo feature:
+Get an Inception key at <https://platform.inceptionlabs.ai>. Mistral keys are
+issued by Mistral. A binary built without a provider reports that the provider
+is not compiled in; use a provider-enabled release or rebuild from source. This
+does not affect the local log-mining tools.
 
-```toml
-[features]
-default = ["mercury", "mistral"]
-mercury = ["dep:dotenvy"]
-mistral = ["dep:dotenvy"]
-```
+## Generated files
 
-```bash
-cargo build --release                        # both vendors
-cargo build --release --no-default-features   # vendor-free
-```
-
-A vendor-free build makes no LLM calls and needs no API key.
-
-| Tool | Vendor-free build | Default build |
-|---|---|---|
-| `harness`, `help`, `skill`, `line_histogram`, `list_sessions`, `profile_session`, `extract_messages`, `extract_user_messages`, `extract_by_type`, `index_sessions`, `do_android_dream_of_electric_sheep`, `summary_cache`, `cache_delete_latest`, `he_said_she_said_they_did` | works | works |
-| `summarise_from` / `summarise-from` | registered; a covered tail serves the cache, a real summarise errors | calls Mercury, or `--provider mistral` |
-| `chat_with_mercury` / `chat` | registered; errors naming the missing feature | calls Mercury |
-| `prior_period_summary` / `prior-period-summary` (`recall`, `compact`) | registered; errors naming the missing feature | calls Mercury, or `--provider mistral` |
-
-LLM-backed MCP names stay in `tools/list` in every build so clients can bind by
-name; the call reports a missing vendor.
-
-## Provider selection
-
-`--provider` selects `mercury` or `mistral` for CLI summarisation and recall
-commands. The MCP server constructs the default Mercury provider. Unknown or
-uncompiled vendors fail explicitly.
-
-## `OPENCODE_DB`
-
-Not read by the binary. `scripts/opencode-db-vacuum.sh` reads it for the
-store-vacuum runbook, defaulting to `$HOME/.local/share/opencode/opencode.db`.
-
-## What is written where
-
-Nothing is written inside a session store. Disposable indexes and caches live
-in shadow roots:
+Session stores are never written. Disposable indexes and caches are stored
+separately:
 
 | Harness | Shadow root | Contents |
 |---|---|---|
-| `opencode` | `~/.local/share/opencode/.tantivy/` | per-session indexes, profile caches, summary ledgers/parts |
-| `vibe` | `~/.vibe/logs/.tantivy/` | same |
-| `codex` | `~/.codex/.tantivy/` | same |
-| `pi` | `~/.pi/agent/.tantivy/` | same |
+| `opencode` | `~/.local/share/opencode/.tantivy/` | Search indexes, profile caches, summary ledgers and parts |
+| `vibe` | `~/.vibe/logs/.tantivy/` | Same |
+| `codex` | `~/.codex/.tantivy/` | Same |
+| `pi` | `~/.pi/agent/.tantivy/` | Same |
 
 Temporary index-staging files sit beside the shadow root. Overflow files live
-under `$TMPDIR/total-recall/` and are pruned after 24 hours. All are disposable;
-a shadow root inside a Git repository MUST NOT be committed.
+under the system temporary directory in `total-recall/`. All of these files are
+disposable; do not commit a shadow root that falls inside a Git repository.
+
+`TOTAL_RECALL_SKILL_PATH` points the `skill` command and MCP tool at a specific
+`SKILL.md`. Otherwise they look in
+`~/.config/opencode/skills/total-recall/SKILL.md`, then walk up from the
+executable looking for `skills/total-recall/SKILL.md`.
+
+`OPENCODE_DB` is not read by `total-recall`; it is only used by the separate
+store-vacuum helper script.

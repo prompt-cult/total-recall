@@ -7,6 +7,8 @@ pub mod vibe;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use serde_json::json;
+
 use crate::redact::redact_secrets;
 
 /// The single error vocabulary for every adapter read path. A read that cannot
@@ -34,8 +36,20 @@ pub fn no_session_error(root: &Path, session_id: &str) -> String {
     )
 }
 
+/// One native tool call carried by an assistant message. The summary remains
+/// the compact human-readable form; these fields keep the stable identity and
+/// full input available to raw extraction and result pairing.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ToolCallDetail {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    pub name: String,
+    #[serde(default)]
+    pub input: serde_json::Value,
+}
+
 /// A single message from a rollout, normalized across harness formats.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct RolloutMessage {
     pub role: String,
     pub content: String,
@@ -45,10 +59,22 @@ pub struct RolloutMessage {
     /// Public extraction records strip this field at the output boundary.
     #[serde(default)]
     pub tool_calls_summary: Vec<String>,
+    /// Native tool calls when the harness supplies them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_call_details: Vec<ToolCallDetail>,
     /// Native tool-call input when the harness supplies it. Summary-derived
     /// identity remains a fallback for adapters that do not carry native input.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_call_input: Option<serde_json::Value>,
+    /// Stable native call identity on a tool result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
+    /// Native tool name on a tool result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_call_name: Option<String>,
+    /// Native structured tool output, when the store carries one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_call_output: Option<serde_json::Value>,
     pub timestamp: Option<String>,
     pub injected: bool,
 }
@@ -87,15 +113,18 @@ pub fn entries_from_messages<'a>(
     messages: impl IntoIterator<Item = &'a RolloutMessage>,
 ) -> Vec<RolloutEntry> {
     let mut out = Vec::new();
-    // The most recent assistant message's tool-call summaries identify the
-    // tool entries that follow it: the normalized stream keeps call identity
-    // on the assistant (tool_calls_summary), not on the tool record, so the
-    // tool entry re-attaches it (best-effort, additive fields).
-    let mut pending_tool_calls: Vec<String> = Vec::new();
+    // The most recent assistant message's calls identify the tool entries that
+    // follow it. Stable call ids win; position is only the fallback for stores
+    // that do not carry one.
+    let mut pending_summaries: Vec<String> = Vec::new();
+    let mut pending_details: Vec<ToolCallDetail> = Vec::new();
     let mut next_tool_call = 0usize;
     for m in messages {
-        if m.role == "assistant" && !m.tool_calls_summary.is_empty() {
-            pending_tool_calls = m.tool_calls_summary.clone();
+        if m.role == "assistant"
+            && (!m.tool_calls_summary.is_empty() || !m.tool_call_details.is_empty())
+        {
+            pending_summaries = m.tool_calls_summary.clone();
+            pending_details = m.tool_call_details.clone();
             next_tool_call = 0;
         }
         let entry_type = match m.role.as_str() {
@@ -104,11 +133,19 @@ pub fn entries_from_messages<'a>(
         };
         let mut record = serde_json::to_value(m).unwrap_or(serde_json::Value::Null);
         if entry_type == "tool" {
-            if pending_tool_calls.is_empty() && !m.tool_calls_summary.is_empty() {
-                pending_tool_calls = m.tool_calls_summary.clone();
-                next_tool_call = 0;
+            if pending_summaries.is_empty() && !m.tool_calls_summary.is_empty() {
+                pending_summaries = m.tool_calls_summary.clone();
             }
-            attach_tool_call_identity(&mut record, &pending_tool_calls, &mut next_tool_call);
+            if pending_details.is_empty() && !m.tool_call_details.is_empty() {
+                pending_details = m.tool_call_details.clone();
+            }
+            attach_result_identity(
+                &mut record,
+                m,
+                &pending_summaries,
+                &pending_details,
+                &mut next_tool_call,
+            );
         }
         out.push(RolloutEntry {
             index: out.len(),
@@ -128,6 +165,92 @@ pub fn entries_from_messages<'a>(
         }
     }
     out
+}
+
+/// Attach a tool result's native identity, pairing by call id when both sides
+/// carry one and using the pending call order only when the result has no id.
+pub(crate) fn attach_result_identity(
+    record: &mut serde_json::Value,
+    result: &RolloutMessage,
+    pending_summaries: &[String],
+    pending_details: &[ToolCallDetail],
+    cursor: &mut usize,
+) {
+    let by_id = result.tool_call_id.as_deref().and_then(|id| {
+        pending_details
+            .iter()
+            .find(|call| call.id.as_deref() == Some(id))
+    });
+    let positional =
+        if by_id.is_none() && (result.tool_call_id.is_none() || pending_details.is_empty()) {
+            pending_details.get((*cursor).min(pending_details.len().saturating_sub(1)))
+        } else {
+            None
+        };
+    if let Some(call) = by_id.or(positional) {
+        let matched_by_id = result
+            .tool_call_id
+            .as_deref()
+            .is_some_and(|id| call.id.as_deref() == Some(id));
+        if let serde_json::Value::Object(map) = record {
+            if let Some(id) = &call.id {
+                map.entry("tool_call_id".to_string())
+                    .or_insert_with(|| json!(id));
+            }
+            map.entry("tool_call_name".to_string())
+                .or_insert_with(|| json!(call.name));
+            if !map.contains_key("tool_call_input") {
+                map.insert("tool_call_input".to_string(), call.input.clone());
+            }
+            if !map.contains_key("tool_calls") && !pending_summaries.is_empty() {
+                map.insert("tool_calls".to_string(), json!(pending_summaries));
+            }
+        }
+        if !matched_by_id {
+            *cursor = cursor.saturating_add(1);
+        }
+        return;
+    }
+    // A native id that matches no pending call is evidence of a different
+    // call, not permission to borrow another call's summary or position.
+    if result.tool_call_id.is_none() {
+        attach_tool_call_identity(record, pending_summaries, cursor);
+    }
+}
+
+/// Fill tool-result identity from the calls that preceded it. Stable call ids
+/// win; a unique native name is the fallback for stores that omit the id on
+/// the result. Existing native fields are never rewritten.
+pub(crate) fn pair_tool_results(messages: &mut [RolloutMessage]) {
+    let mut calls = std::collections::HashMap::<String, ToolCallDetail>::new();
+    for msg in messages.iter_mut() {
+        if msg.role == "assistant" {
+            for call in &msg.tool_call_details {
+                if let Some(id) = &call.id {
+                    calls.insert(id.clone(), call.clone());
+                }
+            }
+        } else if msg.role == "tool"
+            && let Some(call) = match msg.tool_call_id.as_ref() {
+                Some(id) => calls.get(id).cloned(),
+                None => msg.tool_call_name.as_deref().and_then(|name| {
+                    let mut matches = calls.values().filter(|call| call.name == name);
+                    let first = matches.next()?;
+                    if matches.next().is_some() {
+                        return None;
+                    }
+                    Some(first.clone())
+                }),
+            }
+        {
+            if msg.tool_call_name.is_none() {
+                msg.tool_call_name = Some(call.name);
+            }
+            if msg.tool_call_input.is_none() {
+                msg.tool_call_input = Some(call.input);
+            }
+        }
+    }
 }
 
 /// Render an entry timestamp for the `type,timestamp,json` line format:
@@ -420,21 +543,61 @@ pub(crate) fn pair_questions_with_answers(
 /// answer an empty list, never an error.
 pub(crate) fn qa_pairs_from_messages(messages: &[RolloutMessage]) -> Vec<QaPair> {
     let mut pairs = Vec::new();
+    let mut used_results = std::collections::HashSet::new();
     for (i, msg) in messages.iter().enumerate() {
         if msg.role != "assistant" {
             continue;
+        }
+        for detail in &msg.tool_call_details {
+            if !is_question_tool(&detail.name) {
+                continue;
+            }
+            let Some((result_index, result)) = matching_tool_result(
+                messages,
+                i + 1,
+                detail.id.as_deref(),
+                Some(detail.name.as_str()),
+                &used_results,
+            ) else {
+                continue;
+            };
+            let Some((records, cancelled)) = qa_answers_from_message(result) else {
+                continue;
+            };
+            if cancelled || records.is_empty() {
+                continue;
+            }
+            used_results.insert(result_index);
+            let questions = parse_questions_payload(&detail.input.to_string());
+            pairs.extend(pair_questions_with_answers(
+                &questions,
+                &records,
+                None,
+                msg.timestamp.clone(),
+            ));
         }
         for summary in &msg.tool_calls_summary {
             let Some(args) = question_call_args(summary) else {
                 continue;
             };
-            let Some(tool_msg) = messages[i + 1..].iter().find(|m| m.role == "tool") else {
+            let (name, _) = parse_tool_call_summary(summary);
+            if !is_question_tool(&name)
+                || msg.tool_call_details.iter().any(|call| call.name == name)
+            {
+                continue;
+            }
+            let Some((result_index, result)) =
+                matching_tool_result(messages, i + 1, None, Some(&name), &used_results)
+            else {
                 continue;
             };
-            let (records, cancelled) = parse_answers_text(&tool_msg.content);
+            let Some((records, cancelled)) = qa_answers_from_message(result) else {
+                continue;
+            };
             if cancelled || records.is_empty() {
                 continue;
             }
+            used_results.insert(result_index);
             let questions = parse_questions_payload(args);
             pairs.extend(pair_questions_with_answers(
                 &questions,
@@ -444,7 +607,214 @@ pub(crate) fn qa_pairs_from_messages(messages: &[RolloutMessage]) -> Vec<QaPair>
             ));
         }
     }
+    // Some unified stores write a tool effect as one tool-role record carrying
+    // both the call input and its output. It is already a complete Q/A pair.
+    for (index, msg) in messages.iter().enumerate() {
+        if msg.role != "tool" || used_results.contains(&index) || msg.tool_call_input.is_none() {
+            continue;
+        }
+        let is_question = msg.tool_call_name.as_deref().is_some_and(is_question_tool)
+            || msg
+                .tool_calls_summary
+                .iter()
+                .any(|s| is_question_tool(&parse_tool_call_summary(s).0));
+        if !is_question {
+            continue;
+        }
+        let Some((records, cancelled)) = qa_answers_from_message(msg) else {
+            continue;
+        };
+        if cancelled || records.is_empty() {
+            continue;
+        }
+        let questions = msg
+            .tool_call_input
+            .as_ref()
+            .map(|input| parse_questions_payload(&input.to_string()))
+            .unwrap_or_default();
+        pairs.extend(pair_questions_with_answers(
+            &questions,
+            &records,
+            None,
+            msg.timestamp.clone(),
+        ));
+    }
     pairs
+}
+
+fn is_question_tool(name: &str) -> bool {
+    matches!(name, "question" | "ask_user_question")
+}
+
+fn matching_tool_result<'a>(
+    messages: &'a [RolloutMessage],
+    start: usize,
+    call_id: Option<&str>,
+    name: Option<&str>,
+    used: &std::collections::HashSet<usize>,
+) -> Option<(usize, &'a RolloutMessage)> {
+    let mut positional = None;
+    for (index, msg) in messages.iter().enumerate().skip(start) {
+        if msg.role != "tool" || used.contains(&index) {
+            continue;
+        }
+        if let Some(id) = call_id
+            && msg.tool_call_id.as_deref() == Some(id)
+        {
+            return Some((index, msg));
+        }
+        let id_mismatch = call_id.is_some()
+            && msg.tool_call_id.is_some()
+            && msg.tool_call_id.as_deref() != call_id;
+        if positional.is_none()
+            && !id_mismatch
+            && (name.is_none()
+                || msg.tool_call_name.is_none()
+                || msg.tool_call_name.as_deref() == name)
+        {
+            positional = Some((index, msg));
+        }
+    }
+    positional
+}
+
+fn qa_answers_from_message(msg: &RolloutMessage) -> Option<(Vec<QaAnswerRecord>, bool)> {
+    if let Some(output) = &msg.tool_call_output
+        && let Some((records, cancelled)) = qa_answers_from_output(output)
+    {
+        return Some((records, cancelled));
+    }
+    let (records, cancelled) = parse_answers_text(&msg.content);
+    Some((records, cancelled))
+}
+
+fn qa_answers_from_output(output: &serde_json::Value) -> Option<(Vec<QaAnswerRecord>, bool)> {
+    let cancelled = output
+        .get("cancelled")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    if let Some(answers) = output.get("answers").and_then(|v| v.as_array()) {
+        let records = answers
+            .iter()
+            .filter_map(|answer| {
+                Some(QaAnswerRecord {
+                    question: answer
+                        .get("question")
+                        .and_then(|q| q.as_str())
+                        .map(String::from),
+                    answer: answer_value(answer.get("answer")?)?,
+                })
+            })
+            .collect();
+        return Some((records, cancelled));
+    }
+    if let Some(text) = output.as_str() {
+        return Some(parse_answers_text(text));
+    }
+    if let Some(text) = output.get("content").and_then(|v| v.as_str()) {
+        return Some(parse_answers_text(text));
+    }
+    None
+}
+
+fn answer_value(value: &serde_json::Value) -> Option<String> {
+    match value {
+        serde_json::Value::String(text) => Some(text.clone()),
+        serde_json::Value::Array(items) => Some(
+            items
+                .iter()
+                .filter_map(|v| v.as_str())
+                .collect::<Vec<_>>()
+                .join("; "),
+        ),
+        _ => None,
+    }
+}
+
+/// Replay todo flushes from the normalized stream. Native call input is the
+/// source of truth; summary-only calls remain a fallback for older stores.
+pub(crate) fn todo_writes_from_messages(
+    messages: &[RolloutMessage],
+) -> Vec<crate::todo_history::TodoWrite> {
+    use crate::todo_history::TodoWrite;
+
+    let mut writes = Vec::new();
+    let mut seen_calls = std::collections::HashSet::new();
+    for msg in messages {
+        for call in &msg.tool_call_details {
+            if !is_todo_tool(&call.name) {
+                continue;
+            }
+            if let Some(id) = &call.id {
+                seen_calls.insert(id.clone());
+            }
+            if let Some(todos) = todo_items_from_input(&call.input) {
+                writes.push(TodoWrite {
+                    timestamp: msg.timestamp.clone(),
+                    todos,
+                });
+            }
+        }
+        if msg.role == "assistant" {
+            for summary in &msg.tool_calls_summary {
+                let (name, args) = parse_tool_call_summary(summary);
+                if !is_todo_tool(&name)
+                    || msg.tool_call_details.iter().any(|call| call.name == name)
+                {
+                    continue;
+                }
+                let input = args
+                    .and_then(|args| serde_json::from_str::<serde_json::Value>(&args).ok())
+                    .unwrap_or(serde_json::Value::Null);
+                if let Some(todos) = todo_items_from_input(&input) {
+                    writes.push(TodoWrite {
+                        timestamp: msg.timestamp.clone(),
+                        todos,
+                    });
+                }
+            }
+        } else if msg.role == "tool"
+            && !msg
+                .tool_call_id
+                .as_ref()
+                .is_some_and(|id| seen_calls.contains(id))
+            && (msg.tool_call_name.as_deref().is_some_and(is_todo_tool)
+                || msg
+                    .tool_calls_summary
+                    .iter()
+                    .any(|s| is_todo_tool(&parse_tool_call_summary(s).0)))
+            && let Some(todos) = msg.tool_call_input.as_ref().and_then(todo_items_from_input)
+        {
+            writes.push(TodoWrite {
+                timestamp: msg.timestamp.clone(),
+                todos,
+            });
+        }
+    }
+    writes
+}
+
+fn is_todo_tool(name: &str) -> bool {
+    matches!(name, "todowrite" | "todo_write" | "todo")
+}
+
+fn todo_items_from_input(
+    input: &serde_json::Value,
+) -> Option<Vec<crate::todo_history::TodoItemState>> {
+    let input = match input {
+        serde_json::Value::String(raw) => serde_json::from_str::<serde_json::Value>(raw).ok()?,
+        other => other.clone(),
+    };
+    let todos = input.get("todos")?;
+    let todos = match todos {
+        serde_json::Value::String(raw) => serde_json::from_str::<serde_json::Value>(raw).ok()?,
+        other => other.clone(),
+    };
+    let items = todos.as_array()?;
+    items
+        .iter()
+        .map(|item| serde_json::from_value(item.clone()).ok())
+        .collect()
 }
 
 /// Trait abstracting over different CLI tool session formats.
@@ -478,15 +848,14 @@ pub trait RolloutAdapter: Send + Sync {
 
     /// Indices into the normalized message stream of the real compaction
     /// boundaries, oldest-first — what the prior-period footer and its
-    /// boundary reasoning read. The default finds the marker text with a
-    /// substring match, for harnesses whose stores have no typed compaction
-    /// record; adapters whose store types it override this, so prose quoting
-    /// the marker text cannot forge a boundary.
+    /// boundary reasoning read. The default accepts only injected marker
+    /// messages; adapters whose stores type compaction override this, so prose
+    /// quoting the marker text cannot forge a boundary.
     fn compaction_markers(&self, messages: &[RolloutMessage]) -> Vec<usize> {
         messages
             .iter()
             .enumerate()
-            .filter(|(_, m)| m.content.contains("context compaction"))
+            .filter(|(_, m)| m.injected && m.content.contains("context compaction"))
             .map(|(i, _)| i)
             .collect()
     }
@@ -569,7 +938,8 @@ pub trait RolloutAdapter: Send + Sync {
     /// extract-by-type to report the slice rather than hide it (#87).
     fn compaction_window(&self, session_id: &str) -> ReadResult<CompactionWindow> {
         let messages = self.read_session(session_id)?;
-        Ok(compaction_window_of(&messages))
+        let markers = self.compaction_markers(&messages);
+        Ok(compaction_window_from_markers(&markers))
     }
 
     /// Question/answer pairs of a session, chronologically: each question a
@@ -581,7 +951,18 @@ pub trait RolloutAdapter: Send + Sync {
     /// answers. A session without question calls reads as an empty list,
     /// never an error.
     fn read_qa_pairs(&self, session_id: &str) -> ReadResult<Vec<QaPair>> {
-        let messages = self.read_session(session_id)?;
+        self.read_qa_pairs_window(session_id, true)
+    }
+
+    /// Q/A pairs in the requested window. The default reads through the same
+    /// compaction slice as every other non-full view; native readers override
+    /// it when their raw format carries richer question metadata.
+    fn read_qa_pairs_window(&self, session_id: &str, full: bool) -> ReadResult<Vec<QaPair>> {
+        let messages = if full {
+            self.read_session_mmap(session_id)?
+        } else {
+            self.read_session_from_compaction(session_id)?
+        };
         Ok(qa_pairs_from_messages(&messages))
     }
 
@@ -668,18 +1049,20 @@ pub trait RolloutAdapter: Send + Sync {
     /// Every `todowrite` flush of a session, in order, for `todo_history`:
     /// the whole todo list as each flush wrote it, with the ISO8601
     /// timestamp of the message that carried it. `full` reads the entire
-    /// session; `false` reads from the last compaction point. The default
-    /// refuses: a harness without native todowrite access must say so,
-    /// never return an empty list that reads as "no todos".
+    /// session; `false` reads from the last compaction point. The shared
+    /// reader consumes native call input from the normalized stream, so a
+    /// harness without question or todo tools reads as an empty history.
     fn read_todo_writes(
         &self,
-        _session_id: &str,
-        _full: bool,
+        session_id: &str,
+        full: bool,
     ) -> ReadResult<Vec<crate::todo_history::TodoWrite>> {
-        Err(format!(
-            "todo_history is only available for the opencode harness (this is the {} harness)",
-            self.name()
-        ))
+        let messages = if full {
+            self.read_session_mmap(session_id)?
+        } else {
+            self.read_session_from_compaction(session_id)?
+        };
+        Ok(todo_writes_from_messages(&messages))
     }
 
     /// Root directory for the disposable per-session full-text shadow index
@@ -690,14 +1073,6 @@ pub trait RolloutAdapter: Send + Sync {
     /// [`RolloutAdapter::payload_stamp`] + a clock check — one stamp per
     /// session, valid or stale, everywhere.
     fn shadow_index_root(&self) -> PathBuf;
-
-    /// Whether this adapter's storage root came from its `TOTAL_RECALL_<H>_ROOT`
-    /// environment override (true) or the `$HOME`-derived live default (false).
-    /// Used by the sandbox guard; adapters that take an explicit root (`with_root`,
-    /// mock) report true so they are never refused.
-    fn root_is_from_env(&self) -> bool {
-        true
-    }
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -1076,6 +1451,16 @@ pub struct SessionListing {
     pub window_count: usize,
 }
 
+/// One directory-filter contract for every backend: no filter matches all;
+/// a missing directory passes every filter; matching is a case-insensitive
+/// literal substring, so SQL LIKE metacharacters have no special meaning.
+pub(crate) fn directory_passes(session_directory: Option<&str>, filter: Option<&str>) -> bool {
+    let Some(filter) = filter.filter(|f| !f.is_empty()) else {
+        return true;
+    };
+    session_directory.is_none_or(|dir| dir.to_lowercase().contains(&filter.to_lowercase()))
+}
+
 /// The window test for file-based stores: `hours_back == 0` is no bound;
 /// otherwise the payload's mtime must fall inside the window. An mtime that
 /// cannot be determined passes — a session whose recency is unknown stays
@@ -1153,11 +1538,19 @@ pub struct CompactionWindow {
 /// substring marker (the same rule as
 /// [`RolloutAdapter::compaction_markers`]).
 pub fn compaction_window_of(messages: &[RolloutMessage]) -> CompactionWindow {
-    match messages
+    let markers: Vec<usize> = messages
         .iter()
-        .rposition(|m| m.content.contains("context compaction"))
-    {
-        Some(i) => CompactionWindow {
+        .enumerate()
+        .filter(|(_, m)| m.injected && m.content.contains("context compaction"))
+        .map(|(i, _)| i)
+        .collect();
+    compaction_window_from_markers(&markers)
+}
+
+/// The compaction-window fact for an adapter's own marker list.
+pub(crate) fn compaction_window_from_markers(markers: &[usize]) -> CompactionWindow {
+    match markers.last() {
+        Some(&i) => CompactionWindow {
             begins_at_compaction: true,
             elided_messages: i + 1,
         },
@@ -1166,6 +1559,17 @@ pub fn compaction_window_of(messages: &[RolloutMessage]) -> CompactionWindow {
             elided_messages: 0,
         },
     }
+}
+
+/// Slice from the adapter's last real compaction marker.
+pub(crate) fn slice_from_markers(
+    mut messages: Vec<RolloutMessage>,
+    markers: &[usize],
+) -> Vec<RolloutMessage> {
+    if let Some(&start) = markers.last() {
+        drop(messages.drain(..start));
+    }
+    messages
 }
 
 /// Split a tool-call summary line (as produced by [`summarize_tool_call`])
@@ -1385,14 +1789,13 @@ pub fn resolve_session_dir(root: &PathBuf, partial_id: &str) -> Option<PathBuf> 
 /// Slice messages from the last compaction marker onward.
 /// If no compaction marker is found, returns all messages.
 pub fn slice_from_compaction(messages: Vec<RolloutMessage>) -> Vec<RolloutMessage> {
-    let last_compaction = messages
+    let markers: Vec<usize> = messages
         .iter()
-        .rposition(|m| m.content.contains("context compaction"));
-
-    match last_compaction {
-        Some(idx) => messages[idx..].to_vec(),
-        None => messages,
-    }
+        .enumerate()
+        .filter(|(_, m)| m.injected && m.content.contains("context compaction"))
+        .map(|(i, _)| i)
+        .collect();
+    slice_from_markers(messages, &markers)
 }
 
 // --- Storage-root environment overrides -------------------------------------
@@ -1410,11 +1813,6 @@ pub const PI_ROOT_ENV_VAR: &str = "TOTAL_RECALL_PI_ROOT";
 /// this tool calls `vibe`, and this variable points at the same store.
 pub const MISTRAL_VIBE_ROOT_ENV_VAR: &str = "TOTAL_RECALL_MISTRAL_VIBE_ROOT";
 
-/// When set to "1"/"true", `make_adapter` refuses to build any adapter whose
-/// root did NOT come from its env override — mechanically enforcing that no
-/// code path reads a live store in sandboxed dev/test runs.
-pub const SANDBOX_ENV_VAR: &str = "TOTAL_RECALL_SANDBOX";
-
 /// Read a root-override env var. Empty string counts as unset.
 pub fn env_root(var: &str) -> Option<PathBuf> {
     std::env::var(var)
@@ -1423,19 +1821,12 @@ pub fn env_root(var: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// Whether the sandbox guard is armed.
-pub fn sandbox_enabled() -> bool {
-    std::env::var(SANDBOX_ENV_VAR)
-        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-        .unwrap_or(false)
-}
-
-/// Resolve an adapter storage root. Precedence:
-/// `TOTAL_RECALL_<H>_ROOT` (non-empty) > `$HOME`-derived default > relative fallback.
-/// Returns the path and whether it came from the env override.
-pub fn resolve_root(var: &str, home_segments: &[&str]) -> (PathBuf, bool) {
-    if let Some(p) = env_root(var) {
-        return (p, true);
+/// Resolve an adapter storage root from its non-empty environment override or
+/// built-in `$HOME`-derived default. Explicit roots are selected above this
+/// helper by `make_adapter` and the adapters' `with_root` constructors.
+pub fn resolve_root(var: &str, home_segments: &[&str]) -> PathBuf {
+    if let Some(path) = env_root(var) {
+        return path;
     }
     let mut path = std::env::var("HOME")
         .map(PathBuf::from)
@@ -1443,7 +1834,7 @@ pub fn resolve_root(var: &str, home_segments: &[&str]) -> (PathBuf, bool) {
     for seg in home_segments {
         path.push(seg);
     }
-    (path, false)
+    path
 }
 
 /// The full extract-by-type kind list: the four raw message-derived kinds
@@ -1519,9 +1910,15 @@ pub fn derived_entries(
                         continue;
                     }
                 };
-                adapter
-                    .compaction_markers(&messages)
+                let markers = adapter.compaction_markers(&messages);
+                let start = if full {
+                    0
+                } else {
+                    markers.last().copied().unwrap_or(0)
+                };
+                markers
                     .into_iter()
+                    .filter(|i| *i >= start)
                     .map(|i| {
                         let ts = messages[i].timestamp.clone();
                         RolloutEntry {
@@ -1538,7 +1935,7 @@ pub fn derived_entries(
                     .collect()
             }
             "questions" => {
-                let pairs = match adapter.read_qa_pairs(session_id) {
+                let pairs = match adapter.read_qa_pairs_window(session_id, full) {
                     Ok(p) => p,
                     Err(e) => {
                         notices.push(format!("type 'questions' unavailable: {e}"));
@@ -1574,4 +1971,82 @@ pub fn derived_entries(
 pub struct DerivedEntries {
     pub entries: Vec<RolloutEntry>,
     pub notices: Vec<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tool_result(id: Option<&str>) -> RolloutMessage {
+        RolloutMessage {
+            role: "tool".to_string(),
+            content: "ok".to_string(),
+            tool_call_id: id.map(String::from),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn result_identity_omits_an_unknown_call_id() {
+        let details = vec![ToolCallDetail {
+            id: None,
+            name: "bash".to_string(),
+            input: json!({"command": "pwd"}),
+        }];
+        let summaries = vec!["bash: pwd".to_string()];
+        let mut record = json!({"role": "tool", "content": "ok"});
+        let mut cursor = 0;
+
+        attach_result_identity(
+            &mut record,
+            &tool_result(None),
+            &summaries,
+            &details,
+            &mut cursor,
+        );
+
+        assert!(record.get("tool_call_id").is_none(), "{record}");
+        assert_eq!(record["tool_call_name"], "bash");
+        assert_eq!(record["tool_call_input"], json!({"command": "pwd"}));
+    }
+
+    #[test]
+    fn id_matches_do_not_consume_the_positional_fallback() {
+        let details = vec![
+            ToolCallDetail {
+                id: Some("call-1".to_string()),
+                name: "bash".to_string(),
+                input: json!({"command": "pwd"}),
+            },
+            ToolCallDetail {
+                id: Some("call-2".to_string()),
+                name: "read".to_string(),
+                input: json!({"path": "README.md"}),
+            },
+        ];
+        let summaries = vec!["bash: pwd".to_string(), "read(README.md)".to_string()];
+        let mut cursor = 0;
+        let mut first = json!({});
+        let mut second = json!({});
+
+        attach_result_identity(
+            &mut first,
+            &tool_result(Some("call-2")),
+            &summaries,
+            &details,
+            &mut cursor,
+        );
+        assert_eq!(cursor, 0);
+        attach_result_identity(
+            &mut second,
+            &tool_result(None),
+            &summaries,
+            &details,
+            &mut cursor,
+        );
+
+        assert_eq!(first["tool_call_id"], "call-2");
+        assert_eq!(second["tool_call_id"], "call-1");
+        assert_eq!(cursor, 1);
+    }
 }

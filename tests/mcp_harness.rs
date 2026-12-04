@@ -1,9 +1,10 @@
 mod common;
 
 use std::io::{BufRead, Write};
+use std::path::Path;
 use std::sync::Mutex;
 
-use common::scratch::child_cwd;
+use common::scratch::{child_cwd, scratch};
 use total_recall::harness::{HARNESS_ENV_VAR, VALID_HARNESSES, make_adapter, resolve_harness};
 use total_recall::mcp::TotalRecallServer;
 
@@ -75,9 +76,9 @@ fn server_binds_and_exposes_harness() {
 
 #[test]
 fn adapter_factory_errors_on_unknown_harness() {
-    assert!(make_adapter("bogus").is_err());
-    assert!(make_adapter("vibe").is_ok());
-    assert!(make_adapter("opencode").is_ok());
+    assert!(make_adapter("bogus", None).is_err());
+    assert!(make_adapter("vibe", None).is_ok());
+    assert!(make_adapter("opencode", None).is_ok());
 }
 
 /// The supported harness set is `vibe | opencode | codex | pi`. Everywhere a
@@ -87,7 +88,7 @@ fn adapter_factory_errors_on_unknown_harness() {
 #[test]
 fn removed_harnesses_are_refused_with_the_supported_set() {
     let removed = "claude";
-    let err = match make_adapter(removed) {
+    let err = match make_adapter(removed, None) {
         Ok(_) => panic!("removed harness must not build an adapter"),
         Err(e) => e,
     };
@@ -123,7 +124,8 @@ fn pi_harness_is_accepted() {
         assert_eq!(resolve_harness(None).unwrap(), "pi");
     });
     assert_eq!(resolve_harness(Some("pi")).unwrap(), "pi");
-    let adapter = make_adapter("pi").expect("pi adapter must build");
+    let root = scratch("pi_harness");
+    let adapter = make_adapter("pi", Some(&root)).expect("pi adapter must build");
     assert_eq!(adapter.name(), "pi");
 }
 
@@ -138,7 +140,8 @@ fn codex_harness_is_accepted() {
         assert_eq!(resolve_harness(None).unwrap(), "codex");
     });
     assert_eq!(resolve_harness(Some("codex")).unwrap(), "codex");
-    let adapter = make_adapter("codex").expect("codex adapter must build");
+    let root = scratch("codex_harness");
+    let adapter = make_adapter("codex", Some(&root)).expect("codex adapter must build");
     assert_eq!(adapter.name(), "codex");
 }
 
@@ -153,7 +156,8 @@ fn opencode_harness_is_accepted() {
         assert_eq!(resolve_harness(None).unwrap(), "opencode");
     });
     assert_eq!(resolve_harness(Some("opencode")).unwrap(), "opencode");
-    let adapter = make_adapter("opencode").expect("opencode adapter must build");
+    let root = scratch("opencode_harness");
+    let adapter = make_adapter("opencode", Some(&root)).expect("opencode adapter must build");
     assert_eq!(adapter.name(), "opencode");
 }
 
@@ -164,6 +168,8 @@ fn opencode_harness_is_accepted() {
 /// is above it, and the vendor keys are removed as well.
 fn spawn_mcp_server(
     harness: &str,
+    root: Option<&Path>,
+    env_root: Option<&Path>,
 ) -> (
     std::process::Child,
     std::io::BufReader<std::process::ChildStdout>,
@@ -171,8 +177,16 @@ fn spawn_mcp_server(
     std::path::PathBuf,
 ) {
     let cwd = child_cwd("mcp");
-    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_total-recall"))
-        .args(["--harness", harness, "mcp"])
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_total-recall"));
+    command.args(["--harness", harness]);
+    if let Some(root) = root {
+        command.args(["--root", root.to_str().expect("UTF-8 fixture root")]);
+    }
+    if let Some(root) = env_root {
+        command.env("TOTAL_RECALL_VIBE_ROOT", root);
+    }
+    let mut child = command
+        .arg("mcp")
         .current_dir(&cwd)
         .env_remove("INCEPTION_API_KEY")
         .env_remove("MISTRAL_API_KEY")
@@ -225,9 +239,94 @@ fn read_response(
     }
 }
 
+fn write_vibe_session(root: &Path, name: &str) {
+    let dir = root.join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("messages.jsonl"),
+        "{\"role\":\"user\",\"content\":\"hello\",\"timestamp\":\"2026-05-23T20:31:11Z\",\"injected\":false}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("meta.json"),
+        format!(
+            "{{\"session_id\":\"{name}\",\"start_time\":\"2026-05-23T20:31:11+00:00\",\"end_time\":\"2026-05-23T20:40:00+00:00\",\"title\":\"{name}\",\"total_messages\":1}}"
+        ),
+    )
+    .unwrap();
+}
+
+#[test]
+fn mcp_explicit_root_overrides_the_environment_root() {
+    let env_root = scratch("mcp_env_root");
+    let explicit_root = scratch("mcp_explicit_root");
+    let env_id = "session_20260523_203111_env11111";
+    let explicit_id = "session_20260523_203111_explicit2222";
+    write_vibe_session(&env_root, env_id);
+    write_vibe_session(&explicit_root, explicit_id);
+    let (mut child, mut reader, mut stdin, cwd) =
+        spawn_mcp_server("vibe", Some(&explicit_root), Some(&env_root));
+
+    send_json(
+        &mut stdin,
+        &serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2024-11-05",
+                "capabilities": {},
+                "clientInfo": { "name": "test", "version": "1.0" }
+            }
+        }),
+    );
+    let init = read_response(&mut reader, 1);
+    assert!(
+        init.get("result").is_some(),
+        "initialize must succeed: {init}"
+    );
+    send_json(
+        &mut stdin,
+        &serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+    );
+    send_json(
+        &mut stdin,
+        &serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": "list_sessions", "arguments": {"all": true}}
+        }),
+    );
+    let call = read_response(&mut reader, 2);
+    let result = call
+        .pointer("/result")
+        .expect("tools/call response must contain result");
+    assert!(
+        !result
+            .get("isError")
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false),
+        "list_sessions must succeed: {call}"
+    );
+    let text = result["content"][0]["text"]
+        .as_str()
+        .expect("list_sessions text content");
+    let rows: serde_json::Value = serde_json::from_str(text).expect("list_sessions JSON array");
+    let session_ids: Vec<&str> = rows
+        .as_array()
+        .expect("list_sessions record array")
+        .iter()
+        .filter_map(|row| row["session_id"].as_str())
+        .collect();
+    assert_eq!(session_ids, vec![explicit_id]);
+
+    reap_mcp(&mut child, &cwd);
+}
+
 #[test]
 fn mcp_tools_list_includes_index_and_sheep() {
-    let (mut child, mut reader, mut stdin, cwd) = spawn_mcp_server("vibe");
+    let (mut child, mut reader, mut stdin, cwd) = spawn_mcp_server("vibe", None, None);
 
     send_json(
         &mut stdin,
@@ -320,7 +419,7 @@ fn mcp_tools_list_includes_index_and_sheep() {
 
 #[test]
 fn mcp_sheep_errors_on_empty_query() {
-    let (mut child, mut reader, mut stdin, cwd) = spawn_mcp_server("vibe");
+    let (mut child, mut reader, mut stdin, cwd) = spawn_mcp_server("vibe", None, None);
 
     send_json(
         &mut stdin,
@@ -401,7 +500,7 @@ fn mcp_sheep_errors_on_empty_query() {
 /// whole payload). The old pretty-object shape is dead; no compat shim.
 #[test]
 fn mcp_harness_tool_returns_the_bare_meta_array() {
-    let (mut child, mut reader, mut stdin, cwd) = spawn_mcp_server("opencode");
+    let (mut child, mut reader, mut stdin, cwd) = spawn_mcp_server("opencode", None, None);
 
     send_json(
         &mut stdin,

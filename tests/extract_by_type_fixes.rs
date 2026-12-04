@@ -13,11 +13,9 @@ fn msg(role: &str, content: &str, summaries: &[&str], ts: &str) -> RolloutMessag
     RolloutMessage {
         role: role.to_string(),
         content: content.to_string(),
-        thinking: None,
         tool_calls_summary: summaries.iter().map(|s| s.to_string()).collect(),
-        tool_call_input: None,
         timestamp: Some(ts.to_string()),
-        injected: false,
+        ..Default::default()
     }
 }
 
@@ -175,12 +173,13 @@ fn compaction_window_reports_slice_after_marker() {
     let messages = vec![
         msg("user", "a", &[], "2026-11-01T10:00:00Z"),
         msg("user", "b", &[], "2026-11-01T10:00:01Z"),
-        msg(
-            "assistant",
-            "context compaction",
-            &[],
-            "2026-11-01T10:00:02Z",
-        ),
+        RolloutMessage {
+            role: "assistant".to_string(),
+            content: "context compaction".to_string(),
+            timestamp: Some("2026-11-01T10:00:02Z".to_string()),
+            injected: true,
+            ..Default::default()
+        },
         msg("user", "c", &[], "2026-11-01T10:00:03Z"),
         msg("tool", "d", &[], "2026-11-01T10:00:04Z"),
     ];

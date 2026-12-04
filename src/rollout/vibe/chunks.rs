@@ -25,7 +25,7 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use super::{RolloutMessage, summarize_tool_call, unix_ms_to_iso};
+use super::{RolloutMessage, ToolCallDetail, summarize_tool_call, unix_ms_to_iso};
 
 /// One chunk-store record projected into the normalized message shape.
 #[derive(Debug, Clone)]
@@ -273,9 +273,10 @@ fn project_record(record: &serde_json::Value, mtime_ms: i64) -> Option<ChunkMess
                 content: parts.text,
                 thinking: (!parts.thinking.is_empty()).then_some(parts.thinking),
                 tool_calls_summary: parts.tool_calls,
-                tool_call_input: None,
+                tool_call_details: parts.tool_call_details,
                 timestamp: created_at.and_then(unix_ms_to_iso),
                 injected: source == "injection",
+                ..Default::default()
             },
             source,
             id: record.get("id").and_then(|v| v.as_str()).map(String::from),
@@ -293,9 +294,10 @@ fn project_record(record: &serde_json::Value, mtime_ms: i64) -> Option<ChunkMess
                 content: parts.text,
                 thinking: (!parts.thinking.is_empty()).then_some(parts.thinking),
                 tool_calls_summary: parts.tool_calls,
-                tool_call_input: None,
+                tool_call_details: parts.tool_call_details,
                 timestamp: created_at.and_then(unix_ms_to_iso),
                 injected: source == "injection",
+                ..Default::default()
             },
             source,
             id: record.get("id").and_then(|v| v.as_str()).map(String::from),
@@ -321,10 +323,8 @@ fn project_record(record: &serde_json::Value, mtime_ms: i64) -> Option<ChunkMess
                     role: "assistant".to_string(),
                     content: String::new(),
                     thinking: Some(text),
-                    tool_calls_summary: Vec::new(),
-                    tool_call_input: None,
                     timestamp: created_at.and_then(unix_ms_to_iso),
-                    injected: false,
+                    ..Default::default()
                 },
                 source: String::new(),
                 id: record.get("id").and_then(|v| v.as_str()).map(String::from),
@@ -345,15 +345,24 @@ fn project_record(record: &serde_json::Value, mtime_ms: i64) -> Option<ChunkMess
             let args = serde_json::to_string(&input).unwrap_or_else(|_| "{}".to_string());
             let created_at = record.get("createdAt").and_then(|v| v.as_i64());
             let output = effect_output_text(record);
+            let call_id = detail
+                .and_then(|detail| {
+                    ["toolCallId", "callID", "callId", "call_id"]
+                        .iter()
+                        .find_map(|key| detail.get(*key).and_then(|id| id.as_str()))
+                })
+                .or_else(|| record.get("id").and_then(|id| id.as_str()));
             Some(ChunkMessage {
                 message: RolloutMessage {
                     role: "tool".to_string(),
                     content: output,
-                    thinking: None,
                     tool_calls_summary: vec![summarize_tool_call(tool_name, &args)],
                     tool_call_input: Some(input),
+                    tool_call_id: call_id.map(String::from),
+                    tool_call_name: Some(tool_name.to_string()),
+                    tool_call_output: record.pointer("/state/output").cloned(),
                     timestamp: created_at.and_then(unix_ms_to_iso),
-                    injected: false,
+                    ..Default::default()
                 },
                 source: String::new(),
                 id: record.get("id").and_then(|v| v.as_str()).map(String::from),
@@ -370,6 +379,7 @@ struct Parts {
     text: String,
     thinking: String,
     tool_calls: Vec<String>,
+    tool_call_details: Vec<ToolCallDetail>,
 }
 
 fn read_parts(content: Option<&serde_json::Value>) -> Parts {
@@ -377,6 +387,7 @@ fn read_parts(content: Option<&serde_json::Value>) -> Parts {
         text: String::new(),
         thinking: String::new(),
         tool_calls: Vec::new(),
+        tool_call_details: Vec::new(),
     };
     let Some(content) = content else {
         return parts;
@@ -415,7 +426,16 @@ fn read_parts(content: Option<&serde_json::Value>) -> Parts {
                     Some("tool_call") => {
                         let name = part.get("name").and_then(|n| n.as_str()).unwrap_or("?");
                         let args = tool_call_args(part.get("arguments"));
-                        parts.tool_calls.push(summarize_tool_call(name, &args));
+                        let input = serde_json::from_str::<serde_json::Value>(&args)
+                            .unwrap_or_else(|_| serde_json::json!(args));
+                        parts
+                            .tool_calls
+                            .push(summarize_tool_call(name, &input.to_string()));
+                        parts.tool_call_details.push(ToolCallDetail {
+                            id: part.get("id").and_then(|id| id.as_str()).map(String::from),
+                            name: name.to_string(),
+                            input,
+                        });
                     }
                     _ => {}
                 }

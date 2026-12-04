@@ -1,4 +1,5 @@
 use std::io::Write;
+use std::path::PathBuf;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
@@ -39,10 +40,16 @@ Run `total-recall skill` (CLI) or the `skill` MCP tool for the full usage guide.
     after_help = "Run `total-recall skill` (CLI) or the `skill` MCP tool for the full tool-surface and usage guide. The `mcp` subcommand is the preferred mode: run as an MCP server in a harness."
 )]
 pub struct Cli {
-    /// Which harness to use (vibe | opencode | codex | pi; mistral-vibe aliases vibe).
-    /// Required for store-backed CLI commands; optional for mcp (falls back to HARNESS).
+    /// Select the harness (`vibe`, `opencode`, `codex`, or `pi`;
+    /// `mistral-vibe` aliases `vibe`). Required for store-backed CLI commands;
+    /// MCP falls back to `HARNESS`.
     #[arg(long, global = true)]
     pub harness: Option<String>,
+
+    /// Storage root for the selected harness. Overrides its environment
+    /// override and built-in default.
+    #[arg(long, global = true, value_name = "PATH")]
+    pub root: Option<PathBuf>,
 
     /// Session ID (partial match). Defaults to most recent.
     #[arg(long, global = true)]
@@ -64,8 +71,8 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub verbose: bool,
 
-    /// LLM provider: mercury (default) or mistral. A provider not compiled
-    /// into this build fails with an explicit error — see README "Build features"
+    /// LLM provider: mercury (default) or mistral. Providers not compiled
+    /// into this build fail with an explicit error.
     #[arg(long, global = true)]
     pub provider: Option<String>,
 
@@ -103,9 +110,11 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// List rollouts for a harness: `--hours N >= 1` is the scoped listing
-    /// (the window and the 200-row cap applied where the data lives, held-back
-    /// count on stderr); `--hours 0` (the default) is the unbounded stream.
+    /// List session rollouts.
+    ///
+    /// `--hours N >= 1` applies a time window and the 200-row cap where the
+    /// data lives, reporting the held-back count on stderr. `--hours 0` (the
+    /// default) streams every matching rollout.
     List {
         /// Hours back (mtime window) for the scoped listing. 0 = unbounded
         /// (the default; stdout is a stream). N >= 1: at most the 200 most
@@ -117,24 +126,27 @@ pub enum Command {
     Profile,
     /// Extract what the user said verbatim
     UserMessages,
-    /// Raw extract of entries by type (user|assistant|tool|thinking plus the
-    /// folded todo|compaction|questions), one
-    /// `type,timestamp,json` record per line, for recovering large/damaged sessions
+    /// Extract raw entries by type as `type,timestamp,json` records.
+    ///
+    /// Repeat `--type` with user, assistant, tool, thinking, todo, compaction,
+    /// questions, or all. Useful for recovering large or damaged sessions.
     #[command(name = "extract-by-type")]
     ExtractByType {
         /// Entry type to include (repeatable): user|assistant|tool|thinking|todo|compaction|questions, or "all"
         #[arg(long = "type", value_name = "kind")]
         types: Vec<String>,
     },
-    /// Introspect a rollout's summary cache: the cached blocks (id ranges,
-    /// type counts, chars, token estimates) plus the unsummarised tail.
-    /// Read-only — never calls the LLM
+    /// Inspect a rollout's summary cache.
+    ///
+    /// Shows cached blocks (id ranges, type counts, chars, token estimates)
+    /// and the unsummarised tail. Read-only; never calls the LLM.
     #[command(name = "summary-cache")]
     SummaryCache,
-    /// Summarise a rollout from an explicit 1-based message id. The guard:
-    /// the id must be the first unsummarised id (one past the last cached
-    /// block's to_id, or 1 with no blocks); anything else is an error naming
-    /// the expected id
+    /// Summarise a rollout from an explicit 1-based message id.
+    ///
+    /// The id must be the first unsummarised id: one past the last cached
+    /// block's `to_id`, or 1 with no blocks. Other values produce an error
+    /// naming the expected id.
     #[command(name = "summarise-from")]
     SummariseFrom {
         /// 1-based message id to summarise from (summary-cache reports it
@@ -142,27 +154,23 @@ pub enum Command {
         #[arg(long)]
         from_id: u64,
     },
-    /// Roll the summary cache back one block: delete the newest ledger row
-    /// and its part file, then print the new cache status
+    /// Roll the summary cache back one block.
+    ///
+    /// Deletes the newest ledger row and its part file, then prints the new
+    /// cache status.
     #[command(name = "cache-delete-latest")]
     CacheDeleteLatest,
-    /// An orientation summary of a prior period of work: state
-    /// summary, user goals, the period's todo log, commits, the rollouts
-    /// table and plan files, plus a compaction-points FYI and an orientation
-    /// warning. The period is the work since the last compaction boundary —
-    /// the work after that boundary
+    /// Build an orientation summary of the period since the last compaction.
+    ///
+    /// Includes state, user goals, the period's todo log, commits, recent
+    /// rollouts, and plan files. The period covers the work after the last
+    /// compaction boundary, or the whole session when none exists.
     #[command(name = "prior-period-summary")]
     PriorPeriodSummary,
-    /// Compatibility alias for the prior-period compaction summary.
-    #[command(name = "recall")]
-    Recall,
-    /// Compatibility alias for the prior-period compaction summary.
-    #[command(name = "compact")]
-    Compact,
-    /// THE one-call key check: chat once with Mercury and print the reply,
-    /// the elapsed time and the token counts. Missing or empty
-    /// INCEPTION_API_KEY fails at the front door naming the setup places —
-    /// the request is never attempted
+    /// Chat once with Mercury as a one-call key check.
+    ///
+    /// Prints the reply, elapsed time, and token counts. A missing or empty
+    /// `INCEPTION_API_KEY` fails before any request is attempted.
     Chat {
         /// The text to send to Mercury
         message: String,
@@ -202,15 +210,17 @@ pub enum Command {
         #[arg(long)]
         directory: Option<String>,
     },
-    /// One full, per-session report as a compact JSON record array: meta record
-    /// (period, compaction points, summary-cache blocks, watermark), then
-    /// he_said, she_said, they_did, and compaction_boundary records. On overflow
-    /// the fitting array prefix is followed by an EOF marker naming a JSONL file.
+    /// Report what the participants said and did in a session.
+    ///
+    /// Returns a compact JSON record array covering the period, compaction
+    /// points, summary-cache blocks, watermark, and the conversation/actions.
+    /// On overflow, an EOF marker names a JSONL file with the remaining records.
     #[command(name = "he-said-she-said-they-did")]
     HeSaidSheSaidTheyDid,
-    /// Print the release's skills/total-recall/SKILL.md — the tool surface
-    /// and usage guide (what the MCP `skill` tool serves through the text
-    /// flood-control path)
+    /// Print the bundled skill guide.
+    ///
+    /// The guide documents the tool surface and usage; the MCP `skill` tool
+    /// serves the same content.
     Skill {
         /// Byte cap on the output. 0 = unbounded (default; stdout is a
         /// stream). Over the cap the text is cut at a line boundary and the
@@ -339,7 +349,11 @@ fn bound_cli_strings(
             content,
             thinking: None,
             tool_calls_summary: Vec::new(),
+            tool_call_details: Vec::new(),
             tool_call_input: None,
+            tool_call_id: None,
+            tool_call_name: None,
+            tool_call_output: None,
             timestamp: None,
             injected: false,
         })
@@ -375,8 +389,9 @@ async fn main() -> Result<()> {
             use clap::CommandFactory;
             Cli::command().render_help().to_string()
         };
-        let server =
-            total_recall::mcp::TotalRecallServer::with_harness(harness).with_cli_help(cli_help);
+        let server = total_recall::mcp::TotalRecallServer::with_harness(harness)
+            .with_root(cli.root)
+            .with_cli_help(cli_help);
         let service = server.serve(stdio()).await?;
         service.waiting().await?;
         return Ok(());
@@ -478,7 +493,7 @@ async fn main() -> Result<()> {
             std::process::exit(2);
         }
     };
-    let adapter = make_adapter(harness_name).unwrap_or_else(|e| {
+    let adapter = make_adapter(harness_name, cli.root.as_deref()).unwrap_or_else(|e| {
         eprintln!("error: {}", e);
         std::process::exit(2);
     });
@@ -794,7 +809,7 @@ async fn main() -> Result<()> {
             println!("{}", serde_json::to_string_pretty(&status)?);
         }
 
-        Command::PriorPeriodSummary | Command::Recall | Command::Compact => {
+        Command::PriorPeriodSummary => {
             // The full session feeds the compaction footer; the slice since
             // the session's last compaction boundary — the context a
             // compaction consumed — feeds the state summary, the commits and

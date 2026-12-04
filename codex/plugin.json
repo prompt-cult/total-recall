@@ -1,21 +1,21 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "total-recall",
-  "version": "0.28.4",
-  "description": "Total-recall MCP tool for fast compaction and log mining of session rollouts as a long-term memory store",
+  "version": "0.29.0",
+  "description": "MCP tool and CLI for mining session rollouts into searchable long-term memory",
   "author": {
     "name": "prompt-cult"
   },
   "homepage": "https://github.com/prompt-cult/total-recall",
   "repository": "https://github.com/prompt-cult/total-recall",
   "license": "Apache-2.0",
-  "keywords": ["memory", "rollouts", "compaction", "mcp", "session-mining"],
+  "keywords": ["memory", "rollouts", "log-mining", "mcp", "session-mining"],
   "extensions": {
     "com.openai": {
       "interface": {
         "displayName": "Total Recall",
-        "shortDescription": "Fast summary, caching, and mining of agent session rollouts",
-        "longDescription": "Total-recall is an MCP tool for reading agent session rollouts as a long-term memory store. It summarises sessions with Inception Mercury 3, caches summarised and extracted blocks, lists the rollout set, and lets agents page past compactions and time ranges across harnesses (opencode, vibe, codex, pi).",
+        "shortDescription": "Mining and search of agent session rollouts",
+        "longDescription": "Total-recall reads agent session rollouts as a long-term memory store across OpenCode, Vibe, Codex, and Pi. It lists, profiles, extracts, indexes, and searches sessions, with optional Inception Mercury 3 summaries.",
         "developerName": "prompt-cult",
         "category": "Developer Tools",
         "capabilities": ["Read", "Write"],

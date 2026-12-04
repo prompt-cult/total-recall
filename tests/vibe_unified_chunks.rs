@@ -284,7 +284,10 @@ fn chunk_store_counts_are_the_session_s_own() {
         .find(|s| s.session_id == UUID)
         .expect("the session is listed");
     assert_eq!(s.title, "chunk fixture");
-    assert_eq!(s.user_count, 4, "three turns and the injection");
+    assert_eq!(
+        s.user_count, 3,
+        "three real turns; the injection is synthetic"
+    );
     assert_eq!(s.assistant_count, 3, "two answers and the reasoning");
     assert_eq!(s.tool_count, 1);
     assert!(s.file_size > 0, "the payload size is the store's size");

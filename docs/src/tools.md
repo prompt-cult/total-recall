@@ -1,121 +1,147 @@
 # Tools
 
-`total-recall` exposes one binary through two surfaces. The CLI is for scripts
-and direct store reads. The MCP server uses JSON-RPC 2.0 over stdio and is
-bound to one harness.
-
-## Output contract
-
-MCP `help`, `skill`, and `line_histogram` return text. Record-shaped MCP tools
-return a bare compact JSON array whose first element is a `type=meta` record.
-On overflow, the never-torn array prefix is followed by an
-`--- [EOF-TRUNCATED] ---` marker naming a mode-600 pure-JSONL file containing
-every selected record.
-
-CLI output is command-specific:
-
-| Command | Default | Opt-in presentation |
-|---|---|---|
-| `list` | human-readable text | `--markdown` table, `--json` object |
-| `profile` | human-readable text | `--json` |
-| `user-messages` | JSON array | `--markdown` numbered list, `--json` |
-| `extract-by-type` | raw `type,timestamp,json` lines | presentation flags are ignored |
-| `he-said-she-said-they-did` | capped JSON record array with EOF marker on overflow | `--max-bytes` |
-
-There is no CLI `extract` or `line-histogram` command. MCP exposes
-`extract_messages` and `line_histogram` instead.
+`total-recall` exposes one tool surface through MCP and the CLI. The `mcp`
+subcommand starts a JSON-RPC 2.0 stdio server bound to one harness. The CLI
+requires `--harness` for store-backed commands.
 
 ## MCP tools
 
-MCP publishes bare names; a client may add a `total-recall_` display prefix.
+MCP publishes the bare names below. A client may display a `total-recall_`
+prefix derived from the server registration name.
 
-| Tool | Parameters | CLI equivalent |
+| Tool | Purpose | CLI equivalent |
 |---|---|---|
-| `harness` | none | — |
-| `help` | none | `--help` / `help` |
-| `skill` | `max_bytes` (default 16384) | `skill --max-bytes N` |
-| `list_sessions` | `hours_back`, `directory`, `all`, `max_bytes` | `list --hours N [--json]` |
-| `profile_session` | `session_id`, `cache` | `profile [--no-cache]` |
-| `extract_messages` | `session_id`, `full`, `limit`, `offset`, `max_bytes`, `max_record_bytes` | — |
-| `extract_user_messages` | `session_id`, `limit`, `offset`, `max_bytes`, `max_record_bytes` | `user-messages` |
-| `extract_by_type` | `session_id`, `full`, `types`, `include_injected`, `limit`, `offset`, `max_bytes`, `max_record_bytes` | `extract-by-type --type KIND` |
-| `index_sessions` | `session_id`, `hours_back`, `directory`, `all` | `index [--sessions ID] [--hours N]` |
-| `do_android_dream_of_electric_sheep` | `query`, `session_id`, `hours_back`, `directory`, `all`, `max_bytes` | `do-android-dream-of-electric-sheep --query QUERY` |
-| `summary_cache` | `session_id` | `summary-cache` |
-| `summarise_from` | `session_id`, `from_id` | `summarise-from --from-id N` |
-| `chat_with_mercury` | `message`, `max_tokens`, `system` | `chat MESSAGE` |
-| `cache_delete_latest` | `session_id` | `cache-delete-latest` |
-| `he_said_she_said_they_did` | `session_id`, `max_bytes` | `he-said-she-said-they-did` |
-| `prior_period_summary` | `session_id`, `hours_back`, `max_bytes` | `prior-period-summary` (`recall`, `compact`) |
-| `line_histogram` | `file_path`, `mode`, `line`, `start`, `end` | — |
+| `harness` | Report the bound harness. | — |
+| `help` | Return the version and generated CLI help. | `--help`, `help` |
+| `skill` | Return the bundled usage guide. | `skill` |
+| `list_sessions` | List session summaries in a time window. | `list` |
+| `profile_session` | Counts, timestamps, events, and index status for one session. | `profile` |
+| `extract_messages` | Extract normalized messages. | — |
+| `extract_user_messages` | Extract verbatim user messages. | `user-messages` |
+| `extract_by_type` | Extract selected message and derived entry types. | `extract-by-type` |
+| `index_sessions` | Build or refresh search indexes. | `index` |
+| `do_android_dream_of_electric_sheep` | Search indexed content and thinking. | `do-android-dream-of-electric-sheep` |
+| `summary_cache` | Inspect cached summary blocks and the unsummarised tail. | `summary-cache` |
+| `summarise_from` | Summarise from the first unsummarised message ID. | `summarise-from` |
+| `chat_with_mercury` | Send one message to Mercury 3. | `chat` |
+| `cache_delete_latest` | Delete the newest summary-cache block. | `cache-delete-latest` |
+| `he_said_she_said_they_did` | Read user text, assistant text, actions, and compaction boundaries. | `he-said-she-said-they-did` |
+| `prior_period_summary` | Summarise a prior period and orient the next session. | `prior-period-summary` |
+| `line_histogram` | Profile a file's line sizes or extract a line range. | — |
 
-`help` is the help and version details command: it returns the built release
-version on the first line, followed by the generated CLI help page. The CLI
-forms `-h`, `--help`, and `help` return the same combined text; `--version`
-prints the version line alone.
+`extract_messages` and `line_histogram` are MCP-only. There are no CLI
+`extract` or `line-histogram` commands.
 
-`chat_with_mercury`, `summarise_from`, and `prior_period_summary` are
-LLM-backed. The other tools need no API key.
+## Selecting sessions and windows
 
-## Bounded output
+A partial `session_id` selects the most recent matching session. An omitted or
+empty ID selects the most recent session for session-scoped MCP tools. The CLI
+accepts `--session <id>`; `index` and search accept repeatable `--sessions <id>`.
 
-Extraction defaults to `limit: 100` (maximum 1000) and `max_bytes: 8 MiB`.
-`offset` is 0-based; omit it for the most recent page. MCP extraction metadata
-contains `total_records`, `offset`, `limit`, `max_bytes`, and
-`clamped_record_indices`. It does not contain `next_offset`. Advance by the
-number of returned data records or the EOF marker's `records_returned`.
+MCP listing always uses its window. Indexing and search use their window when
+`session_id` is omitted or empty. `hours_back: 0` means that tool's default
+window, not the whole store. Use `all: true` for the whole MCP store; it cannot
+be combined with a non-zero `hours_back`. `directory` filters by a
+case-insensitive literal substring of the session directory.
 
-`max_record_bytes: 0` disables per-record clamping and is the exact-fidelity
-setting; otherwise it accepts `1..=8388608` bytes. `extract_messages` clamps
-`content` and `thinking`, while `extract_by_type` emits valid JSON when the
-serialized record exceeds the clamp: an object preview marked `_truncated: true`
-when the cap can hold the marker, otherwise a smaller valid JSON preview.
-Native OpenCode `tool_call_input` is not truncated by the message clamp. CLI
-extraction is unbounded unless `--limit` or `--max-bytes` is supplied;
-`--max-record-bytes` independently clamps each record. With an explicit byte
-budget, the CLI reports when even one record cannot fit.
+| Operation | MCP default | CLI default | Whole store |
+|---|---|---|---|
+| List | 240 hours | `--hours 0`: unbounded | MCP `all: true`; CLI `--hours 0` |
+| Index | 24 hours | `--hours 0`: unbounded | MCP `all: true`; CLI `--hours 0` |
+| Search | 48 hours | `--hours 48` | MCP `all: true`; CLI `--hours 0` |
+| Prior-period rollouts table | 24 hours | 24 hours | Not configurable |
 
-MCP byte-cap overflow does not itself clamp records. The JSONL overflow file
-carries every selected record after any explicit per-record clamp. Use
-`max_record_bytes: 0` when the complete native tool input and result are
-required.
+MCP listings select at most 200 rows before applying the response byte budget.
+The meta record reports `window_count`, and overflow metadata reports
+`records_returned` and `records_total`.
 
-### Extraction fidelity
+## Extraction
 
-Public message and entry records omit the internal `tool_calls_summary` field.
-Non-empty assistant call summaries move to the public `tool_calls` field.
-`extract_by_type` tool entries also carry `tool_call_name` and `tool_call_input`.
+`extract_by_type` accepts any combination of `user`, `assistant`, `tool`,
+`thinking`, `todo`, `compaction`, and `questions`; an empty selection or `all`
+selects every type. Injected synthetic user records are skipped unless
+`include_injected: true` or `--include-injected` is set.
 
-Current OpenCode v2 completed tool states use `state.content[]`. Total-recall
-preserves text items verbatim and file items as compact JSON objects, joined in
-source order with newlines. Legacy `state.output` is the fallback when current
-content is unavailable. OpenCode tool records preserve native `state.input` in
-`tool_call_input`; other adapters keep the summary-derived string fallback.
+`extract_messages` and `extract_by_type` read from the last compaction point by
+default. Pass `full: true` or `--full` for the whole session. User-message
+extraction and `he_said_she_said_they_did` always read the full session.
 
-Report tools default to `max_bytes: 16384` and accept `1..=8388608`.
-`list_sessions` selects at most 200 rows before byte capping and reports
-`window_count`, `records_returned`, and `records_total`; there is no
-`held_back` field.
+MCP extraction defaults to the most recent 100 records, with `limit` capped at
+1000 and `max_bytes` capped at 8 MiB. `offset` is 0-based; omit it for the most
+recent page, or start at 0 and advance by the number of returned data records.
+There is no `next_offset` field.
 
-## Indexing and full-text search
+CLI extraction is unbounded unless `--limit` or `--max-bytes` is supplied.
+`--max-record-bytes` independently clamps each record. Notices and truncation
+information go to stderr so stdout remains a data stream.
 
-`index_sessions` takes one partial `session_id`. Without one, it uses
-`hours_back` (default 24; `0` means the default), optional `directory`, or
-`all: true`. Search uses the same selection shape plus required `query`; its
-default window is 48 hours. Neither MCP tool takes a `sessions` array.
+For exact tool inputs and results, use `max_record_bytes: 0` or
+`--max-record-bytes 0`. A positive message clamp truncates `content` and
+`thinking`; `extract_by_type` instead emits a valid JSON preview marked
+`_truncated: true` when its record exceeds the clamp.
 
-| Harness | Shadow root |
-|---|---|
-| `opencode` | `~/.local/share/opencode/.tantivy/` |
-| `vibe` | `~/.vibe/logs/.tantivy/` |
-| `codex` | `~/.codex/.tantivy/` |
-| `pi` | `~/.pi/agent/.tantivy/` |
+## Output and overflow
 
-Indexes and profile/summary caches are disposable and never committed.
+MCP `help`, `skill`, and `line_histogram` return text. Other MCP tools return a
+compact JSON array whose first element is a `type=meta` record.
 
-## Flood control
+When a record array exceeds `max_bytes`, the response keeps a never-torn array
+prefix followed by an `--- [EOF-TRUNCATED] ---` marker. The marker names a
+private JSONL overflow file (mode 0600 on Unix) containing the complete selected
+stream, including the meta record. Files live under the system temporary
+directory in `total-recall/` and are removed by later capped calls once older
+than 24 hours. Use MCP `line_histogram` to inspect them.
 
-Record arrays overflow to pure JSONL; text tools overflow to a text file. Both
-files are private, live under `$TMPDIR/total-recall/`, and are pruned after 24
-hours. Use MCP `line_histogram` to inspect a file by path; it is not a CLI
-subcommand.
+CLI presentation is command-specific:
+
+| Command | Default | Options |
+|---|---|---|
+| `list` | Text rows | `--markdown`, `--json` |
+| `profile` | Text | `--json`, `--no-cache` |
+| `user-messages` | JSON array | `--markdown`, `--json` |
+| `extract-by-type` | Raw `type,timestamp,json` lines | Presentation flags are ignored |
+| `he-said-she-said-they-did` | Bounded JSON record array | `--max-bytes` |
+
+Profile caching is on by default. `--no-cache` or MCP `cache: false` forces a
+recompute without updating the cache.
+
+## Indexing and search
+
+Indexes cover message content and readable thinking. Codex encrypts reasoning at
+rest, so that content is unavailable. Search uses Tantivy query syntax over the
+`content` and `thinking` fields and returns up to 10 hits per searched session,
+merged by relevance.
+
+Search freshness-checks each index against the adapter's payload stamp and
+rebuilds it when the source changes. Missing or corrupt indexes are reported in
+the search metadata rather than treated as empty history.
+
+Indexes and caches are disposable. Their locations are listed in
+[Configuration](configuration.md#generated-files).
+
+## Optional summaries
+
+`summarise_from`, `prior_period_summary`, and `chat_with_mercury` call an LLM.
+The other tools need no API key.
+
+Run `summary_cache` before `summarise_from`; `from_id` must equal the tail's
+first unsummarised message ID. `cache_delete_latest` rolls back one cached block
+and is not an LLM call.
+
+`prior_period_summary` covers work since the last compaction boundary, or the
+whole session when there is no boundary. It includes recent rollouts, available
+plan/todo information, commits, and an orientation summary. It does not infer
+in-flight work or next steps. Its prompts are byte-bounded; when older context
+is dropped, the metadata reports the dropped bytes and message count.
+
+Todo history is derived from recorded todo updates on every harness. Sessions
+without recorded updates have no todo history to report.
+
+## Parameters
+
+Use MCP `tools/list` for the served schemas and `total-recall --help` or
+`total-recall <command> --help` for CLI arguments. Global `--root PATH`
+selects the store for either surface; see
+[Configuration](configuration.md#storage-roots). Unknown MCP fields and
+out-of-range numeric values are rejected by name. Report tools default to
+`max_bytes: 16384`; extraction defaults to 8 MiB.

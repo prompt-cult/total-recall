@@ -1,20 +1,16 @@
-# Codex plugin surface (marketplace)
+# Codex plugin
 
-This folder is the Codex-specific packaging for total-recall. The repo
-itself is a multi-harness tool (CLI + MCP; harnesses: opencode, vibe,
-codex, pi) — this folder exists only to make total-recall installable as
-a Codex plugin from a local marketplace. It says nothing about how the
-tool is installed elsewhere.
+This directory packages total-recall as a local Codex plugin. Total-recall is a
+single CLI and MCP tool with the same feature surface across OpenCode, Vibe,
+Codex, and Pi; this directory only provides Codex-specific installation
+metadata.
 
-Contents:
+- [`plugin.json`](plugin.json) is the Agent Plugins manifest.
+- [`marketplace.json`](marketplace.json) is the local marketplace catalog.
 
-- `plugin.json` — the portable Agent Plugins manifest for the plugin.
-- `marketplace.json` — the marketplace catalog that serves the plugin.
+## Install from this marketplace
 
-## Install from this local marketplace
-
-The `total-recall` binary must be on `PATH` (`cargo install --path .` or
-the release binary).
+Put the `total-recall` binary on `PATH`, then run:
 
 ```bash
 codex plugin marketplace add /path/to/total-recall/codex
@@ -22,30 +18,30 @@ codex plugin list --marketplace total-recall
 codex plugin add total-recall@total-recall
 ```
 
-Uninstall:
+Uninstall with:
 
 ```bash
 codex plugin remove total-recall@total-recall
 ```
 
-## Repo-scoped install
+## Repository-scoped installation
 
-When a project already has a `total-recall` checkout, add to the project's
-`.codex/config.toml`:
+For a project with a total-recall checkout, add this to `.codex/config.toml`:
 
 ```toml
 [plugins."total-recall@total-recall"]
 enabled = true
 ```
 
-## Notes
+## Plugin behaviour
 
-- The MCP server invoked by the plugin uses `total-recall mcp` with the
-  harness set for the Codex store. Generic MCP / CLI install instructions
-  for every harness live in the repo's docs, not here.
-- The plugin manifest's `onboardingSkill` references the repo's
-  `skills/total-recall/SKILL.md` tree. A fully self-contained publish
-  would need to bundle that skill; for a local (repo) marketplace the
-  reference is relative to the repo root.
-- Keep `plugin.json`'s `version` aligned with the release version in
-  `Cargo.toml` when tagging.
+The plugin starts `total-recall mcp` with the Codex harness selected. Generic
+CLI and MCP instructions are in the
+[documentation site](https://prompt-cult.github.io/total-recall/).
+
+The manifest's `onboardingSkill` names `skills/total-recall/SKILL.md`. Keep the
+referenced [skill](../skills/total-recall/SKILL.md) available to the plugin
+loader; a standalone plugin package must bundle it.
+
+Keep the manifest version aligned with the release tag and the latest
+[`CHANGELOG.md`](../CHANGELOG.md) entry when tagging.
