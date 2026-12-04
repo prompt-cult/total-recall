@@ -708,6 +708,16 @@ mod served {
             !description.contains("not a compaction") && !description.contains("voluntary"),
             "the description does not define the tool against the deleted compaction method: {description}"
         );
+        assert!(
+            description.contains(
+                "todo flushes are read through the shared adapter contract on every harness"
+            ),
+            "the served description must match cross-harness todo reads: {description}"
+        );
+        assert!(
+            !description.contains("only readable on opencode"),
+            "the served description must not claim todo reads are OpenCode-only: {description}"
+        );
         reap(&mut mcp);
     }
 

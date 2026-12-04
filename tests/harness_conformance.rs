@@ -1007,6 +1007,38 @@ fn parallel_tool_results_pair_by_stable_id() {
 }
 
 #[test]
+fn mismatched_tool_result_id_does_not_borrow_another_calls_input() {
+    let root = common::scratch::scratch("conformance_mismatched_tool_id");
+    let store = root.join("pi_sessions");
+    let project = store.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let id = "77777777-2222-3333-4444-555555555556";
+    let path = project.join(format!("2027-01-15T08-00-00-000Z_{id}.jsonl"));
+    write_jsonl(
+        &path,
+        [
+            json!({"type":"session","version":3,"id":id,"timestamp":BASE_ISO,"cwd":"/fixture"}),
+            json!({"type":"message","timestamp":BASE_ISO,"message":{"role":"assistant","content":[
+                {"type":"toolCall","id":"call-a","name":"read_file","arguments":{"path":"a"}}
+            ]}}),
+            json!({"type":"message","timestamp":BASE_ISO,"message":{"role":"toolResult","toolCallId":"call-x","toolName":"read_file","content":[{"type":"text","text":"unmatched result"}]}}),
+        ],
+    );
+    let adapter = total_recall::PiAdapter::with_root(&*store);
+    let messages = adapter.read_session(id).unwrap();
+    assert_eq!(messages[1].tool_call_id.as_deref(), Some("call-x"));
+    assert_eq!(messages[1].tool_call_input, None, "{messages:?}");
+
+    let entries = adapter.read_session_entries(id, true, false).unwrap();
+    let tool = entries
+        .iter()
+        .find(|entry| entry.entry_type == "tool")
+        .unwrap();
+    assert_eq!(tool.record["tool_call_id"], "call-x");
+    assert!(tool.record.get("tool_call_input").is_none(), "{tool:?}");
+}
+
+#[test]
 fn opencode_source_message_aggregation_matches_listing_profile_and_extraction() {
     let root = common::scratch::scratch("conformance_opencode_multipart");
     let db = root.join("opencode.db");

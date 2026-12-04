@@ -168,7 +168,7 @@ pub fn entries_from_messages<'a>(
 }
 
 /// Attach a tool result's native identity, pairing by call id when both sides
-/// carry one and falling back to the pending call order otherwise.
+/// carry one and using the pending call order only when the result has no id.
 pub(crate) fn attach_result_identity(
     record: &mut serde_json::Value,
     result: &RolloutMessage,
@@ -211,7 +211,11 @@ pub(crate) fn attach_result_identity(
         }
         return;
     }
-    attach_tool_call_identity(record, pending_summaries, cursor);
+    // A native id that matches no pending call is evidence of a different
+    // call, not permission to borrow another call's summary or position.
+    if result.tool_call_id.is_none() {
+        attach_tool_call_identity(record, pending_summaries, cursor);
+    }
 }
 
 /// Fill tool-result identity from the calls that preceded it. Stable call ids
@@ -227,20 +231,17 @@ pub(crate) fn pair_tool_results(messages: &mut [RolloutMessage]) {
                 }
             }
         } else if msg.role == "tool"
-            && let Some(call) = msg
-                .tool_call_id
-                .as_ref()
-                .and_then(|id| calls.get(id))
-                .cloned()
-                .or_else(|| {
-                    let name = msg.tool_call_name.as_deref()?;
+            && let Some(call) = match msg.tool_call_id.as_ref() {
+                Some(id) => calls.get(id).cloned(),
+                None => msg.tool_call_name.as_deref().and_then(|name| {
                     let mut matches = calls.values().filter(|call| call.name == name);
                     let first = matches.next()?;
                     if matches.next().is_some() {
                         return None;
                     }
                     Some(first.clone())
-                })
+                }),
+            }
         {
             if msg.tool_call_name.is_none() {
                 msg.tool_call_name = Some(call.name);
