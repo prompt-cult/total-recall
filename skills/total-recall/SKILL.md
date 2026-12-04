@@ -44,11 +44,11 @@ MCP publishes bare tool names. A client may display them with a
 | `harness` | — | Report the harness this MCP server is bound to. |
 | `help` | `--help` / `help` | Return help and version details: the built release version first, then the generated CLI help page. |
 | `skill` | `skill` | Return this file through the capped-text path. |
-| `list_sessions` | `list` | List rollout summaries; MCP returns a meta record followed by `type=row` records. |
-| `profile_session` | `profile` | Profile one rollout; MCP returns meta plus `type=event` records. The profile cache is on by default. |
+| `list_sessions` | `list` | List rollout summaries with session-level model when recorded; MCP returns meta followed by `type=row` records. |
+| `profile_session` | `profile` | Profile one rollout with session-level model; MCP returns meta plus `type=event` records. The profile cache is on by default. |
 | `extract_messages` | — | MCP-only normalized message extraction; returns meta plus `type=message` records. There is no CLI `extract` command. |
 | `extract_user_messages` | `user-messages` | Extract verbatim user messages; injected records are skipped by default. |
-| `extract_by_type` | `extract-by-type` | Select `user\|assistant\|tool\|thinking\|todo\|compaction\|questions\|all`. MCP returns meta plus `type=entry` records; the CLI emits raw `type,timestamp,json` lines. |
+| `extract_by_type` | `extract-by-type` | Select `user\|assistant\|tool\|thinking\|todo\|compaction\|questions\|model_change\|all`. MCP returns meta plus `type=entry` records; the CLI emits raw `type,timestamp,json` lines. |
 | `index_sessions` | `index` | Build or refresh per-session tantivy shadow indexes. |
 | `do_android_dream_of_electric_sheep` | `do-android-dream-of-electric-sheep` | Ranked full-text search over indexed content and thinking. |
 | `summary_cache` | `summary-cache` | Inspect summary-cache blocks and the unsummarised tail without calling an LLM. |
@@ -112,6 +112,14 @@ clamps `content`/`thinking`; `extract_by_type` emits valid JSON, using an
 `_truncated: true` object preview when the cap can hold the marker and a smaller
 valid preview otherwise. Byte-cap overflow alone does not clamp records: the
 JSONL file carries every selected record after any explicit per-record clamp.
+
+Session rows and profile metadata expose the session-level
+`model: {id, providerID, variant}` when recorded. Assistant message/entry
+records expose `model` only when their own harness record carries identity;
+missing members are `null`, and session state is never used as a backfill.
+For a compact history of model switches, use `extract_by_type` with
+`types: ["model_change"]`; records carry `model` and optional `previous` from
+explicit OpenCode, Pi, or Codex harness events.
 
 Public message and entry records omit the internal `tool_calls_summary` field.
 Non-empty assistant call summaries move to public `tool_calls`; tool entries also

@@ -54,7 +54,7 @@ fn create_fixture(path: &Path) {
         (
             "msg2",
             2000,
-            r#"{"role":"assistant","time":{"created":2000}}"#,
+            r#"{"role":"assistant","modelID":"legacy-model","providerID":"legacy-provider","variant":"high","time":{"created":2000}}"#,
         ),
         ("msg3", 3000, r#"{"role":"user","time":{"created":3000}}"#),
         ("msg4", 4000, r#"{"role":"user","time":{"created":4000}}"#),
@@ -122,6 +122,40 @@ fn fixture_adapter(name: &str) -> (ScratchRoot, OpenCodeAdapter) {
 fn test_opencode_adapter_name() {
     let (_fixture, adapter) = fixture_adapter("name");
     assert_eq!(adapter.name(), "opencode");
+}
+
+#[test]
+fn test_opencode_legacy_model_identity_is_preserved() {
+    let (_root, adapter) = fixture_adapter("legacy_model_identity");
+    let messages = adapter.read_session("ses_fixture0001aaaa").unwrap();
+    let assistant = messages
+        .iter()
+        .find(|message| message.role == "assistant")
+        .unwrap();
+    let model = assistant.model.as_ref().expect("legacy assistant model");
+    assert_eq!(model.id.as_deref(), Some("legacy-model"));
+    assert_eq!(model.provider_id.as_deref(), Some("legacy-provider"));
+    assert_eq!(model.variant.as_deref(), Some("high"));
+
+    let summary = adapter
+        .list_sessions()
+        .into_iter()
+        .find(|summary| summary.session_id == "ses_fixture0001aaaa")
+        .unwrap();
+    assert_eq!(summary.model, assistant.model);
+    let profile = adapter.profile_session("ses_fixture0001aaaa").unwrap();
+    assert_eq!(profile.model, summary.model);
+
+    let entries = adapter
+        .read_session_entries("ses_fixture0001aaaa", true, false)
+        .unwrap();
+    let entry = entries
+        .iter()
+        .find(|entry| entry.entry_type == "assistant")
+        .unwrap();
+    assert_eq!(entry.record["model"]["id"], "legacy-model");
+    assert_eq!(entry.record["model"]["providerID"], "legacy-provider");
+    assert_eq!(entry.record["model"]["variant"], "high");
 }
 
 #[test]

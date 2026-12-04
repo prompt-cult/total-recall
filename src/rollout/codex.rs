@@ -32,10 +32,11 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use super::{
-    BackendKind, CODEX_ROOT_ENV_VAR, EventType, InterestingEvent, ReadResult, RolloutAdapter,
-    RolloutMessage, SessionListing, SessionProfile, SessionSummary, ToolCallDetail,
-    directory_passes, listing_by_mtime, mmap_error, mtime_in_window, no_session_error,
-    pair_tool_results, read_error, resolve_root, slice_from_markers, summarize_tool_call,
+    BackendKind, CODEX_ROOT_ENV_VAR, EventType, InterestingEvent, ModelChange, ModelIdentity,
+    ReadResult, RolloutAdapter, RolloutMessage, SessionListing, SessionProfile, SessionSummary,
+    ToolCallDetail, directory_passes, listing_by_mtime, mmap_error, mtime_in_window,
+    no_session_error, pair_tool_results, read_error, resolve_root, slice_from_markers,
+    summarize_tool_call,
 };
 
 /// The UUID in a rollout filename: `rollout-<ts>-<uuid>.jsonl`, or for a
@@ -116,6 +117,7 @@ fn record_to_message(record: &serde_json::Value) -> Option<RolloutMessage> {
             tool_call_id: None,
             tool_call_name: None,
             tool_call_output: None,
+            model: None,
             timestamp,
             injected: true,
         });
@@ -145,6 +147,7 @@ fn record_to_message(record: &serde_json::Value) -> Option<RolloutMessage> {
                 tool_call_id: None,
                 tool_call_name: None,
                 tool_call_output: None,
+                model: None,
                 timestamp,
                 injected: false,
             })
@@ -177,6 +180,7 @@ fn record_to_message(record: &serde_json::Value) -> Option<RolloutMessage> {
                 tool_call_id: None,
                 tool_call_name: None,
                 tool_call_output: None,
+                model: None,
                 timestamp,
                 injected: false,
             })
@@ -210,6 +214,7 @@ fn record_to_message(record: &serde_json::Value) -> Option<RolloutMessage> {
                     .and_then(|name| name.as_str())
                     .map(String::from),
                 tool_call_output: payload.get("output").cloned(),
+                model: None,
                 timestamp,
                 injected: false,
             })
@@ -228,6 +233,7 @@ struct LineStats {
     assistant: u64,
     tool: u64,
     compacted: bool,
+    model: Option<ModelIdentity>,
 }
 
 impl LineStats {
@@ -237,6 +243,18 @@ impl LineStats {
         };
         if record_type == "compacted" {
             self.compacted = true;
+            return;
+        }
+        if record_type == "turn_context" {
+            self.model = record
+                .get("payload")
+                .and_then(|payload| payload.get("model"))
+                .and_then(|model| model.as_str())
+                .map(|id| ModelIdentity {
+                    id: Some(id.to_string()),
+                    provider_id: None,
+                    variant: None,
+                });
             return;
         }
         if record_type != "response_item" {
@@ -450,6 +468,7 @@ impl CodexAdapter {
                     assistant_count: 0,
                     tool_count: 0,
                     has_compaction: false,
+                    model: None,
                     directory: None,
                     parent_session_id: None,
                     child_sessions: Vec::new(),
@@ -484,6 +503,7 @@ impl CodexAdapter {
             assistant_count: stats.assistant,
             tool_count: stats.tool,
             has_compaction: stats.compacted,
+            model: stats.model,
             directory,
             parent_session_id: None,
             child_sessions: Vec::new(),
@@ -583,6 +603,7 @@ impl RolloutAdapter for CodexAdapter {
         let mut first_ts: Option<String> = None;
         let mut last_ts: Option<String> = None;
         let mut line_count = 0u64;
+        let mut session_model = None;
 
         for (i, line) in text.lines().enumerate() {
             if line.trim().is_empty() {
@@ -597,6 +618,9 @@ impl RolloutAdapter for CodexAdapter {
             let record_type = v.get("type").and_then(|t| t.as_str());
             let mut stats = LineStats::default();
             stats.tally(&v);
+            if stats.model.is_some() {
+                session_model = stats.model.clone();
+            }
 
             if record_type == Some("compacted") {
                 interesting_events.push(InterestingEvent {
@@ -657,6 +681,7 @@ impl RolloutAdapter for CodexAdapter {
             last_ts,
             role_counts,
             has_tantivy_index: false,
+            model: session_model,
             interesting_events,
         };
         if cache {
@@ -671,6 +696,61 @@ impl RolloutAdapter for CodexAdapter {
             .into_iter()
             .filter(|m| m.role == "user" && !m.injected)
             .map(|m| m.content)
+            .collect())
+    }
+
+    fn read_model_changes(&self, session_id: &str, full: bool) -> ReadResult<Vec<ModelChange>> {
+        let path = self
+            .resolve_path(session_id)
+            .ok_or_else(|| no_session_error(&self.root, session_id))?;
+        let data = std::fs::read(&path).map_err(|e| read_error(&path, &e))?;
+        let text = String::from_utf8_lossy(&data);
+        let mut current = None;
+        let mut last_compaction = None;
+        let mut changes = Vec::new();
+        for (index, line) in text.lines().enumerate() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            let Ok(record) = serde_json::from_str::<serde_json::Value>(line) else {
+                continue;
+            };
+            match record.get("type").and_then(|kind| kind.as_str()) {
+                Some("compacted") => last_compaction = Some(index),
+                Some("turn_context") => {
+                    let Some(id) = record
+                        .pointer("/payload/model")
+                        .and_then(|model| model.as_str())
+                    else {
+                        continue;
+                    };
+                    let model = ModelIdentity {
+                        id: Some(id.to_string()),
+                        provider_id: None,
+                        variant: None,
+                    };
+                    if current.as_ref().is_some_and(|previous| previous != &model) {
+                        changes.push((
+                            index,
+                            ModelChange {
+                                timestamp: record
+                                    .get("timestamp")
+                                    .and_then(|timestamp| timestamp.as_str())
+                                    .map(String::from),
+                                model: model.clone(),
+                                previous: current.clone(),
+                            },
+                        ));
+                    }
+                    current = Some(model);
+                }
+                _ => {}
+            }
+        }
+        Ok(changes
+            .into_iter()
+            .filter(|(index, _)| full || last_compaction.is_none_or(|marker| *index > marker))
+            .map(|(_, change)| change)
             .collect())
     }
 

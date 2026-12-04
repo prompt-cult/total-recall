@@ -152,7 +152,7 @@ pub struct ExtractByTypeParams {
     #[serde(default)]
     pub full: bool,
     #[schemars(
-        description = "Entry types to include: any of user|assistant|tool|thinking|todo|compaction|questions, or \"all\". Empty = all."
+        description = "Entry types to include: any of user|assistant|tool|thinking|todo|compaction|questions|model_change, or \"all\". Empty = all."
     )]
     #[serde(default)]
     pub types: Vec<String>,
@@ -701,7 +701,7 @@ impl TotalRecallServer {
     }
 
     #[tool(
-        description = "Total-recall MCP tool: list all agent session rollouts for the bound harness as a compact JSON record array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"list_sessions\",\"window_count\":N,\"max_bytes\":N} (window_count = how many rows the window holds; max_bytes = the budget that decided the cut), followed by one {\"type\":\"row\",\"session_id\":\"…\",…} record per listed session, most recent first. Bounded by hours_back (a window in hours, 1 or more; 0 or omitted = the 240-hour default) and a directory substring filter; all: true lists the whole store. Over max_bytes the fitting-prefix array is followed by the EOF marker whose records_returned/records_total state the cut; the overflow file carries every selected row (at most 200), one per line."
+        description = "Total-recall MCP tool: list all agent session rollouts for the bound harness as a compact JSON record array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"list_sessions\",\"window_count\":N,\"max_bytes\":N} (window_count = how many rows the window holds; max_bytes = the budget that decided the cut), followed by one {\"type\":\"row\",\"session_id\":\"…\",…} record per listed session, most recent first. Rows carry the session-level model when the harness records one. Bounded by hours_back (a window in hours, 1 or more; 0 or omitted = the 240-hour default) and a directory substring filter; all: true lists the whole store. Over max_bytes the fitting-prefix array is followed by the EOF marker whose records_returned/records_total state the cut; the overflow file carries every selected row (at most 200), one per line."
     )]
     async fn list_sessions(
         &self,
@@ -918,7 +918,7 @@ impl TotalRecallServer {
     }
 
     #[tool(
-        description = "Total-recall MCP tool: profile a session as a compact JSON record array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"profile_session\",\"session_id\":\"…\",\"harness\":\"…\",\"file_size\":N,\"line_count\":N,\"first_ts\":\"…\",\"last_ts\":\"…\",\"role_counts\":{…},\"has_tantivy_index\":bool}, followed by one {\"type\":\"event\",\"line_number\":N,\"event_type\":\"…\",\"summary\":\"…\",\"gap_lines\":N} record per interesting event (Compaction, TodoCreate, TodoUpdate, TodoDelete, GitCommit, GitPush, GitTag, UserMessage)."
+        description = "Total-recall MCP tool: profile a session as a compact JSON record array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"profile_session\",\"session_id\":\"…\",\"harness\":\"…\",\"file_size\":N,\"line_count\":N,\"first_ts\":\"…\",\"last_ts\":\"…\",\"role_counts\":{…},\"has_tantivy_index\":bool}, followed by one {\"type\":\"event\",\"line_number\":N,\"event_type\":\"…\",\"summary\":\"…\",\"gap_lines\":N} record per interesting event (Compaction, TodoCreate, TodoUpdate, TodoDelete, GitCommit, GitPush, GitTag, UserMessage). The meta record carries the session-level model when the harness records one."
     )]
     async fn profile_session(
         &self,
@@ -943,7 +943,7 @@ impl TotalRecallServer {
     }
 
     #[tool(
-        description = "Total-recall MCP tool: extract messages from a session as a compact JSON record array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"extract_messages\",\"session_id\":\"…\",\"harness\":\"…\",\"full\":bool,\"bounds\":{\"total_records\":N,\"offset\":N,\"limit\":N,\"max_bytes\":N,\"clamped_record_indices\":[…]}} carrying the paging inputs, followed by one {\"type\":\"message\",…} record per message. Public records omit the internal tool_calls_summary field. OpenCode tool records preserve native tool_call_input and current text/file result content. max_record_bytes 0 disables content/thinking clamping and is the exact-fidelity setting. Output is capped (default most-recent-100, 8 MiB ceiling); page by offset, stepping by the records the response returned — the array's data-record count under the cap, the EOF marker's records_returned over it; the overflow file carries every record in the window after any explicit per-record clamp."
+        description = "Total-recall MCP tool: extract messages from a session as a compact JSON record array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"extract_messages\",\"session_id\":\"…\",\"harness\":\"…\",\"full\":bool,\"bounds\":{\"total_records\":N,\"offset\":N,\"limit\":N,\"max_bytes\":N,\"clamped_record_indices\":[…]}} carrying the paging inputs, followed by one {\"type\":\"message\",…} record per message. Public records omit the internal tool_calls_summary field. Assistant records carry model identity only when their own harness record provides it. OpenCode tool records preserve native tool_call_input and current text/file result content. max_record_bytes 0 disables content/thinking clamping and is the exact-fidelity setting. Output is capped (default most-recent-100, 8 MiB ceiling); page by offset, stepping by the records the response returned — the array's data-record count under the cap, the EOF marker's records_returned over it; the overflow file carries every record in the window after any explicit per-record clamp."
     )]
     async fn extract_messages(
         &self,
@@ -1046,14 +1046,14 @@ impl TotalRecallServer {
 
     #[tool(
         name = "extract_by_type",
-        description = "Total-recall MCP tool: extract a session's entries filtered by type (user|assistant|tool|thinking|todo|compaction|questions, or \"all\") as a compact JSON record array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"extract_by_type\",\"session_id\":\"…\",\"harness\":\"…\",\"full\":bool,\"types\":[…],\"bounds\":{\"total_records\":N,\"offset\":N,\"limit\":N,\"max_bytes\":N,\"clamped_record_indices\":[…]},\"notes\":[…],\"window\":{…}}, followed by one {\"type\":\"entry\",\"entry_type\":\"…\",\"ts\":\"…\",\"record\":{…}} record per entry. Public records omit the internal tool_calls_summary field. Tool entries may carry tool_call_name, tool_call_input, and tool_calls; OpenCode preserves native input and current text/file result content. max_record_bytes 0 disables serialized-record clamping and is the exact-fidelity setting. Over max_bytes the fitting-prefix array is followed by the EOF marker; the overflow file carries every entry in the window after any explicit per-record clamp, one per line."
+        description = "Total-recall MCP tool: extract a session's entries filtered by type (user|assistant|tool|thinking|todo|compaction|questions|model_change, or \"all\") as a compact JSON record array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"extract_by_type\",\"session_id\":\"…\",\"harness\":\"…\",\"full\":bool,\"types\":[…],\"bounds\":{\"total_records\":N,\"offset\":N,\"limit\":N,\"max_bytes\":N,\"clamped_record_indices\":[…]},\"notes\":[…],\"window\":{…}}, followed by one {\"type\":\"entry\",\"entry_type\":\"…\",\"ts\":\"…\",\"record\":{…}} record per entry. Public records omit the internal tool_calls_summary field. Assistant records carry model identity only when their own harness record provides it. Tool entries may carry tool_call_name, tool_call_input, and tool_calls; OpenCode preserves native input and current text/file result content. model_change entries carry the explicit model and optional previous model. max_record_bytes 0 disables serialized-record clamping and is the exact-fidelity setting. Over max_bytes the fitting-prefix array is followed by the EOF marker; the overflow file carries every entry in the window after any explicit per-record clamp, one per line."
     )]
     async fn extract_by_type(
         &self,
         Parameters(params): Parameters<ExtractByTypeParams>,
     ) -> Result<CallToolResult, McpError> {
         // Validate type selection up front.
-        const VALID: [&str; 7] = crate::rollout::EXTRACT_TYPES;
+        const VALID: [&str; 8] = crate::rollout::EXTRACT_TYPES;
         let want_all = params.types.is_empty() || params.types.iter().any(|t| t == "all");
         if !want_all {
             for t in &params.types {
@@ -1945,7 +1945,7 @@ fn profile_report(harness: &str, profile: &crate::rollout::SessionProfile) -> St
         &profile.session_id,
         crate::report_cap::DEFAULT_MAX_BYTES,
     );
-    sink.push_meta(&serde_json::json!({
+    let mut meta = serde_json::json!({
         "type": "meta",
         "tool": "profile_session",
         "session_id": profile.session_id,
@@ -1956,7 +1956,11 @@ fn profile_report(harness: &str, profile: &crate::rollout::SessionProfile) -> St
         "last_ts": profile.last_ts,
         "role_counts": profile.role_counts,
         "has_tantivy_index": profile.has_tantivy_index,
-    }));
+    });
+    if let Some(model) = &profile.model {
+        meta["model"] = serde_json::to_value(model).unwrap_or(serde_json::Value::Null);
+    }
+    sink.push_meta(&meta);
     for event in &profile.interesting_events {
         sink.push(&EventRecord {
             record_type: "event",

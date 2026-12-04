@@ -19,6 +19,7 @@ fn fat_summary(children: usize, aliases: usize) -> SessionSummary {
         assistant_count: 180,
         tool_count: 940,
         has_compaction: true,
+        model: None,
         directory: Some("/Users/dev/parent".to_string()),
         parent_session_id: None,
         child_sessions: (0..children)
@@ -166,6 +167,23 @@ fn the_row_keeps_every_field_a_caller_navigates_with() {
 /// The cap is a value, not a mood: small enough that a pathological row cannot
 /// dominate a 16 KiB budget, large enough that a caller can see a subagent
 /// fan-out and the alias set without paging.
+#[test]
+fn the_row_carries_a_recorded_session_model_without_inventing_one() {
+    let mut summary = fat_summary(0, 0);
+    let value = serde_json::to_value(ListingRow::new(&summary)).unwrap();
+    assert!(value.get("model").is_none());
+
+    summary.model = Some(total_recall::ModelIdentity {
+        id: Some("fixture-model".to_string()),
+        provider_id: Some("fixture-provider".to_string()),
+        variant: None,
+    });
+    let value = serde_json::to_value(ListingRow::new(&summary)).unwrap();
+    assert_eq!(value["model"]["id"], "fixture-model");
+    assert_eq!(value["model"]["providerID"], "fixture-provider");
+    assert!(value["model"]["variant"].is_null());
+}
+
 #[test]
 fn the_per_row_id_cap_is_ten() {
     assert_eq!(IDS_PER_LISTING_ROW, 10);

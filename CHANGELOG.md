@@ -5,6 +5,23 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.30.0] - 2026-12-04
+
+### Added
+
+- **Model identity in public session metadata.** `list_sessions` rows and
+  `profile_session` metadata expose the harness-recorded session model as
+  `{id, providerID, variant}` when available. Assistant messages expose the
+  same object only when their own harness record carries model identity;
+  missing fields are nullable and session state is never used as a backfill.
+- **`model_change` extraction type.** `extract_by_type` can return a compact
+  stream of explicit model changes from OpenCode `model-switched` rows, Pi
+  `model_change` events, and Codex `turn_context` model changes.
+- **Vibe session-config model default.** When Vibe records
+  `meta.json.config.model_name` or `active_model`, listing and profile expose
+  it as the session-level convenience model. Assistant messages remain sparse
+  until Vibe records per-message identity.
+
 ## [0.29.0] - 2026-12-03
 
 ### Added

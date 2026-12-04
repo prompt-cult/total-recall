@@ -14,8 +14,8 @@ prefix derived from the server registration name.
 | `harness` | Report the bound harness. | — |
 | `help` | Return the version and generated CLI help. | `--help`, `help` |
 | `skill` | Return the bundled usage guide. | `skill` |
-| `list_sessions` | List session summaries in a time window. | `list` |
-| `profile_session` | Counts, timestamps, events, and index status for one session. | `profile` |
+| `list_sessions` | List session summaries, including the session-level model when recorded. | `list` |
+| `profile_session` | Counts, timestamps, events, index status, and session-level model. | `profile` |
 | `extract_messages` | Extract normalized messages. | — |
 | `extract_user_messages` | Extract verbatim user messages. | `user-messages` |
 | `extract_by_type` | Extract selected message and derived entry types. | `extract-by-type` |
@@ -58,9 +58,23 @@ The meta record reports `window_count`, and overflow metadata reports
 ## Extraction
 
 `extract_by_type` accepts any combination of `user`, `assistant`, `tool`,
-`thinking`, `todo`, `compaction`, and `questions`; an empty selection or `all`
-selects every type. Injected synthetic user records are skipped unless
-`include_injected: true` or `--include-injected` is set.
+`thinking`, `todo`, `compaction`, `questions`, and `model_change`; an empty
+selection or `all` selects every type. Injected synthetic user records are
+skipped unless `include_injected: true` or `--include-injected` is set.
+
+`list_sessions` rows and `profile_session` metadata carry the session-level
+`model: {id, providerID, variant}` when the harness records one. This is a
+convenience/default, not a claim that every message used that model.
+Assistant records from `extract_messages` and `extract_by_type` carry `model`
+only when their own harness record contains identity; missing members such as
+`variant` are `null`. Message identity is never inferred from the session
+model.
+
+Use `extract_by_type` with `types: ["model_change"]` (CLI:
+`--type model_change`) for the compact stream of explicit model changes. The
+record carries `model` and, when the harness records it, `previous`. OpenCode
+reads `model-switched` rows, Pi reads `model_change` events, and Codex reports
+changes between `turn_context` model records.
 
 `extract_messages` and `extract_by_type` read from the last compaction point by
 default. Pass `full: true` or `--full` for the whole session. User-message

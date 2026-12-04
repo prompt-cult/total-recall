@@ -8,6 +8,13 @@
         "gap_lines": {"type": "float64"}
       }
     },
+    "model_identity": {
+      "properties": {
+        "id": {"type": "string", "nullable": true},
+        "providerID": {"type": "string", "nullable": true},
+        "variant": {"type": "string", "nullable": true}
+      }
+    },
     "profile": {
       "properties": {
         "session_id": {"type": "string"},
@@ -17,6 +24,7 @@
         "last_ts": {"type": "string", "nullable": true},
         "role_counts": {"values": {"type": "float64"}},
         "has_tantivy_index": {"type": "boolean"},
+        "model": {"ref": "model_identity", "nullable": true},
         "interesting_events": {"elements": {"ref": "interesting_event"}}
       }
     }

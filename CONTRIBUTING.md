@@ -14,6 +14,19 @@ work parked on an unmerged branch.
 The test suite is the review for routine changes. Tag `main` only after the
 checks pass.
 
+## Release process
+
+Releases ship from `main` through a short-lived release branch and pull request.
+For a `0.X.0` release, create branch `0.X` from `main` (for example, `0.30`),
+land the release changes by PR, and enable auto-merge once the checks are green.
+After the PR is squash-merged, tag the merged `main` commit as `v0.X.0` and push
+the tag; the `v` prefix is required by the release workflow.
+
+Build fixes and bug fixes use patch tags on the same release line: `0.X.0` is
+followed by `v0.X.1`, `v0.X.2`, and so on. Each tag carries its CHANGELOG entry,
+and the release workflow publishes artifacts and release notes from that entry.
+Install the published release and smoke-test it before calling the release done.
+
 ## Checks
 
 ```bash

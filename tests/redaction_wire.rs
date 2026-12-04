@@ -37,6 +37,7 @@ fn msg(role: &str, content: &str) -> RolloutMessage {
         tool_call_id: None,
         tool_call_name: None,
         tool_call_output: None,
+        model: None,
         timestamp: None,
         injected: false,
     }

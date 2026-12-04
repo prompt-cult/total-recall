@@ -5,10 +5,10 @@ use std::path::{Path, PathBuf};
 use rusqlite::{Connection, OpenFlags};
 
 use super::{
-    BackendKind, EventType, InterestingEvent, LISTING_ROW_CAP, OPENCODE_ROOT_ENV_VAR, QaPair,
-    ReadResult, RolloutAdapter, RolloutMessage, SessionListing, SessionProfile, SessionSummary,
-    ToolCallDetail, no_session_error, pair_tool_results, parse_questions_payload,
-    parse_quoted_string, resolve_root, summarize_tool_call,
+    BackendKind, EventType, InterestingEvent, LISTING_ROW_CAP, ModelChange, ModelIdentity,
+    OPENCODE_ROOT_ENV_VAR, QaPair, ReadResult, RolloutAdapter, RolloutMessage, SessionListing,
+    SessionProfile, SessionSummary, ToolCallDetail, no_session_error, pair_tool_results,
+    parse_questions_payload, parse_quoted_string, resolve_root, summarize_tool_call,
 };
 use crate::todo_history::{TodoItemState, TodoWrite};
 
@@ -237,6 +237,7 @@ fn v2_part_stream(conn: &Connection, full_id: &str) -> ReadResult<Vec<(Value, Va
                     .unwrap_or_default();
                 let msg = serde_json::json!({
                     "role": "assistant",
+                    "model": data.get("model"),
                     "time": {"created": time_created},
                     "__total_recall_message_id": message_id
                 });
@@ -336,18 +337,42 @@ fn append_source_message(messages: &mut Vec<RolloutMessage>, stream: &[(Value, V
         .and_then(Value::as_i64)
         .unwrap_or(0);
     let timestamp = ms_to_iso8601(ts_ms);
+    let model = opencode_message_model(msg);
     let mut segment: Vec<(usize, &Value, bool)> = Vec::new();
 
     for (position, (_, part, _, stream_injected)) in stream.iter().enumerate() {
         if part.get("type").and_then(Value::as_str) == Some("compaction") {
-            flush_source_segment(messages, &role, &timestamp, &segment);
+            flush_source_segment(messages, &role, &timestamp, model.as_ref(), &segment);
             segment.clear();
             messages.push(compaction_message(&timestamp));
         } else {
             segment.push((position, part, *stream_injected));
         }
     }
-    flush_source_segment(messages, &role, &timestamp, &segment);
+    flush_source_segment(messages, &role, &timestamp, model.as_ref(), &segment);
+}
+
+/// Parse model identity from either OpenCode layout. V2 stores nest the object
+/// under `model`; legacy assistant rows carry the same members at top level.
+fn opencode_message_model(message: &Value) -> Option<ModelIdentity> {
+    ModelIdentity::from_harness_value(message.get("model").unwrap_or(&Value::Null)).or_else(|| {
+        let model = ModelIdentity {
+            id: message
+                .get("modelID")
+                .and_then(Value::as_str)
+                .map(String::from),
+            provider_id: message
+                .get("providerID")
+                .and_then(Value::as_str)
+                .map(String::from),
+            variant: message
+                .get("variant")
+                .and_then(Value::as_str)
+                .map(String::from),
+        };
+        (model.id.is_some() || model.provider_id.is_some() || model.variant.is_some())
+            .then_some(model)
+    })
 }
 
 /// Render the non-compaction parts of one source message. Real text,
@@ -357,6 +382,7 @@ fn flush_source_segment(
     messages: &mut Vec<RolloutMessage>,
     role: &str,
     timestamp: &str,
+    model: Option<&ModelIdentity>,
     segment: &[(usize, &Value, bool)],
 ) {
     let mut texts = Vec::new();
@@ -430,6 +456,7 @@ fn flush_source_segment(
             thinking: (!thinking.is_empty()).then_some(thinking.join("\n")),
             tool_calls_summary: summaries,
             tool_call_details: details,
+            model: model.filter(|_| role == "assistant").cloned(),
             timestamp: Some(timestamp.to_string()),
             ..Default::default()
         });
@@ -774,6 +801,7 @@ impl RolloutAdapter for OpenCodeAdapter {
                 assistant_count: assistant_count.max(0) as u64,
                 tool_count: tool_count.max(0) as u64,
                 has_compaction: compaction_count > 0,
+                model: None,
                 directory,
                 parent_session_id: parent_id,
                 child_sessions: children.remove(&id).unwrap_or_default(),
@@ -785,6 +813,7 @@ impl RolloutAdapter for OpenCodeAdapter {
                 read_error: None,
             });
         }
+        attach_session_models(&conn, &mut summaries);
         summaries
     }
 
@@ -894,6 +923,70 @@ impl RolloutAdapter for OpenCodeAdapter {
             .resolve_session_id(&conn, session_id)
             .ok_or_else(|| no_session_error(&self.db_path, session_id))?;
         load_qa_pairs(&conn, &full_id, full)
+    }
+
+    fn read_model_changes(&self, session_id: &str, full: bool) -> ReadResult<Vec<ModelChange>> {
+        let conn = self.connect()?;
+        let full_id = self
+            .resolve_session_id(&conn, session_id)
+            .ok_or_else(|| no_session_error(&self.db_path, session_id))?;
+        if store_layout(&conn) != StoreLayout::V2 {
+            return Ok(Vec::new());
+        }
+
+        let last_compaction = if full {
+            None
+        } else {
+            conn.query_row(
+                "SELECT MAX(seq) FROM session_message
+                 WHERE session_id = ?1 AND type = 'compaction'",
+                [&full_id],
+                |row| row.get::<_, Option<i64>>(0),
+            )
+            .ok()
+            .flatten()
+        };
+        let sql = match last_compaction {
+            Some(_) => {
+                "SELECT seq, time_created, data FROM session_message
+                 WHERE session_id = ?1 AND type = 'model-switched' AND seq > ?2
+                 ORDER BY seq ASC"
+            }
+            None => {
+                "SELECT seq, time_created, data FROM session_message
+                 WHERE session_id = ?1 AND type = 'model-switched'
+                 ORDER BY seq ASC"
+            }
+        };
+        let mut stmt = conn
+            .prepare(sql)
+            .map_err(|e| format!("cannot query opencode model changes for {full_id}: {e}"))?;
+        let rows = if let Some(seq) = last_compaction {
+            stmt.query_map(rusqlite::params![&full_id, seq], model_change_row)
+        } else {
+            stmt.query_map([&full_id], model_change_row)
+        }
+        .map_err(|e| format!("cannot read opencode model changes for {full_id}: {e}"))?;
+        let mut changes = Vec::new();
+        for row in rows.flatten() {
+            let (_seq, time_created, data) = row;
+            let Ok(data) = serde_json::from_str::<Value>(&data) else {
+                continue;
+            };
+            let Some(model) =
+                ModelIdentity::from_harness_value(data.get("model").unwrap_or(&Value::Null))
+            else {
+                continue;
+            };
+            changes.push(ModelChange {
+                timestamp: Some(ms_to_iso8601(time_created)),
+                model,
+                previous: ModelIdentity::from_harness_value(
+                    data.get("previous").unwrap_or(&Value::Null),
+                ),
+            });
+        }
+        Ok(changes)
     }
 }
 
@@ -1070,6 +1163,7 @@ fn scoped_listing_sqlite(
             assistant_count: assistant_count.max(0) as u64,
             tool_count: tool_count.max(0) as u64,
             has_compaction: compaction_count > 0,
+            model: None,
             directory,
             parent_session_id: parent_id,
             child_sessions: Vec::new(),
@@ -1081,6 +1175,8 @@ fn scoped_listing_sqlite(
             read_error: None,
         });
     }
+
+    attach_session_models(conn, &mut summaries);
 
     // Child links for the returned rows only: parents in the bounded set.
     // A session-table query, cheap next to the aggregates above it.
@@ -1165,6 +1261,7 @@ fn v2_summary_from_row(row: V2Row) -> SessionSummary {
         assistant_count: assistant_count.max(0) as u64,
         tool_count: tool_count.max(0) as u64,
         has_compaction: compaction_count > 0,
+        model: None,
         directory,
         parent_session_id: parent_id,
         child_sessions: Vec::new(),
@@ -1432,7 +1529,102 @@ fn v2_listing_rows(
             return Vec::new();
         }
     };
-    rows.flatten().map(v2_summary_from_row).collect()
+    let mut summaries: Vec<SessionSummary> = rows.flatten().map(v2_summary_from_row).collect();
+    attach_session_models(conn, &mut summaries);
+    summaries
+}
+
+/// Attach session-level model identity with one batched query. V2 reads the
+/// registry's `model` column; legacy stores have no session column, so the
+/// latest recorded assistant identity is the convenience/default. Older or
+/// partial v2 fixtures without the optional column simply leave the field
+/// absent; listing remains available.
+fn attach_session_models(conn: &Connection, summaries: &mut [SessionSummary]) {
+    if summaries.is_empty() {
+        return;
+    }
+    let ids: Vec<&str> = summaries
+        .iter()
+        .map(|summary| summary.session_id.as_str())
+        .collect();
+    let placeholders = std::iter::repeat_n("?", ids.len())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let models: HashMap<String, ModelIdentity> = if store_layout(conn) == StoreLayout::V2 {
+        let sql = format!("SELECT id, model FROM session_v2 WHERE id IN ({placeholders})");
+        let Ok(mut stmt) = conn.prepare(&sql) else {
+            return;
+        };
+        let Ok(rows) = stmt.query_map(rusqlite::params_from_iter(ids.iter()), |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+        }) else {
+            return;
+        };
+        rows.flatten()
+            .filter_map(|(id, raw)| {
+                let raw = raw?;
+                let value: Value = serde_json::from_str(&raw).ok()?;
+                ModelIdentity::from_harness_value(&value).map(|model| (id, model))
+            })
+            .collect()
+    } else {
+        let sql = format!(
+            "SELECT session_id, data FROM (
+                 SELECT session_id, data,
+                     ROW_NUMBER() OVER (
+                         PARTITION BY session_id
+                         ORDER BY time_created DESC, id DESC
+                     ) AS position
+                 FROM message
+                 WHERE session_id IN ({placeholders})
+                   AND json_extract(data, '$.role') = 'assistant'
+             ) WHERE position = 1"
+        );
+        let Ok(mut stmt) = conn.prepare(&sql) else {
+            return;
+        };
+        let Ok(rows) = stmt.query_map(rusqlite::params_from_iter(ids.iter()), |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        }) else {
+            return;
+        };
+        rows.flatten()
+            .filter_map(|(id, raw)| {
+                let value: Value = serde_json::from_str(&raw).ok()?;
+                opencode_message_model(&value).map(|model| (id, model))
+            })
+            .collect()
+    };
+    for summary in summaries {
+        summary.model = models.get(&summary.session_id).cloned();
+    }
+}
+
+/// The session-level model is a convenience/default only. Per-message reads
+/// use `session_message.data.model` directly and never call this helper.
+fn session_model(conn: &Connection, full_id: &str) -> Option<ModelIdentity> {
+    if store_layout(conn) == StoreLayout::V2 {
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT model FROM session_v2 WHERE id = ?1",
+                [full_id],
+                |row| row.get(0),
+            )
+            .ok()?;
+        let value: Value = serde_json::from_str(&raw?).ok()?;
+        return ModelIdentity::from_harness_value(&value);
+    }
+    let raw: String = conn
+        .query_row(
+            "SELECT data FROM message
+             WHERE session_id = ?1 AND json_extract(data, '$.role') = 'assistant'
+             ORDER BY time_created DESC, id DESC LIMIT 1",
+            [full_id],
+            |row| row.get(0),
+        )
+        .ok()?;
+    let value: Value = serde_json::from_str(&raw).ok()?;
+    opencode_message_model(&value)
 }
 
 /// One cheap single-row query for the staleness check: the session's
@@ -1779,8 +1971,17 @@ fn profile_session_sqlite(conn: &Connection, full_id: &str) -> ReadResult<Sessio
         last_ts,
         role_counts,
         has_tantivy_index: false,
+        model: session_model(conn, full_id),
         interesting_events,
     })
+}
+
+fn model_change_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<(i64, i64, String)> {
+    Ok((
+        row.get::<_, i64>(0)?,
+        row.get::<_, i64>(1)?,
+        row.get::<_, String>(2)?,
+    ))
 }
 
 pub(crate) fn now_ms() -> i64 {

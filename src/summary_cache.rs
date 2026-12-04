@@ -530,6 +530,7 @@ mod tests {
             tool_call_id: None,
             tool_call_name: None,
             tool_call_output: None,
+            model: None,
             timestamp: ts.map(str::to_string),
             injected: false,
         }

@@ -37,7 +37,14 @@ pub fn create_fixture(path: &Path) {
     conn.execute_batch(
         "CREATE TABLE session_v2 (
              id text PRIMARY KEY,
-             time_updated integer NOT NULL
+             project_id text,
+             parent_id text,
+             slug text,
+             directory text,
+             title text,
+             time_created integer NOT NULL,
+             time_updated integer NOT NULL,
+             model text
          );
          CREATE TABLE session_message (
              id text PRIMARY KEY,
@@ -50,8 +57,12 @@ pub fn create_fixture(path: &Path) {
     )
     .expect("create current OpenCode schema subset");
     conn.execute(
-        "INSERT INTO session_v2 (id, time_updated) VALUES (?1, 3000)",
-        [SESSION],
+        "INSERT INTO session_v2 (id, project_id, slug, directory, title, time_created, time_updated, model)
+         VALUES (?1, 'project', 'fixture', '/fixture', 'model fixture', 1000, 3000, ?2)",
+        rusqlite::params![
+            SESSION,
+            r#"{"id":"session-model","providerID":"session-provider","variant":"default"}"#
+        ],
     )
     .expect("insert session");
 
@@ -64,7 +75,7 @@ pub fn create_fixture(path: &Path) {
     let current = json!({
         "type": "assistant",
         "agent": "build",
-        "model": {"id": "fixture-model", "providerID": "fixture"},
+        "model": {"id": "fixture-model", "providerID": "fixture", "variant": "high"},
         "time": {"created": 2000},
         "content": [{
             "type": "tool",
@@ -85,7 +96,7 @@ pub fn create_fixture(path: &Path) {
     let legacy = json!({
         "type": "assistant",
         "agent": "build",
-        "model": {"id": "fixture-model", "providerID": "fixture"},
+        "model": {"id": "legacy-model", "providerID": "legacy-provider"},
         "time": {"created": 3000},
         "content": [{
             "type": "tool",
@@ -99,10 +110,22 @@ pub fn create_fixture(path: &Path) {
             }
         }]
     });
+    let missing_model = json!({
+        "type": "assistant",
+        "agent": "build",
+        "time": {"created": 3500},
+        "content": [{"type": "text", "text": "assistant without model metadata"}]
+    });
+    let model_switch = json!({
+        "model": {"id": "switched-model", "providerID": "switched-provider", "variant": "default"},
+        "previous": {"id": "legacy-model", "providerID": "legacy-provider"}
+    });
     for (seq, kind, data) in [
         (1, "user", user),
         (2, "assistant", current),
         (3, "assistant", legacy),
+        (4, "assistant", missing_model),
+        (5, "model-switched", model_switch),
     ] {
         conn.execute(
             "INSERT INTO session_message (id, session_id, type, seq, time_created, data)

@@ -129,10 +129,10 @@ pub enum Command {
     /// Extract raw entries by type as `type,timestamp,json` records.
     ///
     /// Repeat `--type` with user, assistant, tool, thinking, todo, compaction,
-    /// questions, or all. Useful for recovering large or damaged sessions.
+    /// questions, model_change, or all. Useful for recovering large or damaged sessions.
     #[command(name = "extract-by-type")]
     ExtractByType {
-        /// Entry type to include (repeatable): user|assistant|tool|thinking|todo|compaction|questions, or "all"
+        /// Entry type to include (repeatable): user|assistant|tool|thinking|todo|compaction|questions|model_change, or "all"
         #[arg(long = "type", value_name = "kind")]
         types: Vec<String>,
     },
@@ -354,6 +354,7 @@ fn bound_cli_strings(
             tool_call_id: None,
             tool_call_name: None,
             tool_call_output: None,
+            model: None,
             timestamp: None,
             injected: false,
         })
@@ -644,7 +645,7 @@ async fn main() -> Result<()> {
         }
 
         Command::ExtractByType { types } => {
-            const VALID: [&str; 7] = total_recall::rollout::EXTRACT_TYPES;
+            const VALID: [&str; 8] = total_recall::rollout::EXTRACT_TYPES;
             let want_all = types.is_empty() || types.iter().any(|t| t == "all");
             if !want_all {
                 for t in &types {

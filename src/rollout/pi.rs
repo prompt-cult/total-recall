@@ -24,10 +24,11 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use super::{
-    BackendKind, EventType, InterestingEvent, PI_ROOT_ENV_VAR, ReadResult, RolloutAdapter,
-    RolloutMessage, SessionListing, SessionProfile, SessionSummary, ToolCallDetail,
-    directory_passes, listing_by_mtime, mmap_error, mtime_in_window, no_session_error,
-    pair_tool_results, read_error, resolve_root, slice_from_markers, summarize_tool_call,
+    BackendKind, EventType, InterestingEvent, ModelChange, ModelIdentity, PI_ROOT_ENV_VAR,
+    ReadResult, RolloutAdapter, RolloutMessage, SessionListing, SessionProfile, SessionSummary,
+    ToolCallDetail, directory_passes, listing_by_mtime, mmap_error, mtime_in_window,
+    no_session_error, pair_tool_results, read_error, resolve_root, slice_from_markers,
+    summarize_tool_call,
 };
 
 /// The UUID in a session filename: `<ISOts>_<uuid>.jsonl`.
@@ -97,6 +98,18 @@ fn parts_tool_calls(content: &serde_json::Value) -> Vec<ToolCallDetail> {
 /// are not part of the chat stream (`session`, model/thinking-level changes,
 /// context edits, system scaffolding) map to `None`.
 fn record_to_message(record: &serde_json::Value) -> Option<RolloutMessage> {
+    if record.get("type").and_then(|t| t.as_str()) == Some("compaction") {
+        return Some(RolloutMessage {
+            role: "user".to_string(),
+            content: "context compaction".to_string(),
+            timestamp: record
+                .get("timestamp")
+                .and_then(|timestamp| timestamp.as_str())
+                .map(String::from),
+            injected: true,
+            ..Default::default()
+        });
+    }
     if record.get("type").and_then(|t| t.as_str()) != Some("message") {
         return None;
     }
@@ -192,6 +205,9 @@ fn record_to_message(record: &serde_json::Value) -> Option<RolloutMessage> {
         } else {
             None
         },
+        model: (normalized_role == "assistant")
+            .then(|| ModelIdentity::from_pi_message(inner))
+            .flatten(),
         timestamp,
         injected,
         ..Default::default()
@@ -206,13 +222,35 @@ struct LineStats {
     assistant: u64,
     tool: u64,
     compacted: bool,
+    model: Option<ModelIdentity>,
 }
 
 impl LineStats {
     fn tally(&mut self, record: &serde_json::Value) {
+        if record.get("type").and_then(|t| t.as_str()) == Some("compaction") {
+            self.compacted = true;
+            return;
+        }
+        if record.get("type").and_then(|t| t.as_str()) == Some("model_change") {
+            let model = ModelIdentity {
+                id: record
+                    .get("modelId")
+                    .and_then(|model| model.as_str())
+                    .map(String::from),
+                provider_id: record
+                    .get("provider")
+                    .and_then(|provider| provider.as_str())
+                    .map(String::from),
+                variant: None,
+            };
+            self.model = (model.id.is_some() || model.provider_id.is_some()).then_some(model);
+            return;
+        }
         let Some(inner) = record.get("message") else {
             return;
         };
+        // Assistant records carry the physical model used for that message;
+        // session metadata records only the explicit selected-model event.
         let injected = inner
             .get("injected")
             .and_then(|v| v.as_bool())
@@ -416,6 +454,7 @@ impl PiAdapter {
                     assistant_count: 0,
                     tool_count: 0,
                     has_compaction: false,
+                    model: None,
                     directory: None,
                     parent_session_id: None,
                     child_sessions: Vec::new(),
@@ -456,6 +495,7 @@ impl PiAdapter {
             assistant_count: stats.assistant,
             tool_count: stats.tool,
             has_compaction: stats.compacted,
+            model: stats.model,
             directory,
             parent_session_id: None,
             child_sessions: Vec::new(),
@@ -555,6 +595,7 @@ impl RolloutAdapter for PiAdapter {
         let mut first_ts: Option<String> = None;
         let mut last_ts: Option<String> = None;
         let mut line_count = 0u64;
+        let mut session_model = None;
 
         for (i, line) in text.lines().enumerate() {
             if line.trim().is_empty() {
@@ -568,6 +609,9 @@ impl RolloutAdapter for PiAdapter {
             };
             let mut stats = LineStats::default();
             stats.tally(&v);
+            if stats.model.is_some() {
+                session_model = stats.model.clone();
+            }
 
             if stats.compacted {
                 interesting_events.push(InterestingEvent {
@@ -625,6 +669,7 @@ impl RolloutAdapter for PiAdapter {
             last_ts,
             role_counts,
             has_tantivy_index: false,
+            model: session_model,
             interesting_events,
         };
         if cache {
@@ -639,6 +684,67 @@ impl RolloutAdapter for PiAdapter {
             .into_iter()
             .filter(|m| m.role == "user" && !m.injected)
             .map(|m| m.content)
+            .collect())
+    }
+
+    fn read_model_changes(&self, session_id: &str, full: bool) -> ReadResult<Vec<ModelChange>> {
+        let path = self
+            .resolve_path(session_id)
+            .ok_or_else(|| no_session_error(&self.root, session_id))?;
+        let data = std::fs::read(&path).map_err(|e| read_error(&path, &e))?;
+        let text = String::from_utf8_lossy(&data);
+        let mut current = None;
+        let mut last_compaction = None;
+        let mut changes = Vec::new();
+        for (index, line) in text.lines().enumerate() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            let Ok(record) = serde_json::from_str::<serde_json::Value>(line) else {
+                continue;
+            };
+            if record.get("type").and_then(|kind| kind.as_str()) == Some("compaction") {
+                last_compaction = Some(index);
+            } else if let Some(message) = record_to_message(&record)
+                && message.injected
+                && message.content == "context compaction"
+            {
+                last_compaction = Some(index);
+            }
+            if record.get("type").and_then(|kind| kind.as_str()) != Some("model_change") {
+                continue;
+            }
+            let model = ModelIdentity {
+                id: record
+                    .get("modelId")
+                    .and_then(|model| model.as_str())
+                    .map(String::from),
+                provider_id: record
+                    .get("provider")
+                    .and_then(|provider| provider.as_str())
+                    .map(String::from),
+                variant: None,
+            };
+            if model.id.is_none() && model.provider_id.is_none() {
+                continue;
+            }
+            changes.push((
+                index,
+                ModelChange {
+                    timestamp: record
+                        .get("timestamp")
+                        .and_then(|timestamp| timestamp.as_str())
+                        .map(String::from),
+                    model: model.clone(),
+                    previous: current.clone(),
+                },
+            ));
+            current = Some(model);
+        }
+        Ok(changes
+            .into_iter()
+            .filter(|(index, _)| full || last_compaction.is_none_or(|marker| *index > marker))
+            .map(|(_, change)| change)
             .collect())
     }
 

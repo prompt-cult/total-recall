@@ -54,6 +54,91 @@ fn test_vibe_list_sessions() {
 }
 
 #[test]
+fn test_vibe_model_identity_stays_sparse_when_not_recorded() {
+    let adapter = VibeAdapter::with_root(test_data_root());
+    let summary = adapter
+        .list_sessions()
+        .into_iter()
+        .find(|summary| summary.session_id.contains("4a0051b6"))
+        .unwrap();
+    assert!(summary.model.is_none());
+    assert!(adapter.profile_session("4a0051b6").unwrap().model.is_none());
+
+    let messages = adapter.read_session("4a0051b6").unwrap();
+    assert!(
+        messages
+            .iter()
+            .filter(|message| message.role == "assistant")
+            .all(|message| message.model.is_none())
+    );
+    let entries = adapter
+        .read_session_entries("4a0051b6", true, false)
+        .unwrap();
+    assert!(
+        entries
+            .iter()
+            .filter(|entry| entry.entry_type == "assistant")
+            .all(|entry| entry.record.get("model").is_none())
+    );
+    assert!(
+        adapter
+            .read_model_changes("4a0051b6", true)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn test_vibe_session_config_model_is_default_only() {
+    let root = scratch("vibe_session_model");
+    let name = "session_20261204_000000_abcd1234";
+    let dir = root.join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("meta.json"),
+        serde_json::json!({
+            "session_id": "abcd1234-0000-4000-8000-000000000000",
+            "start_time": "2026-12-04T00:00:00Z",
+            "end_time": "2026-12-04T00:00:01Z",
+            "title": "model fixture",
+            "total_messages": 1,
+            "config": {
+                "active_model": "friendly-alias",
+                "model_name": "provider-model",
+                "provider": "provider-id"
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("messages.jsonl"),
+        serde_json::json!({
+            "role": "assistant",
+            "content": "hello",
+            "timestamp": "2026-12-04T00:00:01Z"
+        })
+        .to_string()
+            + "\n",
+    )
+    .unwrap();
+    let adapter = VibeAdapter::with_root(root.to_path_buf());
+    let summary = adapter.list_sessions().into_iter().next().unwrap();
+    let model = summary.model.as_ref().expect("session config model");
+    assert_eq!(model.id.as_deref(), Some("provider-model"));
+    assert_eq!(model.provider_id.as_deref(), Some("provider-id"));
+    assert_eq!(model.variant, None);
+    assert_eq!(adapter.profile_session(name).unwrap().model, summary.model);
+
+    let messages = adapter.read_session(name).unwrap();
+    assert!(
+        messages[0].model.is_none(),
+        "session config is not message identity"
+    );
+    assert!(adapter.read_model_changes(name, true).unwrap().is_empty());
+}
+
+#[test]
 fn test_vibe_list_sessions_has_title() {
     let adapter = VibeAdapter::with_root(test_data_root());
     let sessions = adapter.list_sessions();

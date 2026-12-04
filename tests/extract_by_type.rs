@@ -274,8 +274,8 @@ fn extract_by_type_omitted_types_defaults_to_all() {
     );
     assert_eq!(
         meta["types"].as_array().unwrap().len(),
-        7,
-        "the meta echoes all seven folded types: {meta}"
+        8,
+        "the meta echoes all eight folded types: {meta}"
     );
     // Todo history uses the shared normalized reader on every harness. This
     // fixture has no todo calls, so it is an empty history, not a skip notice.
