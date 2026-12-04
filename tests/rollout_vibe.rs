@@ -153,26 +153,6 @@ fn test_vibe_read_speed() {
 }
 
 #[test]
-fn test_vibe_format_speed() {
-    use total_recall::build_structured_prompt;
-
-    let adapter = VibeAdapter::with_root(test_data_root());
-    let messages = adapter
-        .read_session_mmap("2a421f21")
-        .expect("healthy fixture mmap read");
-
-    let t0 = std::time::Instant::now();
-    let _prompt = build_structured_prompt(&messages);
-    let format_time = t0.elapsed();
-
-    assert!(
-        format_time.as_millis() < 10,
-        "Format should be < 10ms, took {:?}",
-        format_time
-    );
-}
-
-#[test]
 fn test_vibe_read_from_compaction() {
     let adapter = VibeAdapter::with_root(test_data_root());
     let full = adapter

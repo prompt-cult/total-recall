@@ -1022,15 +1022,7 @@ impl TotalRecallServer {
                 .map(|content| crate::RolloutMessage {
                     role: "user".to_string(),
                     content,
-                    thinking: None,
-                    tool_calls_summary: Vec::new(),
-                    tool_call_details: Vec::new(),
-                    tool_call_input: None,
-                    tool_call_id: None,
-                    tool_call_name: None,
-                    tool_call_output: None,
-                    timestamp: None,
-                    injected: false,
+                    ..Default::default()
                 })
                 .collect(),
             Err(e) => return Ok(CallToolResult::error(vec![ContentBlock::text(e)])),

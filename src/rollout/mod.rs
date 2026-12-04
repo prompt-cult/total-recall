@@ -49,7 +49,7 @@ pub struct ToolCallDetail {
 }
 
 /// A single message from a rollout, normalized across harness formats.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct RolloutMessage {
     pub role: String,
     pub content: String,
@@ -939,7 +939,7 @@ pub trait RolloutAdapter: Send + Sync {
     fn compaction_window(&self, session_id: &str) -> ReadResult<CompactionWindow> {
         let messages = self.read_session(session_id)?;
         let markers = self.compaction_markers(&messages);
-        Ok(compaction_window_from_markers(&messages, &markers))
+        Ok(compaction_window_from_markers(&markers))
     }
 
     /// Question/answer pairs of a session, chronologically: each question a
@@ -1544,14 +1544,11 @@ pub fn compaction_window_of(messages: &[RolloutMessage]) -> CompactionWindow {
         .filter(|(_, m)| m.injected && m.content.contains("context compaction"))
         .map(|(i, _)| i)
         .collect();
-    compaction_window_from_markers(messages, &markers)
+    compaction_window_from_markers(&markers)
 }
 
 /// The compaction-window fact for an adapter's own marker list.
-pub(crate) fn compaction_window_from_markers(
-    _messages: &[RolloutMessage],
-    markers: &[usize],
-) -> CompactionWindow {
+pub(crate) fn compaction_window_from_markers(markers: &[usize]) -> CompactionWindow {
     match markers.last() {
         Some(&i) => CompactionWindow {
             begins_at_compaction: true,
@@ -1984,15 +1981,8 @@ mod tests {
         RolloutMessage {
             role: "tool".to_string(),
             content: "ok".to_string(),
-            thinking: None,
-            tool_calls_summary: Vec::new(),
-            tool_call_details: Vec::new(),
-            tool_call_input: None,
             tool_call_id: id.map(String::from),
-            tool_call_name: None,
-            tool_call_output: None,
-            timestamp: None,
-            injected: false,
+            ..Default::default()
         }
     }
 

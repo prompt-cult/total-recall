@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use total_recall::RolloutAdapter;
 use total_recall::harness;
 use total_recall::index;
-use total_recall::rollout::{SessionMapScope, derived_entries};
+use total_recall::rollout::{SessionMapScope, SessionProfile, SessionSummary, derived_entries};
 use total_recall::summary_cache;
 use total_recall::todo_history::diff_todo_states;
 
@@ -19,7 +19,6 @@ const BASE_ISO: &str = "2027-01-15T08:00:00Z";
 const DIRECTORY: &str = "/fixture/100%_project";
 const TITLE: &str = "conformance";
 
-#[derive(Clone)]
 enum Step {
     User(Vec<&'static str>),
     Assistant(&'static str),
@@ -32,57 +31,69 @@ enum Step {
     Marker,
 }
 
-fn steps() -> Vec<Step> {
-    let todo_input = |status: &str, second: bool| {
-        let mut todos = vec![json!({"content":"item00: shared task","status":status})];
-        if second {
-            todos.push(json!({"content":"item01: after task","status":"pending"}));
+impl Step {
+    fn tool(id: &'static str, name: &'static str, input: Value, output: &'static str) -> Self {
+        Self::Tool {
+            id,
+            name,
+            input,
+            output,
         }
-        json!({"todos":todos})
-    };
-    let question_input = || {
-        json!({"questions":[{
-            "question":"Which mode?",
-            "header":"Mode",
-            "options":[{"label":"alpha","description":"First mode"}]
-        }]})
-    };
+    }
+}
+
+fn todo_input(status: &str, second: bool) -> Value {
+    let mut todos = vec![json!({"content":"item00: shared task","status":status})];
+    if second {
+        todos.push(json!({"content":"item01: after task","status":"pending"}));
+    }
+    json!({"todos":todos})
+}
+
+fn question_input() -> Value {
+    json!({"questions":[{
+        "question":"Which mode?","header":"Mode",
+        "options":[{"label":"alpha","description":"First mode"}]
+    }]})
+}
+
+fn steps() -> Vec<Step> {
     vec![
         Step::User(vec!["first line", "second line"]),
         Step::Assistant("I will inspect the fixture."),
-        Step::Tool {
-            id: "call-read",
-            name: "read_file",
-            input: json!({"path":"/fixture/input.txt"}),
-            output: "read result",
-        },
-        Step::Tool {
-            id: "call-todo-pre",
-            name: "todowrite",
-            input: todo_input("pending", false),
-            output: "todo saved",
-        },
-        Step::Tool {
-            id: "call-question-pre",
-            name: "question",
-            input: question_input(),
-            output: "answers: [{'question': 'Which mode?', 'answer': 'alpha'}]\ncancelled: False",
-        },
+        Step::tool(
+            "call-read",
+            "read_file",
+            json!({"path":"/fixture/input.txt"}),
+            "read result",
+        ),
+        Step::tool(
+            "call-todo-pre",
+            "todowrite",
+            todo_input("pending", false),
+            "todo saved",
+        ),
+        Step::tool(
+            "call-question-pre",
+            "question",
+            question_input(),
+            "answers: [{'question': 'Which mode?', 'answer': 'alpha'}]\ncancelled: False",
+        ),
         Step::User(vec!["please explain context compaction prose"]),
         Step::Marker,
         Step::User(vec!["after compaction"]),
-        Step::Tool {
-            id: "call-todo-post",
-            name: "todowrite",
-            input: todo_input("completed", true),
-            output: "todo saved",
-        },
-        Step::Tool {
-            id: "call-question-post",
-            name: "question",
-            input: question_input(),
-            output: "answers: [{'question': 'Which mode?', 'answer': 'beta'}]\ncancelled: False",
-        },
+        Step::tool(
+            "call-todo-post",
+            "todowrite",
+            todo_input("completed", true),
+            "todo saved",
+        ),
+        Step::tool(
+            "call-question-post",
+            "question",
+            question_input(),
+            "answers: [{'question': 'Which mode?', 'answer': 'beta'}]\ncancelled: False",
+        ),
         Step::Assistant("done"),
     ]
 }
@@ -151,6 +162,140 @@ fn entry_content(record: &Value) -> String {
     }
 }
 
+fn assert_counts(summary: &SessionSummary, expected: (u64, u64, u64), name: &str) {
+    assert_eq!(
+        (
+            summary.user_count,
+            summary.assistant_count,
+            summary.tool_count
+        ),
+        expected,
+        "{name}: {summary:?}"
+    );
+}
+
+fn assert_profile_counts(profile: &SessionProfile, expected: (u64, u64, u64), name: &str) {
+    assert_eq!(
+        (
+            profile.role_counts.get("user"),
+            profile.role_counts.get("assistant"),
+            profile.role_counts.get("tool"),
+            profile.role_counts.get("system"),
+        ),
+        (
+            Some(&expected.0),
+            Some(&expected.1),
+            Some(&expected.2),
+            None
+        ),
+        "{name}: {profile:?}"
+    );
+}
+
+fn entry_types(entries: &[total_recall::rollout::RolloutEntry]) -> Vec<&str> {
+    entries
+        .iter()
+        .map(|entry| entry.entry_type.as_str())
+        .collect()
+}
+
+fn write_json(path: &Path, value: &Value) {
+    std::fs::write(path, value.to_string()).unwrap();
+}
+
+fn set_age(path: &Path, seconds: u64) {
+    set_mtime(path, SystemTime::now() - Duration::from_secs(seconds));
+}
+
+#[derive(Clone, Copy)]
+struct Decoy {
+    ids: [&'static str; 4],
+    start: &'static str,
+    directory: Option<&'static str>,
+    text: &'static str,
+    age: u64,
+}
+
+fn decoys() -> [Decoy; 2] {
+    [
+        Decoy {
+            ids: [
+                "decoy0002",
+                "decoy0002",
+                "22222222-2222-3333-4444-555555555555",
+                "55555555-2222-3333-4444-555555555555",
+            ],
+            start: "2027-01-16T08:00:00Z",
+            directory: Some("/fixture/100XXproject"),
+            text: "decoy",
+            age: 7200,
+        },
+        Decoy {
+            ids: [
+                "nu11o0003",
+                "nu11o0003",
+                "33333333-2222-3333-4444-555555555555",
+                "66666666-2222-3333-4444-555555555555",
+            ],
+            start: "2027-01-17T08:00:00Z",
+            directory: None,
+            text: "null directory",
+            age: 10800,
+        },
+    ]
+}
+
+const OPENCODE_SCHEMA: &str = "CREATE TABLE session (
+    id text PRIMARY KEY, parent_id text, directory text, title text,
+    time_created integer NOT NULL, time_updated integer NOT NULL);
+CREATE TABLE message (
+    id text PRIMARY KEY, session_id text NOT NULL, time_created integer NOT NULL,
+    time_updated integer NOT NULL, data text NOT NULL);
+CREATE TABLE part (
+    id text PRIMARY KEY, message_id text NOT NULL, session_id text NOT NULL,
+    time_created integer NOT NULL, time_updated integer NOT NULL, data text NOT NULL);";
+
+fn opencode_db(path: &Path) -> Connection {
+    let conn = Connection::open(path).unwrap();
+    conn.execute_batch(OPENCODE_SCHEMA).unwrap();
+    conn
+}
+
+fn insert_message(
+    conn: &Connection,
+    session_id: &str,
+    message_id: &str,
+    time: i64,
+    role: &str,
+    parts: &[Value],
+) {
+    conn.execute(
+        "INSERT INTO message (id, session_id, time_created, time_updated, data)
+         VALUES (?1, ?2, ?3, ?3, ?4)",
+        rusqlite::params![
+            message_id,
+            session_id,
+            time,
+            json!({"role":role,"time":{"created":time}}).to_string()
+        ],
+    )
+    .unwrap();
+    for (part_no, part) in parts.iter().enumerate() {
+        conn.execute(
+            "INSERT INTO part (id, message_id, session_id, time_created, time_updated, data)
+             VALUES (?1, ?2, ?3, ?4, ?4, ?5)",
+            rusqlite::params![
+                format!("part_{message_id}_{part_no}"),
+                message_id,
+                session_id,
+                time,
+                serde_json::to_string(part).unwrap()
+            ],
+        )
+        .unwrap();
+    }
+}
+
 enum Payload {
     File { path: PathBuf, appended: Value },
     OpenCode { db: PathBuf },
@@ -165,6 +310,23 @@ struct Fixture {
 }
 
 impl Fixture {
+    fn file(
+        root: ScratchRoot,
+        adapter: Box<dyn RolloutAdapter>,
+        id: &str,
+        partial: &str,
+        path: PathBuf,
+        appended: Value,
+    ) -> Self {
+        Self {
+            _root: root,
+            adapter,
+            id: id.to_string(),
+            partial: partial.to_string(),
+            payload: Payload::File { path, appended },
+        }
+    }
+
     fn age_target(&self) {
         let old = SystemTime::now() - Duration::from_secs(48 * 3600);
         match &self.payload {
@@ -194,22 +356,14 @@ impl Fixture {
             Payload::OpenCode { db } => {
                 let conn = Connection::open(db).unwrap();
                 let now = now_ms();
-                conn.execute(
-                    "INSERT INTO message (id, session_id, time_created, time_updated, data)
-                     VALUES ('msg_fresh', ?1, ?2, ?2, ?3)",
-                    rusqlite::params![
-                        self.id,
-                        now,
-                        json!({"role":"user","time":{"created":now}}).to_string()
-                    ],
-                )
-                .unwrap();
-                conn.execute(
-                    "INSERT INTO part (id, message_id, session_id, time_created, time_updated, data)
-                     VALUES ('part_fresh', 'msg_fresh', ?1, ?2, ?2, ?3)",
-                    rusqlite::params![self.id, now, json!({"type":"text","text":"freshsearchprobe"}).to_string()],
-                )
-                .unwrap();
+                insert_message(
+                    &conn,
+                    &self.id,
+                    "msg_fresh",
+                    now,
+                    "user",
+                    &[json!({"type":"text","text":"freshsearchprobe"})],
+                );
                 conn.execute(
                     "UPDATE session SET time_updated = ?2 WHERE id = ?1",
                     rusqlite::params![self.id, now],
@@ -227,24 +381,36 @@ fn now_ms() -> i64 {
         .as_millis() as i64
 }
 
+fn pi_adapter(
+    scratch_name: &str,
+    id: &str,
+    records: impl IntoIterator<Item = Value>,
+) -> (ScratchRoot, total_recall::PiAdapter) {
+    let root = common::scratch::scratch(scratch_name);
+    let store = root.join("pi_sessions");
+    let project = store.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    write_jsonl(
+        &project.join(format!("2027-01-15T08-00-00-000Z_{id}.jsonl")),
+        records,
+    );
+    let adapter = total_recall::PiAdapter::with_root(&*store);
+    (root, adapter)
+}
+
 fn vibe_fixture() -> Fixture {
     let root = common::scratch::scratch("conformance_vibe");
     let store = root.join("vibe_sessions");
-    std::fs::create_dir_all(&store).unwrap();
     let id = "session_20270115_080000_c0de0001";
     let dir = store.join(id);
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(
-        dir.join("meta.json"),
-        json!({
-            "title":TITLE,
-            "start_time":BASE_ISO,
-            "end_time":ts(steps().len() - 1),
+    write_json(
+        &dir.join("meta.json"),
+        &json!({
+            "title":TITLE,"start_time":BASE_ISO,"end_time":ts(steps().len() - 1),
             "environment":{"working_directory":DIRECTORY}
-        })
-        .to_string(),
-    )
-    .unwrap();
+        }),
+    );
 
     let mut records = Vec::new();
     for (i, step) in steps().into_iter().enumerate() {
@@ -264,10 +430,8 @@ fn vibe_fixture() -> Fixture {
             } => {
                 records.push(json!({
                     "role":"assistant","content":"","timestamp":timestamp,"injected":false,
-                    "tool_calls":[{
-                        "id":id,"type":"function",
-                        "function":{"name":name,"arguments":serde_json::to_string(&input).unwrap()}
-                    }]
+                    "tool_calls":[{"id":id,"type":"function",
+                        "function":{"name":name,"arguments":serde_json::to_string(&input).unwrap()}}]
                 }));
                 let mut result = json!({
                     "role":"tool","content":output,"timestamp":timestamp,"injected":false,
@@ -287,68 +451,39 @@ fn vibe_fixture() -> Fixture {
     }
     let payload = dir.join("messages.jsonl");
     write_jsonl(&payload, records);
+    set_age(&payload, 3600);
 
-    for (suffix, start, text, directory) in [
-        (
-            "decoy0002",
-            "2027-01-16T08:00:00Z",
-            "decoy",
-            Some("/fixture/100XXproject"),
-        ),
-        ("nu11o0003", "2027-01-17T08:00:00Z", "null directory", None),
-    ] {
-        let other = store.join(format!("session_20270115_080000_{suffix}"));
+    for decoy in decoys() {
+        let other = store.join(format!("session_20270115_080000_{}", decoy.ids[0]));
         std::fs::create_dir_all(&other).unwrap();
-        let mut meta = json!({"title":suffix,"start_time":start,"end_time":start});
-        if let Some(directory) = directory {
+        let mut meta =
+            json!({"title":decoy.ids[0],"start_time":decoy.start,"end_time":decoy.start});
+        if let Some(directory) = decoy.directory {
             meta["environment"] = json!({"working_directory":directory});
         }
-        std::fs::write(other.join("meta.json"), meta.to_string()).unwrap();
+        write_json(&other.join("meta.json"), &meta);
+        let path = other.join("messages.jsonl");
         write_jsonl(
-            &other.join("messages.jsonl"),
-            [json!({"role":"user","content":text,"injected":false})],
+            &path,
+            [json!({"role":"user","content":decoy.text,"injected":false})],
         );
+        set_age(&path, decoy.age);
     }
 
-    let now = SystemTime::now();
-    set_mtime(&payload, now - Duration::from_secs(3600));
-    set_mtime(
-        &store.join("session_20270115_080000_decoy0002/messages.jsonl"),
-        now - Duration::from_secs(7200),
-    );
-    set_mtime(
-        &store.join("session_20270115_080000_nu11o0003/messages.jsonl"),
-        now - Duration::from_secs(10800),
-    );
-
-    Fixture {
-        adapter: Box::new(total_recall::VibeAdapter::with_root(&*store)),
-        id: id.to_string(),
-        partial: "c0de0001".to_string(),
-        payload: Payload::File {
-            path: payload,
-            appended: json!({"role":"user","content":"freshsearchprobe","injected":false}),
-        },
-        _root: root,
-    }
+    Fixture::file(
+        root,
+        Box::new(total_recall::VibeAdapter::with_root(&*store)),
+        id,
+        "c0de0001",
+        payload,
+        json!({"role":"user","content":"freshsearchprobe","injected":false}),
+    )
 }
 
 fn opencode_fixture() -> Fixture {
     let root = common::scratch::scratch("conformance_opencode");
     let db = root.join("opencode.db");
-    let conn = Connection::open(&db).unwrap();
-    conn.execute_batch(
-        "CREATE TABLE session (
-            id text PRIMARY KEY, parent_id text, directory text, title text,
-            time_created integer NOT NULL, time_updated integer NOT NULL);
-         CREATE TABLE message (
-            id text PRIMARY KEY, session_id text NOT NULL, time_created integer NOT NULL,
-            time_updated integer NOT NULL, data text NOT NULL);
-         CREATE TABLE part (
-            id text PRIMARY KEY, message_id text NOT NULL, session_id text NOT NULL,
-            time_created integer NOT NULL, time_updated integer NOT NULL, data text NOT NULL);",
-    )
-    .unwrap();
+    let conn = opencode_db(&db);
     let id = "ses_conformance0001";
     let now = now_ms();
     conn.execute(
@@ -357,27 +492,22 @@ fn opencode_fixture() -> Fixture {
         rusqlite::params![id, DIRECTORY, TITLE, BASE_MS, now - 3_600_000],
     )
     .unwrap();
-    for (suffix, directory, start, updated) in [
-        (
-            "decoy0002",
-            Some("/fixture/100XXproject"),
-            BASE_MS + 86_400_000,
-            now - 7_200_000,
-        ),
-        ("nu11o0003", None, BASE_MS + 172_800_000, now - 10_800_000),
-    ] {
+    for (index, decoy) in decoys().into_iter().enumerate() {
         conn.execute(
             "INSERT INTO session (id, parent_id, directory, title, time_created, time_updated)
              VALUES (?1, NULL, ?2, ?3, ?4, ?5)",
-            rusqlite::params![format!("ses_{suffix}"), directory, suffix, start, updated],
+            rusqlite::params![
+                format!("ses_{}", decoy.ids[1]),
+                decoy.directory,
+                decoy.ids[1],
+                BASE_MS + (index as i64 + 1) * 86_400_000,
+                now - (decoy.age * 1000) as i64
+            ],
         )
         .unwrap();
     }
 
-    let mut message_no = 0usize;
     for (i, step) in steps().into_iter().enumerate() {
-        message_no += 1;
-        let mid = format!("msg_{message_no}");
         let time = ms(i);
         let (role, parts) = match step {
             Step::User(texts) => (
@@ -400,38 +530,12 @@ fn opencode_fixture() -> Fixture {
                 }
                 (
                     "assistant",
-                    vec![json!({
-                        "type":"tool","tool":name,"callID":id,"state":state
-                    })],
+                    vec![json!({"type":"tool","tool":name,"callID":id,"state":state})],
                 )
             }
             Step::Marker => ("user", vec![json!({"type":"compaction"})]),
         };
-        conn.execute(
-            "INSERT INTO message (id, session_id, time_created, time_updated, data)
-             VALUES (?1, ?2, ?3, ?3, ?4)",
-            rusqlite::params![
-                mid,
-                id,
-                time,
-                json!({"role":role,"time":{"created":time}}).to_string()
-            ],
-        )
-        .unwrap();
-        for (part_no, part) in parts.into_iter().enumerate() {
-            conn.execute(
-                "INSERT INTO part (id, message_id, session_id, time_created, time_updated, data)
-                 VALUES (?1, ?2, ?3, ?4, ?4, ?5)",
-                rusqlite::params![
-                    format!("part_{message_no}_{part_no}"),
-                    mid,
-                    id,
-                    time,
-                    serde_json::to_string(&part).unwrap()
-                ],
-            )
-            .unwrap();
-        }
+        insert_message(&conn, id, &format!("msg_{i}"), time, role, &parts);
     }
     drop(conn);
 
@@ -486,51 +590,30 @@ fn codex_fixture() -> Fixture {
     }
     write_jsonl(&path, records);
 
-    for (suffix, start, cwd) in [
-        (
-            "22222222-2222-3333-4444-555555555555",
-            "2027-01-16T08:00:00Z",
-            Some("/fixture/100XXproject"),
-        ),
-        (
-            "33333333-2222-3333-4444-555555555555",
-            "2027-01-17T08:00:00Z",
-            None,
-        ),
-    ] {
-        let other = day.join(format!("rollout-2027-01-15T08-00-00-{suffix}.jsonl"));
+    set_age(&path, 3600);
+    for decoy in decoys() {
+        let id = decoy.ids[2];
+        let other = day.join(format!("rollout-2027-01-15T08-00-00-{id}.jsonl"));
         let mut meta =
-            json!({"type":"session_meta","timestamp":start,"payload":{"session_id":suffix}});
-        if let Some(cwd) = cwd {
+            json!({"type":"session_meta","timestamp":decoy.start,"payload":{"session_id":id}});
+        if let Some(cwd) = decoy.directory {
             meta["payload"]["cwd"] = json!(cwd);
         }
         write_jsonl(&other, [meta]);
+        set_age(&other, decoy.age);
     }
 
-    let now = SystemTime::now();
-    set_mtime(&path, now - Duration::from_secs(3600));
-    set_mtime(
-        &day.join("rollout-2027-01-15T08-00-00-22222222-2222-3333-4444-555555555555.jsonl"),
-        now - Duration::from_secs(7200),
-    );
-    set_mtime(
-        &day.join("rollout-2027-01-15T08-00-00-33333333-2222-3333-4444-555555555555.jsonl"),
-        now - Duration::from_secs(10800),
-    );
-
-    Fixture {
-        adapter: Box::new(total_recall::CodexAdapter::with_root(&*store)),
-        id: id.to_string(),
-        partial: "11111111".to_string(),
-        payload: Payload::File {
-            path,
-            appended: json!({
-                "type":"response_item","timestamp":"2027-01-15T08:20:00Z",
-                "payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"freshsearchprobe"}]}
-            }),
-        },
-        _root: root,
-    }
+    Fixture::file(
+        root,
+        Box::new(total_recall::CodexAdapter::with_root(&*store)),
+        id,
+        "11111111",
+        path,
+        json!({
+            "type":"response_item","timestamp":"2027-01-15T08:20:00Z",
+            "payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"freshsearchprobe"}]}
+        }),
+    )
 }
 
 fn pi_fixture() -> Fixture {
@@ -580,50 +663,29 @@ fn pi_fixture() -> Fixture {
     }
     write_jsonl(&path, records);
 
-    for (suffix, start, cwd) in [
-        (
-            "55555555-2222-3333-4444-555555555555",
-            "2027-01-16T08:00:00Z",
-            Some("/fixture/100XXproject"),
-        ),
-        (
-            "66666666-2222-3333-4444-555555555555",
-            "2027-01-17T08:00:00Z",
-            None,
-        ),
-    ] {
-        let other = project.join(format!("2027-01-15T08-00-00-000Z_{suffix}.jsonl"));
-        let mut meta = json!({"type":"session","version":3,"id":suffix,"timestamp":start});
-        if let Some(cwd) = cwd {
+    set_age(&path, 3600);
+    for decoy in decoys() {
+        let id = decoy.ids[3];
+        let other = project.join(format!("2027-01-15T08-00-00-000Z_{id}.jsonl"));
+        let mut meta = json!({"type":"session","version":3,"id":id,"timestamp":decoy.start});
+        if let Some(cwd) = decoy.directory {
             meta["cwd"] = json!(cwd);
         }
         write_jsonl(&other, [meta]);
+        set_age(&other, decoy.age);
     }
 
-    let now = SystemTime::now();
-    set_mtime(&path, now - Duration::from_secs(3600));
-    set_mtime(
-        &project.join("2027-01-15T08-00-00-000Z_55555555-2222-3333-4444-555555555555.jsonl"),
-        now - Duration::from_secs(7200),
-    );
-    set_mtime(
-        &project.join("2027-01-15T08-00-00-000Z_66666666-2222-3333-4444-555555555555.jsonl"),
-        now - Duration::from_secs(10800),
-    );
-
-    Fixture {
-        adapter: Box::new(total_recall::PiAdapter::with_root(&*store)),
-        id: id.to_string(),
-        partial: "44444444".to_string(),
-        payload: Payload::File {
-            path,
-            appended: json!({
-                "type":"message","timestamp":"2027-01-15T08:20:00Z",
-                "message":{"role":"user","content":[{"type":"text","text":"freshsearchprobe"}]}
-            }),
-        },
-        _root: root,
-    }
+    Fixture::file(
+        root,
+        Box::new(total_recall::PiAdapter::with_root(&*store)),
+        id,
+        "44444444",
+        path,
+        json!({
+            "type":"message","timestamp":"2027-01-15T08:20:00Z",
+            "message":{"role":"user","content":[{"type":"text","text":"freshsearchprobe"}]}
+        }),
+    )
 }
 
 type FixtureFactory = (&'static str, fn() -> Fixture);
@@ -654,56 +716,24 @@ fn listing_profile_and_extraction_conform() {
         let summary = &listing.sessions[0];
         assert_eq!(summary.title, TITLE, "{name}");
         assert_eq!(summary.directory.as_deref(), Some(DIRECTORY), "{name}");
-        assert_eq!(
-            (
-                summary.user_count,
-                summary.assistant_count,
-                summary.tool_count
-            ),
-            (3, 7, 5),
-            "{name}: {summary:?}"
-        );
+        assert_counts(summary, (3, 7, 5), name);
         assert!(summary.has_compaction, "{name}: {summary:?}");
 
         let profile = adapter.profile_session(&fixture.partial).unwrap();
         assert_eq!(profile.session_id, fixture.id, "{name}: {profile:?}");
+        assert_profile_counts(&profile, (3, 7, 5), name);
         assert_eq!(
-            profile.role_counts.get("user"),
-            Some(&3),
-            "{name}: {profile:?}"
-        );
-        assert_eq!(
-            profile.role_counts.get("assistant"),
-            Some(&7),
-            "{name}: {profile:?}"
-        );
-        assert_eq!(
-            profile.role_counts.get("tool"),
-            Some(&5),
-            "{name}: {profile:?}"
-        );
-        assert_eq!(
-            profile.role_counts.get("system"),
-            None,
-            "{name}: {profile:?}"
-        );
-        assert_eq!(
-            profile.first_ts.as_deref(),
-            Some(BASE_ISO),
-            "{name}: {profile:?}"
-        );
-        assert_eq!(
-            profile.last_ts.as_deref(),
-            Some(ts(steps().len() - 1).as_str()),
+            (profile.first_ts.as_deref(), profile.last_ts.as_deref()),
+            (Some(BASE_ISO), Some(ts(steps().len() - 1).as_str())),
             "{name}: {profile:?}"
         );
 
         assert_eq!(
             adapter.extract_user_messages(&fixture.partial).unwrap(),
-            vec![
-                "first line\nsecond line".to_string(),
-                "please explain context compaction prose".to_string(),
-                "after compaction".to_string(),
+            [
+                "first line\nsecond line",
+                "please explain context compaction prose",
+                "after compaction",
             ],
             "{name}"
         );
@@ -718,40 +748,28 @@ fn typed_entries_and_tool_identity_conform() {
         let entries = adapter
             .read_session_entries(&fixture.partial, true, false)
             .unwrap();
-        let types: Vec<&str> = entries.iter().map(|e| e.entry_type.as_str()).collect();
         assert_eq!(
-            types,
-            vec![
-                "user",
-                "assistant",
-                "assistant",
-                "tool",
-                "assistant",
-                "tool",
-                "assistant",
-                "tool",
-                "user",
-                "user",
-                "assistant",
-                "tool",
-                "assistant",
-                "tool",
-                "assistant",
-            ],
+            entry_types(&entries),
+            "user assistant assistant tool assistant tool assistant tool user user assistant tool assistant tool assistant"
+                .split_whitespace()
+                .collect::<Vec<_>>(),
             "{name}: {entries:?}"
         );
         let read = entries
             .iter()
             .find(|e| e.entry_type == "tool" && e.record["content"] == "read result")
             .unwrap();
-        assert_eq!(read.record["tool_call_id"], "call-read", "{name}: {read:?}");
         assert_eq!(
-            read.record["tool_call_name"], "read_file",
-            "{name}: {read:?}"
-        );
-        assert_eq!(
-            read.record["tool_call_input"],
-            json!({"path":"/fixture/input.txt"}),
+            (
+                &read.record["tool_call_id"],
+                &read.record["tool_call_name"],
+                &read.record["tool_call_input"],
+            ),
+            (
+                &json!("call-read"),
+                &json!("read_file"),
+                &json!({"path":"/fixture/input.txt"})
+            ),
             "{name}: {read:?}"
         );
         assert!(
@@ -858,14 +876,19 @@ async fn cache_identity_is_canonical() {
     }
 }
 
+fn untimestamped_messages(fixture: &Fixture) -> Vec<total_recall::RolloutMessage> {
+    let mut messages = fixture.adapter.read_session_mmap(&fixture.id).unwrap();
+    for message in &mut messages {
+        message.timestamp = None;
+    }
+    messages
+}
+
 #[test]
 fn untimestamped_summary_blocks_are_allowed() {
     let fixture = vibe_fixture();
     let adapter = fixture.adapter.as_ref();
-    let mut messages = adapter.read_session_mmap(&fixture.id).unwrap();
-    for message in &mut messages {
-        message.timestamp = None;
-    }
+    let messages = untimestamped_messages(&fixture);
     let root = adapter.shadow_index_root();
     let block =
         summary_cache::append_block(&root, &fixture.id, 1, &messages, "untimestamped").unwrap();
@@ -928,11 +951,7 @@ fn directory_filter_is_literal_and_null_passes() {
             "pi" => "66666666-2222-3333-4444-555555555555",
             _ => unreachable!(),
         };
-        assert_eq!(
-            ids,
-            vec![fixture.id.as_str(), null_id],
-            "{name}: {listing:?}"
-        );
+        assert_eq!(ids, [fixture.id.as_str(), null_id], "{name}: {listing:?}");
         let selected = index::select_sessions(adapter, &[], 0, Some("100%_"));
         assert_eq!(selected.0.len(), 2, "{name}: {:?}", selected.0);
         assert_eq!(selected.0[0].session_id, fixture.id, "{name}");
@@ -975,14 +994,10 @@ fn scoped_window_selection_uses_payload_recency() {
 
 #[test]
 fn parallel_tool_results_pair_by_stable_id() {
-    let root = common::scratch::scratch("conformance_parallel_ids");
-    let store = root.join("pi_sessions");
-    let project = store.join("project");
-    std::fs::create_dir_all(&project).unwrap();
     let id = "77777777-2222-3333-4444-555555555555";
-    let path = project.join(format!("2027-01-15T08-00-00-000Z_{id}.jsonl"));
-    write_jsonl(
-        &path,
+    let (_root, adapter) = pi_adapter(
+        "conformance_parallel_ids",
+        id,
         [
             json!({"type":"session","version":3,"id":id,"timestamp":BASE_ISO,"cwd":"/fixture"}),
             json!({"type":"message","timestamp":BASE_ISO,"message":{"role":"assistant","content":[
@@ -993,7 +1008,6 @@ fn parallel_tool_results_pair_by_stable_id() {
             json!({"type":"message","timestamp":BASE_ISO,"message":{"role":"toolResult","toolCallId":"call-a","toolName":"read_file","content":[{"type":"text","text":"result a"}]}}),
         ],
     );
-    let adapter = total_recall::PiAdapter::with_root(&*store);
     let entries = adapter.read_session_entries(id, true, false).unwrap();
     let tools: Vec<_> = entries
         .iter()
@@ -1008,14 +1022,10 @@ fn parallel_tool_results_pair_by_stable_id() {
 
 #[test]
 fn mismatched_tool_result_id_does_not_borrow_another_calls_input() {
-    let root = common::scratch::scratch("conformance_mismatched_tool_id");
-    let store = root.join("pi_sessions");
-    let project = store.join("project");
-    std::fs::create_dir_all(&project).unwrap();
     let id = "77777777-2222-3333-4444-555555555556";
-    let path = project.join(format!("2027-01-15T08-00-00-000Z_{id}.jsonl"));
-    write_jsonl(
-        &path,
+    let (_root, adapter) = pi_adapter(
+        "conformance_mismatched_tool_id",
+        id,
         [
             json!({"type":"session","version":3,"id":id,"timestamp":BASE_ISO,"cwd":"/fixture"}),
             json!({"type":"message","timestamp":BASE_ISO,"message":{"role":"assistant","content":[
@@ -1024,7 +1034,6 @@ fn mismatched_tool_result_id_does_not_borrow_another_calls_input() {
             json!({"type":"message","timestamp":BASE_ISO,"message":{"role":"toolResult","toolCallId":"call-x","toolName":"read_file","content":[{"type":"text","text":"unmatched result"}]}}),
         ],
     );
-    let adapter = total_recall::PiAdapter::with_root(&*store);
     let messages = adapter.read_session(id).unwrap();
     assert_eq!(messages[1].tool_call_id.as_deref(), Some("call-x"));
     assert_eq!(messages[1].tool_call_input, None, "{messages:?}");
@@ -1042,91 +1051,38 @@ fn mismatched_tool_result_id_does_not_borrow_another_calls_input() {
 fn opencode_source_message_aggregation_matches_listing_profile_and_extraction() {
     let root = common::scratch::scratch("conformance_opencode_multipart");
     let db = root.join("opencode.db");
-    let conn = Connection::open(&db).unwrap();
-    conn.execute_batch(
-        "CREATE TABLE session (
-            id TEXT PRIMARY KEY, title TEXT, parent_id TEXT, directory TEXT,
-            time_created INTEGER, time_updated INTEGER
-         );
-         CREATE TABLE message (
-            id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER,
-            time_updated INTEGER, data TEXT
-         );
-         CREATE TABLE part (
-            id TEXT PRIMARY KEY, message_id TEXT, session_id TEXT,
-            time_created INTEGER, time_updated INTEGER, data TEXT
-         );",
-    )
-    .unwrap();
+    let conn = opencode_db(&db);
     let session_id = "ses_multipart";
     conn.execute(
-        "INSERT INTO session VALUES (?1, 'multipart', NULL, ?2, ?3, ?3)",
+        "INSERT INTO session (id, parent_id, directory, title, time_created, time_updated)
+         VALUES (?1, NULL, ?2, 'multipart', ?3, ?3)",
         rusqlite::params![session_id, DIRECTORY, BASE_MS],
     )
     .unwrap();
-    conn.execute(
-        "INSERT INTO message VALUES ('msg_user', ?1, ?2, ?2, ?3)",
-        rusqlite::params![
-            session_id,
-            BASE_MS,
-            json!({"role":"user","time":{"created":BASE_MS}}).to_string()
-        ],
-    )
-    .unwrap();
-    conn.execute(
-        "INSERT INTO message VALUES ('msg_assistant', ?1, ?2, ?2, ?3)",
-        rusqlite::params![
-            session_id,
-            BASE_MS + 1000,
-            json!({"role":"assistant","time":{"created":BASE_MS + 1000}}).to_string()
-        ],
-    )
-    .unwrap();
-    let parts = [
-        (
-            "part_user_a",
-            "msg_user",
-            BASE_MS,
+    insert_message(
+        &conn,
+        session_id,
+        "msg_user",
+        BASE_MS,
+        "user",
+        &[
             json!({"type":"text","text":"first"}),
-        ),
-        (
-            "part_user_b",
-            "msg_user",
-            BASE_MS + 1,
             json!({"type":"text","text":"second"}),
-        ),
-        (
-            "part_asst_text",
-            "msg_assistant",
-            BASE_MS + 1000,
+        ],
+    );
+    insert_message(
+        &conn,
+        session_id,
+        "msg_assistant",
+        BASE_MS + 1000,
+        "assistant",
+        &[
             json!({"type":"text","text":"answer"}),
-        ),
-        (
-            "part_asst_reasoning",
-            "msg_assistant",
-            BASE_MS + 1001,
             json!({"type":"reasoning","text":"reason"}),
-        ),
-        (
-            "part_asst_tool_a",
-            "msg_assistant",
-            BASE_MS + 1002,
             json!({"type":"tool","tool":"read_file","callID":"call-a","state":{"input":{"path":"a"},"output":"result a"}}),
-        ),
-        (
-            "part_asst_tool_b",
-            "msg_assistant",
-            BASE_MS + 1003,
             json!({"type":"tool","tool":"read_file","callID":"call-b","state":{"input":{"path":"b"},"output":"result b"}}),
-        ),
-    ];
-    for (id, message_id, time, data) in parts {
-        conn.execute(
-            "INSERT INTO part VALUES (?1, ?2, ?3, ?4, ?4, ?5)",
-            rusqlite::params![id, message_id, session_id, time, data.to_string()],
-        )
-        .unwrap();
-    }
+        ],
+    );
     drop(conn);
 
     let adapter = total_recall::rollout::opencode::OpenCodeAdapter::with_root(&db);
@@ -1159,34 +1115,16 @@ fn opencode_source_message_aggregation_matches_listing_profile_and_extraction() 
             .next()
             .unwrap(),
     ] {
-        assert_eq!(
-            (
-                summary.user_count,
-                summary.assistant_count,
-                summary.tool_count
-            ),
-            (1, 1, 2),
-            "{summary:?}"
-        );
+        assert_counts(&summary, (1, 1, 2), "opencode multipart");
     }
     let profile = adapter.profile_session(session_id).unwrap();
-    assert_eq!(profile.role_counts.get("user"), Some(&1), "{profile:?}");
-    assert_eq!(
-        profile.role_counts.get("assistant"),
-        Some(&1),
-        "{profile:?}"
-    );
-    assert_eq!(profile.role_counts.get("tool"), Some(&2), "{profile:?}");
+    assert_profile_counts(&profile, (1, 1, 2), "opencode multipart");
 
     let entries = adapter
         .read_session_entries(session_id, true, false)
         .unwrap();
-    let types: Vec<&str> = entries
-        .iter()
-        .map(|entry| entry.entry_type.as_str())
-        .collect();
     assert_eq!(
-        types,
+        entry_types(&entries),
         ["user", "assistant", "thinking", "tool", "tool"],
         "{entries:?}"
     );
@@ -1234,16 +1172,13 @@ fn unified_vibe_preserves_thinking_qa_todos_and_chunk_freshness() {
     let id = "88888888-2222-3333-4444-555555555555";
     let dir = store.join("unified").join(id);
     std::fs::create_dir_all(dir.join("chunks")).unwrap();
-    std::fs::write(
-        dir.join("meta.json"),
-        json!({"title":TITLE,"start_time":BASE_ISO,"end_time":BASE_ISO,
-            "environment":{"working_directory":DIRECTORY}})
-        .to_string(),
-    )
-    .unwrap();
-    let question_input = json!({"questions":[{"question":"Which mode?","header":"Mode",
-        "options":[{"label":"alpha","description":"First mode"}]}]});
-    let todo_input = json!({"todos":[{"content":"item00: unified task","status":"pending"}]});
+    write_json(
+        &dir.join("meta.json"),
+        &json!({"title":TITLE,"start_time":BASE_ISO,"end_time":BASE_ISO,
+            "environment":{"working_directory":DIRECTORY}}),
+    );
+    let question = question_input();
+    let todo = json!({"todos":[{"content":"item00: unified task","status":"pending"}]});
     let old_chunk = dir.join("chunks").join("aaa.json");
     let new_chunk = dir.join("chunks").join("bbb.json");
     let live_ms = now_ms() - 10_800_000;
@@ -1260,24 +1195,24 @@ fn unified_vibe_preserves_thinking_qa_todos_and_chunk_freshness() {
             json!({"type":"message","role":"assistant","source":"harness","id":"a1",
             "createdAt":live_ms + 1000,"content":[
                 {"type":"reasoning","text":"unified reasoning"},
-                {"type":"tool_call","id":"q1","name":"question","arguments":question_input}
+                {"type":"tool_call","id":"q1","name":"question","arguments":question}
             ]}),
             json!({"type":"effect","id":"e1","createdAt":live_ms + 2000,
-                "detail":{"toolName":"question","toolCallId":"q1","input":question_input},
+                "detail":{"toolName":"question","toolCallId":"q1","input":question},
                 "state":{"output":{"answers":[{"question":"Which mode?","answer":"alpha"}]}}}),
             json!({"type":"message","role":"assistant","source":"harness","id":"a2",
             "createdAt":live_ms + 3000,"content":[
-                {"type":"tool_call","id":"t1","name":"todowrite","arguments":todo_input}
+                {"type":"tool_call","id":"t1","name":"todowrite","arguments":todo}
             ]}),
             json!({"type":"effect","id":"e2","createdAt":live_ms + 4000,
-                "detail":{"toolName":"todowrite","toolCallId":"t1","input":todo_input},
+                "detail":{"toolName":"todowrite","toolCallId":"t1","input":todo},
                 "state":{"output":{"content":[{"type":"text","text":"saved"}]}}}),
             json!({"source":"injection","message":{"role":"user","content":"context compaction"}}),
         ],
     );
     let now = SystemTime::now();
-    set_mtime(&old_chunk, now - Duration::from_secs(7200));
-    set_mtime(&new_chunk, now - Duration::from_secs(3600));
+    set_age(&old_chunk, 7200);
+    set_age(&new_chunk, 3600);
     let adapter = total_recall::VibeAdapter::with_root(&*store);
     let expected_stamp = (now - Duration::from_secs(3600))
         .duration_since(SystemTime::UNIX_EPOCH)
@@ -1322,11 +1257,10 @@ fn vibe_canonical_resolution_follows_dedupe_aliases() {
         let dir = store.join(name);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("messages.jsonl"), body).unwrap();
-        std::fs::write(
-            dir.join("meta.json"),
-            json!({"title":name,"start_time":start,"end_time":start}).to_string(),
-        )
-        .unwrap();
+        write_json(
+            &dir.join("meta.json"),
+            &json!({"title":name,"start_time":start,"end_time":start}),
+        );
     }
     let adapter = total_recall::VibeAdapter::with_root(&*store);
     let canonical = adapter.resolve_canonical_id("aaa11111").unwrap();
@@ -1345,10 +1279,7 @@ fn vibe_canonical_resolution_follows_dedupe_aliases() {
 async fn untimestamped_covered_cache_is_served_without_an_llm_call() {
     let fixture = vibe_fixture();
     let adapter = fixture.adapter.as_ref();
-    let mut messages = adapter.read_session_mmap(&fixture.id).unwrap();
-    for message in &mut messages {
-        message.timestamp = None;
-    }
+    let messages = untimestamped_messages(&fixture);
     let root = adapter.shadow_index_root();
     summary_cache::append_block(&root, &fixture.id, 1, &messages, "untimestamped cached").unwrap();
     let outcome = summary_cache::summarise_from_sections(

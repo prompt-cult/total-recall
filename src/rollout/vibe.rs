@@ -893,17 +893,6 @@ impl RolloutAdapter for VibeAdapter {
         Ok(slice_from_markers(messages, &markers))
     }
 
-    /// Both Vibe layouts mark compaction with an injected continuation
-    /// message. Prose that quotes the marker text never creates a boundary.
-    fn compaction_markers(&self, messages: &[RolloutMessage]) -> Vec<usize> {
-        messages
-            .iter()
-            .enumerate()
-            .filter(|(_, m)| m.injected && m.content.contains("context compaction"))
-            .map(|(i, _)| i)
-            .collect()
-    }
-
     fn profile_session_opts(&self, session_id: &str, cache: bool) -> ReadResult<SessionProfile> {
         if self.unified_session_dir(session_id).is_some() {
             return self.profile_unified(session_id, cache);

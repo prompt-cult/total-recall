@@ -128,15 +128,9 @@ fn record_to_message(record: &serde_json::Value) -> Option<RolloutMessage> {
         return Some(RolloutMessage {
             role: "user".to_string(),
             content: "context compaction".to_string(),
-            thinking: None,
-            tool_calls_summary: Vec::new(),
-            tool_call_details: Vec::new(),
-            tool_call_input: None,
-            tool_call_id: None,
-            tool_call_name: None,
-            tool_call_output: None,
             timestamp,
             injected: true,
+            ..Default::default()
         });
     }
     let (normalized_role, content, thinking, tool_call_details, tool_calls_summary) = match role {
@@ -177,7 +171,6 @@ fn record_to_message(record: &serde_json::Value) -> Option<RolloutMessage> {
         thinking,
         tool_calls_summary,
         tool_call_details,
-        tool_call_input: None,
         tool_call_id: if role == "toolResult" {
             inner
                 .get("toolCallId")
@@ -201,6 +194,7 @@ fn record_to_message(record: &serde_json::Value) -> Option<RolloutMessage> {
         },
         timestamp,
         injected,
+        ..Default::default()
     })
 }
 
@@ -532,18 +526,6 @@ impl RolloutAdapter for PiAdapter {
         let messages = self.read_session_mmap(session_id)?;
         let markers = self.compaction_markers(&messages);
         Ok(slice_from_markers(messages, &markers))
-    }
-
-    /// Pi has no separate compaction record in the observed format. Only an
-    /// explicitly injected continuation marker is a boundary; user prose that
-    /// quotes the phrase is not.
-    fn compaction_markers(&self, messages: &[RolloutMessage]) -> Vec<usize> {
-        messages
-            .iter()
-            .enumerate()
-            .filter(|(_, m)| m.injected && m.content.contains("context compaction"))
-            .map(|(i, _)| i)
-            .collect()
     }
 
     fn profile_session_opts(&self, session_id: &str, cache: bool) -> ReadResult<SessionProfile> {

@@ -381,15 +381,9 @@ fn flush_source_segment(
                     RolloutMessage {
                         role: role.to_string(),
                         content: text.to_string(),
-                        thinking: None,
-                        tool_calls_summary: Vec::new(),
-                        tool_call_details: Vec::new(),
-                        tool_call_input: None,
-                        tool_call_id: None,
-                        tool_call_name: None,
-                        tool_call_output: None,
                         timestamp: Some(timestamp.to_string()),
                         injected: true,
+                        ..Default::default()
                     },
                 ));
             }
@@ -436,12 +430,8 @@ fn flush_source_segment(
             thinking: (!thinking.is_empty()).then_some(thinking.join("\n")),
             tool_calls_summary: summaries,
             tool_call_details: details,
-            tool_call_input: None,
-            tool_call_id: None,
-            tool_call_name: None,
-            tool_call_output: None,
             timestamp: Some(timestamp.to_string()),
-            injected: false,
+            ..Default::default()
         });
         for (position, event) in &events {
             if *position >= first_real_part {
@@ -451,6 +441,14 @@ fn flush_source_segment(
     } else {
         messages.extend(events.into_iter().map(|(_, event)| event));
     }
+}
+
+fn tool_call_id(part: &Value) -> Option<String> {
+    part.get("callID")
+        .or_else(|| part.get("callId"))
+        .or_else(|| part.get("id"))
+        .and_then(Value::as_str)
+        .map(String::from)
 }
 
 fn tool_call_from_part(part: &Value) -> (String, ToolCallDetail) {
@@ -463,16 +461,10 @@ fn tool_call_from_part(part: &Value) -> (String, ToolCallDetail) {
     let input = state.get("input").cloned().unwrap_or(Value::Null);
     let args = serde_json::to_string(&input).unwrap_or_else(|_| "{}".to_string());
     let summary = summarize_tool_call(&tool, &args);
-    let id = part
-        .get("callID")
-        .or_else(|| part.get("callId"))
-        .or_else(|| part.get("id"))
-        .and_then(Value::as_str)
-        .map(String::from);
     (
         summary,
         ToolCallDetail {
-            id,
+            id: tool_call_id(part),
             name: tool,
             input,
         },
@@ -486,18 +478,10 @@ fn tool_result_from_part(part: &Value, timestamp: &str) -> Option<RolloutMessage
         .unwrap_or("?")
         .to_string();
     let state = part.get("state").cloned().unwrap_or(Value::Null);
-    let call_id = part
-        .get("callID")
-        .or_else(|| part.get("callId"))
-        .or_else(|| part.get("id"))
-        .and_then(Value::as_str)
-        .map(String::from);
+    let call_id = tool_call_id(part);
     Some(RolloutMessage {
         role: "tool".to_string(),
         content: render_tool_state_content(&state),
-        thinking: None,
-        tool_calls_summary: Vec::new(),
-        tool_call_details: Vec::new(),
         tool_call_input: state.get("input").cloned(),
         tool_call_id: call_id,
         tool_call_name: Some(tool),
@@ -507,7 +491,7 @@ fn tool_result_from_part(part: &Value, timestamp: &str) -> Option<RolloutMessage
             .or_else(|| state.get("metadata"))
             .cloned(),
         timestamp: Some(timestamp.to_string()),
-        injected: false,
+        ..Default::default()
     })
 }
 
@@ -515,15 +499,9 @@ fn compaction_message(timestamp: &str) -> RolloutMessage {
     RolloutMessage {
         role: "user".to_string(),
         content: "context compaction".to_string(),
-        thinking: None,
-        tool_calls_summary: Vec::new(),
-        tool_call_details: Vec::new(),
-        tool_call_input: None,
-        tool_call_id: None,
-        tool_call_name: None,
-        tool_call_output: None,
         timestamp: Some(timestamp.to_string()),
         injected: true,
+        ..Default::default()
     }
 }
 

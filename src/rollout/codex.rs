@@ -556,17 +556,6 @@ impl RolloutAdapter for CodexAdapter {
         Ok(slice_from_markers(messages, &markers))
     }
 
-    /// The typed `compacted` record replays as an injected marker message;
-    /// only those count as boundaries — prose never can.
-    fn compaction_markers(&self, messages: &[RolloutMessage]) -> Vec<usize> {
-        messages
-            .iter()
-            .enumerate()
-            .filter(|(_, m)| m.injected && m.content.contains("context compaction"))
-            .map(|(i, _)| i)
-            .collect()
-    }
-
     fn profile_session_opts(&self, session_id: &str, cache: bool) -> ReadResult<SessionProfile> {
         let canonical = self
             .resolve_canonical_id(session_id)
