@@ -1,8 +1,12 @@
 # total-recall
 
+Session history mined as long-term memory with backend and skills for multiple harnesses.
+
 Query the session history your coding agents already store. `total-recall` runs
 as an MCP server or a CLI and exposes the same feature surface across Mistral
 Vibe, OpenCode, Codex, and Pi.
+
+[简体中文](index-CN.html)
 
 - List, profile, extract, index, and search session history.
 - Read-only access to harness stores; indexes and caches are disposable and
