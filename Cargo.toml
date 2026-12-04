@@ -1,5 +1,6 @@
 [package]
 name = "total-recall"
+version = "0.31.1"
 publish = false
 edition = "2024"
 authors = ["Simon Massey"]
