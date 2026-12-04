@@ -70,6 +70,7 @@ fn summarize_payload(data_path: &std::path::Path) -> SessionSummary {
         assistant_count,
         tool_count,
         has_compaction,
+        model: None,
         directory: None,
         parent_session_id: None,
         child_sessions: Vec::new(),
@@ -273,6 +274,7 @@ impl RolloutAdapter for MockAdapter {
             last_ts,
             role_counts,
             has_tantivy_index: false,
+            model: None,
             interesting_events,
         };
         if cache {

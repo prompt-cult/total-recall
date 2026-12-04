@@ -1,3 +1,5 @@
+mod common;
+
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
@@ -67,6 +69,107 @@ fn test_read_pi_session() {
     );
     assert_eq!(messages[4].content, "Now add a README.");
     assert_eq!(messages[5].content, "README added.");
+}
+
+#[test]
+fn test_pi_model_identity_comes_from_message_and_model_change_records() {
+    let adapter = adapter();
+    let messages = adapter.read_session(SESSION_A).unwrap();
+    let assistants: Vec<_> = messages
+        .iter()
+        .filter(|message| message.role == "assistant")
+        .collect();
+    assert_eq!(assistants.len(), 3);
+    for assistant in assistants {
+        let model = assistant.model.as_ref().expect("Pi assistant model");
+        assert_eq!(model.id.as_deref(), Some("gemma4:12b"));
+        assert_eq!(model.provider_id.as_deref(), Some("ollama"));
+        assert_eq!(model.variant, None);
+    }
+
+    let summary = adapter
+        .list_sessions()
+        .into_iter()
+        .find(|summary| summary.session_id == SESSION_A)
+        .unwrap();
+    let session_model = summary.model.as_ref().expect("Pi session model");
+    assert_eq!(session_model.id.as_deref(), Some("gemma4:12b"));
+    assert_eq!(session_model.provider_id.as_deref(), Some("ollama"));
+    assert_eq!(session_model.variant, None);
+
+    let profile = adapter.profile_session(SESSION_A).unwrap();
+    assert_eq!(profile.model, summary.model);
+
+    let changes = adapter.read_model_changes(SESSION_A, true).unwrap();
+    assert_eq!(changes.len(), 1, "{changes:?}");
+    assert_eq!(changes[0].model.id.as_deref(), Some("gemma4:12b"));
+    assert_eq!(changes[0].model.provider_id.as_deref(), Some("ollama"));
+    assert!(changes[0].previous.is_none());
+}
+
+#[test]
+fn test_pi_selected_model_changes_and_native_compaction_stay_separate() {
+    let root = common::scratch::scratch("pi_selected_model");
+    let session_id = "01aa1111-2222-3333-4444-555566667777";
+    let project = root.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let path = project.join(format!("2026-11-12T08-35-30-123Z_{session_id}.jsonl"));
+    let rows = [
+        r#"{"type":"session","id":"01aa1111-2222-3333-4444-555566667777","timestamp":"2026-11-12T08:35:30Z","cwd":"/fixture"}"#,
+        r#"{"type":"model_change","timestamp":"2026-11-12T08:35:31Z","provider":"selected-provider","modelId":"selected-a"}"#,
+        r#"{"type":"message","timestamp":"2026-11-12T08:35:32Z","message":{"role":"assistant","provider":"physical-provider","model":"physical-x","content":[{"type":"text","text":"first"}]}}"#,
+        r#"{"type":"model_change","timestamp":"2026-11-12T08:35:33Z","provider":"selected-provider","modelId":"selected-b"}"#,
+        r#"{"type":"compaction","timestamp":"2026-11-12T08:35:34Z"}"#,
+        r#"{"type":"model_change","timestamp":"2026-11-12T08:35:35Z","provider":"selected-provider","modelId":"selected-c"}"#,
+        r#"{"type":"message","timestamp":"2026-11-12T08:35:36Z","message":{"role":"assistant","provider":"physical-provider","model":"physical-y","content":[{"type":"text","text":"second"}]}}"#,
+    ];
+    std::fs::write(&path, rows.join("\n") + "\n").unwrap();
+    let adapter = PiAdapter::with_root(root.to_path_buf());
+
+    let summary = adapter
+        .list_sessions()
+        .into_iter()
+        .find(|summary| summary.session_id == session_id)
+        .unwrap();
+    let selected = summary.model.as_ref().expect("selected session model");
+    assert_eq!(selected.id.as_deref(), Some("selected-c"));
+    assert_eq!(selected.provider_id.as_deref(), Some("selected-provider"));
+    assert_eq!(
+        adapter.profile_session(session_id).unwrap().model,
+        summary.model
+    );
+
+    let messages = adapter.read_session(session_id).unwrap();
+    let physical: Vec<_> = messages
+        .iter()
+        .filter(|message| message.role == "assistant")
+        .map(|message| message.model.as_ref().unwrap().id.as_deref().unwrap())
+        .collect();
+    assert_eq!(physical, vec!["physical-x", "physical-y"]);
+
+    let full = adapter.read_model_changes(session_id, true).unwrap();
+    assert_eq!(full.len(), 3, "{full:?}");
+    assert_eq!(full[0].model.id.as_deref(), Some("selected-a"));
+    assert!(full[0].previous.is_none());
+    assert_eq!(full[1].model.id.as_deref(), Some("selected-b"));
+    assert_eq!(
+        full[1].previous.as_ref().unwrap().id.as_deref(),
+        Some("selected-a")
+    );
+    assert_eq!(full[2].model.id.as_deref(), Some("selected-c"));
+    assert_eq!(
+        full[2].previous.as_ref().unwrap().id.as_deref(),
+        Some("selected-b")
+    );
+
+    let sliced = adapter.read_model_changes(session_id, false).unwrap();
+    assert_eq!(sliced.len(), 1, "{sliced:?}");
+    assert_eq!(sliced[0].model.id.as_deref(), Some("selected-c"));
+    assert_eq!(
+        sliced[0].previous.as_ref().unwrap().id.as_deref(),
+        Some("selected-b")
+    );
+    assert!(adapter.read_session_from_compaction(session_id).is_ok());
 }
 
 #[test]

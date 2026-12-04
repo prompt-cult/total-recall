@@ -69,6 +69,26 @@ fn validate_interesting_event(v: &Value, e: &mut Vec<(String, String)>, p: &str,
     }
 }
 
+fn validate_model_identity(v: &Value, e: &mut Vec<(String, String)>, p: &str, sp: &str) {
+    if let Some(obj) = v.as_object() {
+        for key in ["id", "providerID", "variant"] {
+            if let Some(pv) = obj.get(key)
+                && !pv.is_null()
+                && !pv.is_string()
+            {
+                e.push((format!("{p}/{key}"), format!("{sp}/properties/{key}/type")));
+            }
+        }
+        for k in obj.keys() {
+            if k.as_str() != "id" && k.as_str() != "providerID" && k.as_str() != "variant" {
+                e.push((format!("{p}/{k}"), sp.to_string()));
+            }
+        }
+    } else {
+        e.push((p.to_string(), format!("{sp}/properties")));
+    }
+}
+
 fn validate_profile(v: &Value, e: &mut Vec<(String, String)>, p: &str, sp: &str) {
     if let Some(obj) = v.as_object() {
         if let Some(pv) = obj.get("file_size") {
@@ -149,6 +169,20 @@ fn validate_profile(v: &Value, e: &mut Vec<(String, String)>, p: &str, sp: &str)
         } else {
             e.push((p.to_string(), format!("{sp}/properties/line_count")));
         }
+        if let Some(pv) = obj.get("model") {
+            let ip_p_model = format!("{p}/model");
+            let sp_p_model = format!("{sp}/properties/model");
+            if !pv.is_null() {
+                validate_model_identity(
+                    pv,
+                    e,
+                    &ip_p_model,
+                    &format!("/definitions/model_identity"),
+                );
+            }
+        } else {
+            e.push((p.to_string(), format!("{sp}/properties/model")));
+        }
         if let Some(pv) = obj.get("role_counts") {
             let ip_p_role_counts = format!("{p}/role_counts");
             let sp_p_role_counts = format!("{sp}/properties/role_counts");
@@ -188,6 +222,7 @@ fn validate_profile(v: &Value, e: &mut Vec<(String, String)>, p: &str, sp: &str)
                 && k.as_str() != "interesting_events"
                 && k.as_str() != "last_ts"
                 && k.as_str() != "line_count"
+                && k.as_str() != "model"
                 && k.as_str() != "role_counts"
                 && k.as_str() != "session_id"
             {
@@ -261,7 +296,7 @@ pub fn validate(instance: &Value) -> Vec<(String, String)> {
 
 use std::collections::HashMap;
 
-use crate::rollout::{EventType, InterestingEvent, SessionProfile};
+use crate::rollout::{EventType, InterestingEvent, ModelIdentity, SessionProfile};
 
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct ProfileCacheEnvelope {
@@ -279,6 +314,7 @@ pub struct CachedProfile {
     pub last_ts: Option<String>,
     pub role_counts: HashMap<String, u64>,
     pub has_tantivy_index: bool,
+    pub model: Option<ModelIdentity>,
     pub interesting_events: Vec<CachedInterestingEvent>,
 }
 
@@ -325,6 +361,7 @@ impl TryFrom<ProfileCacheEnvelope> for SessionProfile {
             last_ts: envelope.profile.last_ts,
             role_counts: envelope.profile.role_counts,
             has_tantivy_index: envelope.profile.has_tantivy_index,
+            model: envelope.profile.model,
             interesting_events,
         })
     }
@@ -344,10 +381,13 @@ pub fn envelope_json(profile: &SessionProfile, written_at_epoch_ms: u64) -> Valu
             "written_at_epoch_ms".into(),
             Value::from(written_at_epoch_ms),
         );
-        map.insert(
-            "profile".into(),
-            serde_json::to_value(profile).unwrap_or(Value::Null),
-        );
+        let mut profile_value = serde_json::to_value(profile).unwrap_or(Value::Null);
+        if let Some(object) = profile_value.as_object_mut() {
+            object
+                .entry("model".to_string())
+                .or_insert_with(|| Value::Null);
+        }
+        map.insert("profile".into(), profile_value);
         map
     })
 }

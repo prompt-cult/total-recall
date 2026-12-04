@@ -36,6 +36,7 @@ fn message(role: &str, content: String) -> RolloutMessage {
         tool_call_id: None,
         tool_call_name: None,
         tool_call_output: None,
+        model: None,
         timestamp: None,
         injected: false,
     }
@@ -552,6 +553,7 @@ fn summary(session_id: &str) -> SessionSummary {
         assistant_count: 1,
         tool_count: 0,
         has_compaction: false,
+        model: None,
         directory: None,
         parent_session_id: None,
         child_sessions: Vec::new(),

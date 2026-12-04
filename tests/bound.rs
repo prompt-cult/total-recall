@@ -14,6 +14,7 @@ fn msg(content: &str) -> RolloutMessage {
         tool_call_id: None,
         tool_call_name: None,
         tool_call_output: None,
+        model: None,
         timestamp: Some("2026-09-15T09:59:55Z".to_string()),
         injected: false,
     }

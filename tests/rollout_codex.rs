@@ -1,3 +1,5 @@
+mod common;
+
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
@@ -70,6 +72,68 @@ fn test_read_codex_session() {
     assert_eq!(messages[1].content, "I'll look at the tree first.");
     assert_eq!(messages[6].content, "Now write the summary.");
     assert_eq!(messages[7].content, "Done.");
+}
+
+#[test]
+fn test_codex_model_changes_use_turn_context_without_message_backfill() {
+    let root = common::scratch::scratch("codex_model_identity");
+    let session_id = "01aa1111-2222-3333-4444-555566667777";
+    let dir = root.join("2026/11/12");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(format!("rollout-2026-11-12T08-00-00-{session_id}.jsonl"));
+    let rows = [
+        r#"{"timestamp":"2026-11-12T08:00:00Z","type":"session_meta","payload":{"cwd":"/fixture"}}"#,
+        r#"{"timestamp":"2026-11-12T08:00:01Z","type":"turn_context","payload":{"model":"model-a"}}"#,
+        r#"{"timestamp":"2026-11-12T08:00:02Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"first"}]}}"#,
+        r#"{"timestamp":"2026-11-12T08:00:03Z","type":"turn_context","payload":{"model":"model-a2"}}"#,
+        r#"{"timestamp":"2026-11-12T08:01:00Z","type":"compacted","payload":{"message":"","replacement_history":[]}}"#,
+        r#"{"timestamp":"2026-11-12T08:01:01Z","type":"turn_context","payload":{"model":"model-b"}}"#,
+        r#"{"timestamp":"2026-11-12T08:01:02Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"second"}]}}"#,
+    ];
+    std::fs::write(&path, rows.join("\n") + "\n").unwrap();
+    let adapter = CodexAdapter::with_root(root.to_path_buf());
+
+    let summary = adapter
+        .list_sessions()
+        .into_iter()
+        .find(|summary| summary.session_id == session_id)
+        .unwrap();
+    let model = summary.model.as_ref().expect("Codex session model");
+    assert_eq!(model.id.as_deref(), Some("model-b"));
+    assert_eq!(model.provider_id, None);
+    assert_eq!(model.variant, None);
+
+    let profile = adapter.profile_session(session_id).unwrap();
+    assert_eq!(profile.model, summary.model);
+    let messages = adapter.read_session(session_id).unwrap();
+    assert!(
+        messages
+            .iter()
+            .filter(|message| message.role == "assistant")
+            .all(|message| message.model.is_none()),
+        "turn context must not be backfilled onto messages"
+    );
+
+    let full = adapter.read_model_changes(session_id, true).unwrap();
+    assert_eq!(full.len(), 2, "{full:?}");
+    assert_eq!(full[0].model.id.as_deref(), Some("model-a2"));
+    assert_eq!(
+        full[0].previous.as_ref().unwrap().id.as_deref(),
+        Some("model-a")
+    );
+    assert_eq!(full[1].model.id.as_deref(), Some("model-b"));
+    assert_eq!(
+        full[1].previous.as_ref().unwrap().id.as_deref(),
+        Some("model-a2")
+    );
+
+    let sliced = adapter.read_model_changes(session_id, false).unwrap();
+    assert_eq!(sliced.len(), 1, "{sliced:?}");
+    assert_eq!(sliced[0].model.id.as_deref(), Some("model-b"));
+    assert_eq!(
+        sliced[0].previous.as_ref().unwrap().id.as_deref(),
+        Some("model-a2")
+    );
 }
 
 #[test]

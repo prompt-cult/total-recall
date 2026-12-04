@@ -48,6 +48,68 @@ pub struct ToolCallDetail {
     pub input: serde_json::Value,
 }
 
+/// Model identity recorded by a harness. Every member is explicit: an absent
+/// value stays `None` and serializes as `null`; adapters never infer it from
+/// session state or another message.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ModelIdentity {
+    pub id: Option<String>,
+    #[serde(rename = "providerID")]
+    pub provider_id: Option<String>,
+    pub variant: Option<String>,
+}
+
+impl ModelIdentity {
+    /// Parse the OpenCode-style `{id, providerID, variant}` object. An object
+    /// with no recognized string member is not identity and yields `None`.
+    pub fn from_harness_value(value: &serde_json::Value) -> Option<Self> {
+        let object = value.as_object()?;
+        let model = Self {
+            id: object
+                .get("id")
+                .and_then(serde_json::Value::as_str)
+                .map(String::from),
+            provider_id: object
+                .get("providerID")
+                .and_then(serde_json::Value::as_str)
+                .map(String::from),
+            variant: object
+                .get("variant")
+                .and_then(serde_json::Value::as_str)
+                .map(String::from),
+        };
+        (model.id.is_some() || model.provider_id.is_some() || model.variant.is_some())
+            .then_some(model)
+    }
+
+    /// Parse Pi's per-message `{model, provider}` identity. Pi does not record
+    /// OpenCode's variant member, so it remains `None`.
+    pub fn from_pi_message(message: &serde_json::Value) -> Option<Self> {
+        let model = Self {
+            id: message
+                .get("model")
+                .and_then(serde_json::Value::as_str)
+                .map(String::from),
+            provider_id: message
+                .get("provider")
+                .and_then(serde_json::Value::as_str)
+                .map(String::from),
+            variant: None,
+        };
+        (model.id.is_some() || model.provider_id.is_some()).then_some(model)
+    }
+}
+
+/// One explicit model-change record. `previous` is present only when the
+/// harness recorded it or when it can be compared against an earlier explicit
+/// model record in the same stream.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ModelChange {
+    pub timestamp: Option<String>,
+    pub model: ModelIdentity,
+    pub previous: Option<ModelIdentity>,
+}
+
 /// A single message from a rollout, normalized across harness formats.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct RolloutMessage {
@@ -75,6 +137,10 @@ pub struct RolloutMessage {
     /// Native structured tool output, when the store carries one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_call_output: Option<serde_json::Value>,
+    /// Per-message model identity when this message's own harness record
+    /// carries it. Never backfilled from session or turn state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<ModelIdentity>,
     pub timestamp: Option<String>,
     pub injected: bool,
 }
@@ -966,6 +1032,12 @@ pub trait RolloutAdapter: Send + Sync {
         Ok(qa_pairs_from_messages(&messages))
     }
 
+    /// Explicit model changes recorded by the harness. The default is empty:
+    /// a harness without model-switch records must not manufacture a stream.
+    fn read_model_changes(&self, _session_id: &str, _full: bool) -> ReadResult<Vec<ModelChange>> {
+        Ok(Vec::new())
+    }
+
     // --- Law 1/2 seam (additive; unused by live paths until columnar/pointer
     // --- work lands). Each method has a default so a harness that has not
     // --- been migrated yet keeps compiling and behaving exactly as before.
@@ -1087,6 +1159,10 @@ pub struct SessionSummary {
     pub assistant_count: u64,
     pub tool_count: u64,
     pub has_compaction: bool,
+    /// Session-level model as a convenience/default. Assistant messages carry
+    /// their own identity and never inherit this value.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<ModelIdentity>,
     pub directory: Option<String>,
     pub parent_session_id: Option<String>,
     pub child_sessions: Vec<String>,
@@ -1329,6 +1405,9 @@ pub struct ListingRow {
     pub assistant_count: u64,
     pub tool_count: u64,
     pub has_compaction: bool,
+    /// Session-level model when the harness records one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<ModelIdentity>,
     /// How the session's rollout is stored: a file tree or a database.
     /// Database-backed rows carry no ctime/mtime, so `backend_kind` tells the
     /// caller which time fields to trust. Absent only from summaries that
@@ -1409,6 +1488,7 @@ impl ListingRow {
             assistant_count: summary.assistant_count,
             tool_count: summary.tool_count,
             has_compaction: summary.has_compaction,
+            model: summary.model.clone(),
             backend_kind: summary.backend_kind,
             ctime: summary.ctime,
             mtime: summary.mtime,
@@ -1497,6 +1577,10 @@ pub struct SessionProfile {
     pub first_ts: Option<String>,
     pub last_ts: Option<String>,
     pub role_counts: HashMap<String, u64>,
+    /// Session-level model as a convenience/default, never a per-message
+    /// backfill source.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<ModelIdentity>,
     /// DEPRECATED (doc-level): computed from cache state at render time;
     /// superseded by [`RolloutAdapter::session_map`] (live, lean, uncapped).
     /// Kept until callers move; do not add new readers.
@@ -1837,10 +1921,9 @@ pub fn resolve_root(var: &str, home_segments: &[&str]) -> PathBuf {
     path
 }
 
-/// The full extract-by-type kind list: the four raw message-derived kinds
-/// and the three derived kinds folded in from their retired standalone
-/// commands/todo-history and extract-qa-pairs.
-pub const EXTRACT_TYPES: [&str; 7] = [
+/// The full extract-by-type kind list: the four raw message-derived kinds and
+/// the derived kinds folded in from adapter accessors.
+pub const EXTRACT_TYPES: [&str; 8] = [
     "user",
     "assistant",
     "tool",
@@ -1848,12 +1931,12 @@ pub const EXTRACT_TYPES: [&str; 7] = [
     "todo",
     "compaction",
     "questions",
+    "model_change",
 ];
 
 /// The derived entry kinds an `extract-by-type` call materializes from the
 /// adapter's own accessors rather than the raw entry stream. `all` includes
-/// every one of them: the last three are exactly the types of the retired
-/// `todo-history` and `extract-qa-pairs` commands.
+/// every one of them.
 pub fn derived_extract_types(kinds: &[&str]) -> Vec<&'static str> {
     DERIVED_KINDS
         .iter()
@@ -1863,7 +1946,7 @@ pub fn derived_extract_types(kinds: &[&str]) -> Vec<&'static str> {
 }
 
 /// The derived kinds in their fixed fold order.
-pub const DERIVED_KINDS: [&str; 3] = ["todo", "compaction", "questions"];
+pub const DERIVED_KINDS: [&str; 4] = ["todo", "compaction", "questions", "model_change"];
 
 /// Build the derived (non-message) entries for the extended
 /// `extract-by-type` kinds. Ordering: within each kind, ts order of the
@@ -1949,6 +2032,27 @@ pub fn derived_entries(
                         entry_type: "questions".to_string(),
                         timestamp: p.timestamp.clone(),
                         record: serde_json::to_value(&p).unwrap_or_default(),
+                    })
+                    .collect()
+            }
+            "model_change" => {
+                let changes = match adapter.read_model_changes(session_id, full) {
+                    Ok(changes) => changes,
+                    Err(e) => {
+                        notices.push(format!("type 'model_change' unavailable: {e}"));
+                        continue;
+                    }
+                };
+                changes
+                    .into_iter()
+                    .map(|change| RolloutEntry {
+                        index: 0,
+                        entry_type: "model_change".to_string(),
+                        timestamp: change.timestamp.clone(),
+                        record: serde_json::json!({
+                            "model": change.model,
+                            "previous": change.previous,
+                        }),
                     })
                     .collect()
             }

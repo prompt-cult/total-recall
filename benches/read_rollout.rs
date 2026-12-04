@@ -118,6 +118,7 @@ fn bench_bounded_recall_prompts(c: &mut Criterion) {
             tool_call_id: None,
             tool_call_name: None,
             tool_call_output: None,
+            model: None,
             timestamp: None,
             injected: false,
         })

@@ -4,12 +4,12 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use super::{
-    BackendKind, EventType, InterestingEvent, MISTRAL_VIBE_ROOT_ENV_VAR, QaAnswerRecord, QaPair,
-    ReadResult, RolloutAdapter, RolloutMessage, SessionListing, SessionProfile, SessionSummary,
-    ToolCallDetail, VIBE_ROOT_ENV_VAR, directory_passes, listing_by_mtime, mmap_error,
-    mtime_in_window, no_session_error, pair_questions_with_answers, pair_tool_results,
-    parse_answers_text, parse_questions_payload, qa_pairs_from_messages, read_error, resolve_root,
-    resolve_session_dir, slice_from_markers, summarize_tool_call,
+    BackendKind, EventType, InterestingEvent, MISTRAL_VIBE_ROOT_ENV_VAR, ModelIdentity,
+    QaAnswerRecord, QaPair, ReadResult, RolloutAdapter, RolloutMessage, SessionListing,
+    SessionProfile, SessionSummary, ToolCallDetail, VIBE_ROOT_ENV_VAR, directory_passes,
+    listing_by_mtime, mmap_error, mtime_in_window, no_session_error, pair_questions_with_answers,
+    pair_tool_results, parse_answers_text, parse_questions_payload, qa_pairs_from_messages,
+    read_error, resolve_root, resolve_session_dir, slice_from_markers, summarize_tool_call,
 };
 
 /// Vibe adapter. Reads sessions from ~/.vibe/logs/session/
@@ -375,6 +375,7 @@ impl VibeAdapter {
                 assistant_count,
                 tool_count,
                 has_compaction,
+                model: vibe_session_model(meta.as_ref()),
                 directory: meta
                     .as_ref()
                     .and_then(|m| m.pointer("/environment/working_directory"))
@@ -418,6 +419,7 @@ impl VibeAdapter {
         }
 
         let messages = self.unified_messages(&dir)?;
+        let model = vibe_session_model(self.read_meta(&dir).as_ref());
 
         let file_size = unified_store_bytes(&dir);
         let line_count = messages.len() as u64;
@@ -491,6 +493,7 @@ impl VibeAdapter {
             last_ts,
             role_counts,
             has_tantivy_index: false,
+            model,
             interesting_events,
         };
         if cache {
@@ -605,6 +608,7 @@ impl VibeAdapter {
                 assistant_count,
                 tool_count,
                 has_compaction,
+                model: vibe_session_model(meta.as_ref()),
                 directory: meta
                     .as_ref()
                     .and_then(|m| m.pointer("/environment/working_directory"))
@@ -624,6 +628,25 @@ impl VibeAdapter {
             content_hash,
         )
     }
+}
+
+/// Vibe's session metadata may carry the initial config snapshot. It is a
+/// convenience/default only: assistant messages do not inherit it.
+fn vibe_session_model(meta: Option<&serde_json::Value>) -> Option<ModelIdentity> {
+    let config = meta?.get("config")?.as_object()?;
+    let string = |key: &str| {
+        config
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .filter(|value| !value.is_empty())
+            .map(String::from)
+    };
+    let model = ModelIdentity {
+        id: string("model_name").or_else(|| string("active_model")),
+        provider_id: string("providerID").or_else(|| string("provider")),
+        variant: string("variant"),
+    };
+    (model.id.is_some() || model.provider_id.is_some() || model.variant.is_some()).then_some(model)
 }
 
 fn summarize_vibe_tool_calls(v: &serde_json::Value) -> Vec<String> {
@@ -742,6 +765,7 @@ fn json_to_rollout_message(v: &serde_json::Value) -> RolloutMessage {
             .and_then(|name| name.as_str())
             .map(String::from),
         tool_call_output,
+        model: None,
         timestamp,
         injected,
     }
@@ -915,6 +939,10 @@ impl RolloutAdapter for VibeAdapter {
         }
 
         let data = std::fs::read(&path).map_err(|e| read_error(&path, &e))?;
+        let model = vibe_session_model(
+            self.read_meta(path.parent().unwrap_or(Path::new(".")))
+                .as_ref(),
+        );
         let file_size = data.len() as u64;
         let text = String::from_utf8_lossy(&data);
 
@@ -1056,6 +1084,7 @@ impl RolloutAdapter for VibeAdapter {
             last_ts,
             role_counts,
             has_tantivy_index: false,
+            model,
             interesting_events,
         };
         if cache {
@@ -1468,6 +1497,7 @@ fn unified_record_messages(record: &serde_json::Value) -> Vec<RolloutMessage> {
                 tool_call_id: None,
                 tool_call_name: None,
                 tool_call_output: None,
+                model: None,
                 timestamp,
                 injected: false,
             }]
@@ -1534,6 +1564,7 @@ fn unified_record_messages(record: &serde_json::Value) -> Vec<RolloutMessage> {
                 tool_call_id: None,
                 tool_call_name: None,
                 tool_call_output: None,
+                model: None,
                 timestamp: None,
                 injected: false,
             }]

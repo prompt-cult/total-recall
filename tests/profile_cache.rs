@@ -221,11 +221,17 @@ fn test_freshness_rule_is_enforced_in_profile_cache_module() {
         last_ts: None,
         role_counts: Default::default(),
         has_tantivy_index: false,
+        model: Some(total_recall::ModelIdentity {
+            id: Some("cache-model".to_string()),
+            provider_id: Some("cache-provider".to_string()),
+            variant: None,
+        }),
         interesting_events: Vec::new(),
     };
     profile_cache::write(&cache_path, &profile);
     let cache_mtime = profile_cache::mtime_ms(&cache_path).unwrap();
-    assert!(profile_cache::read_fresh(&cache_path, cache_mtime).is_some());
+    let cached = profile_cache::read_fresh(&cache_path, cache_mtime).expect("fresh cache");
+    assert_eq!(cached.model, profile.model);
     assert!(profile_cache::read_fresh(&cache_path, cache_mtime + 15_000).is_some());
     assert!(profile_cache::read_fresh(&cache_path, cache_mtime + 15_001).is_none());
 
@@ -245,6 +251,15 @@ fn test_freshness_rule_is_enforced_in_profile_cache_module() {
         "gap_lines": 1
     }]);
     std::fs::write(&cache_path, serde_json::to_vec(&valid).unwrap()).unwrap();
+    assert!(profile_cache::read_fresh(&cache_path, cache_mtime).is_none());
+
+    // Pre-model cache payloads remain structurally readable but must miss the
+    // gate so a fresh old cache cannot hide model metadata indefinitely.
+    profile_cache::write(&cache_path, &profile);
+    let mut old: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&cache_path).unwrap()).unwrap();
+    old["profile"].as_object_mut().unwrap().remove("model");
+    std::fs::write(&cache_path, serde_json::to_vec(&old).unwrap()).unwrap();
     assert!(profile_cache::read_fresh(&cache_path, cache_mtime).is_none());
 }
 
