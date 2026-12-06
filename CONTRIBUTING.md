@@ -16,16 +16,18 @@ checks pass.
 
 ## Release process
 
-Releases ship from `main` through a short-lived release branch and pull request.
-For a `0.X.0` release, create branch `0.X` from `main` (for example, `0.30`),
-land the release changes by PR, and enable auto-merge once the checks are green.
-After the PR is squash-merged, tag the merged `main` commit as `v0.X.0` and push
-the tag; the `v` prefix is required by the release workflow.
+1. Land changes on `main` through a pull request with a standard merge.
+2. Use a short-lived release-line branch when grouping fixes, usually `0.X` for
+   the current line or `0.(X+1).x` while the next line is still unknown.
+3. Add the CHANGELOG entry on `main` before tagging.
+4. Tag tested `main` as `vX.Y.Z` and push the tag. The release workflow builds
+   artifacts and creates the GitHub release from the CHANGELOG entry.
+5. Tags and releases are immutable. If a release build fails, use the next patch
+   tag (`vX.Y.(Z+1)`) with its CHANGELOG entry; never move or reuse a tag.
+6. Install the published release and smoke-test it before calling it done.
 
-Build fixes and bug fixes use patch tags on the same release line: `0.X.0` is
-followed by `v0.X.1`, `v0.X.2`, and so on. Each tag carries its CHANGELOG entry,
-and the release workflow publishes artifacts and release notes from that entry.
-Install the published release and smoke-test it before calling the release done.
+The product version is generated from the tag at build time; do not add a
+release version to `Cargo.toml`. See [`docs/rust-build-version.md`](docs/rust-build-version.md).
 
 ## Docs site
 
