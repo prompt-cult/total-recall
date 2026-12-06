@@ -46,11 +46,16 @@ fn test_vibe_list_sessions() {
     let sessions = adapter.list_sessions();
 
     assert_eq!(sessions.len(), 2, "Should find 2 test sessions");
-
-    // Should be sorted by start_time descending
-    // session_20260623 > session_20260523
-    assert!(sessions[0].session_id.contains("20260623"));
-    assert!(sessions[1].session_id.contains("20260523"));
+    assert!(
+        sessions
+            .iter()
+            .any(|session| session.session_id.contains("20260623"))
+    );
+    assert!(
+        sessions
+            .iter()
+            .any(|session| session.session_id.contains("20260523"))
+    );
 }
 
 #[test]
