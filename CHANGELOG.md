@@ -5,6 +5,21 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.31.2] - 2026-12-06
+
+### Fixed
+
+- `index` and `do-android-dream-of-electric-sheep` now honor the global
+  `--session` selector, so one session can be indexed or searched without
+  scanning every session in the store. `--sessions` remains available for
+  repeatable selection and conflicts with `--session`.
+- Vibe unified stores whose chunk store holds only a capability/config
+  snapshot (no dialogue chunks) now fall back to the recovery journal, which
+  is the session's dialogue source in that state. Reads no longer error on
+  stores that Vibe itself treats as a recovery state.
+- Selecting one session no longer enumerates or reads unrelated stores, so a
+  damaged store elsewhere in the harness root is not touched.
+
 ## [0.31.1] - 2026-12-04
 
 ### Changed
