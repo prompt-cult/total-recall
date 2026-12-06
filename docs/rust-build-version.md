@@ -17,7 +17,9 @@ characters outside ASCII letters, digits, `-`, `.`, `_`, and `+` fail the build.
 
 The generated constant supplies both `--version` and the first line of every
 help form. The release workflow sets `TOTAL_RECALL_VERSION` from the tag and
-verifies the compiled value before publishing artifacts:
+verifies the compiled value before publishing artifacts. Release tags are
+immutable: a failed release build is followed by the next patch tag, never by
+moving or reusing the failed tag.
 
 ```bash
 test "$(./target/release/total-recall --version)" = "total-recall 0.29.0"

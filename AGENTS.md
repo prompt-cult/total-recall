@@ -1,22 +1,25 @@
 # AGENTS.md
 
-## Trunk Development Lite (TM)
+## Trunk Development
 
-Issue → branch → PR → squash-merge to main → pull. No review theatre for
-routine, obvious fixes: the test suite is the review. Green tests on main are
-the contract — the user bumps, tests locally, and rolls out if they like it.
-Tag main only when it is tested. Squash-merge keeps history at one commit per
-issue. Never leave a branch hanging: merge it or kill it.
+Issue → branch → PR → standard merge to `main` → pull. Squash merge is disabled.
+The test suite is the review for routine changes. Green checks on `main` are the
+contract. Never leave a branch hanging: merge it or kill it.
 
 Branch names are founder-directed. Do not invent, infer, or normalise a branch
-name: use exactly the name the founder specifies for the issue. A release-line
-name such as `0.28.x` is a PR branch from current `main`, not a persistent
-release branch.
+name. A release-line branch such as `0.31` or `0.32.x` is a short-lived PR branch
+from current `main`, not a persistent release branch.
 
-Every release carries release notes about the recent significant changes: the
-CHANGELOG gains its version entry at release time, and the GitHub release
-body is populated from that entry before the release is called done. A tag
-with an empty release body is not a shipped release.
+## Release rules
+
+- Release from tested `main` by pushing an immutable `vX.Y.Z` tag.
+- Tags and GitHub releases are immutable. If a release build fails, publish the
+  next patch tag (`vX.Y.(Z+1)`); never move or reuse a failed tag.
+- The CHANGELOG entry lands on `main` before the tag. The release workflow
+  builds artifacts and populates the GitHub release body from that entry.
+- Install the published release and smoke-test it before calling it done.
+- `Cargo.toml` does not carry the product version; see
+  [`docs/rust-build-version.md`](docs/rust-build-version.md).
 
 ## Andon アンドン — Prime Directive
 
