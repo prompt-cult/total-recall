@@ -81,14 +81,17 @@ pub fn select_sessions(
         selected = listing.sessions;
     } else {
         for partial in sessions {
-            let canonical = adapter
-                .resolve_canonical_id(partial)
-                .unwrap_or_else(|| partial.clone());
-            if let Some(found) = listing
-                .sessions
-                .iter()
-                .find(|summary| summary.session_id == canonical)
-            {
+            let found = listing.sessions.iter().find(|summary| {
+                summary.session_id == *partial
+                    || summary.aliases.iter().any(|alias| alias == partial)
+            });
+            let found = found.or_else(|| {
+                listing.sessions.iter().find(|summary| {
+                    summary.session_id.contains(partial)
+                        || summary.aliases.iter().any(|alias| alias.contains(partial))
+                })
+            });
+            if let Some(found) = found {
                 if !selected.iter().any(|s| s.session_id == found.session_id) {
                     selected.push(found.clone());
                 }
@@ -120,7 +123,7 @@ pub fn index_session(adapter: &dyn RolloutAdapter, session_id: &str) -> Result<I
             .ok_or_else(|| "no sessions found".to_string())?
     } else {
         adapter
-            .resolve_canonical_id(session_id)
+            .resolve_index_session_id(session_id)
             .unwrap_or_else(|| session_id.to_string())
     };
 

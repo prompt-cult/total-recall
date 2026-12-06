@@ -240,20 +240,35 @@ impl VibeAdapter {
         if dir.join("chunks").is_dir() {
             let store = chunks::read_chunk_store(dir)?;
             if store.records > 0 {
-                if store.messages.is_empty() {
-                    return Err(format!(
-                        "vibe unified store {}: {} chunk records, none of them readable as messages",
-                        dir.display(),
-                        store.records
-                    ));
+                if !store.messages.is_empty() {
+                    let mut messages: Vec<RolloutMessage> =
+                        store.messages.into_iter().map(|m| m.message).collect();
+                    pair_tool_results(&mut messages);
+                    return Ok(UnifiedRead {
+                        messages,
+                        damaged: store.damaged,
+                    });
                 }
-                let mut messages: Vec<RolloutMessage> =
-                    store.messages.into_iter().map(|m| m.message).collect();
-                pair_tool_results(&mut messages);
-                return Ok(UnifiedRead {
-                    messages,
-                    damaged: store.damaged,
-                });
+                // Vibe 3.2.1 can write a session/configuration snapshot into
+                // the chunk store before the first dialogue chunk exists. The
+                // snapshot is a real chunk record but not a message, so the
+                // journal is the only dialogue source in this state. Prefer it
+                // when it actually yields messages; otherwise preserve the
+                // explicit unreadable-store error below.
+                if dir.join("journal").is_dir() {
+                    let messages = self.replay_journal(dir);
+                    if !messages.is_empty() {
+                        return Ok(UnifiedRead {
+                            messages,
+                            damaged: store.damaged,
+                        });
+                    }
+                }
+                return Err(format!(
+                    "vibe unified store {}: {} chunk records, none of them readable as messages",
+                    dir.display(),
+                    store.records
+                ));
             }
             // A chunk store that holds no records yet (a session that has not
             // written its first chunk) falls through to the journal.
@@ -820,6 +835,28 @@ impl RolloutAdapter for VibeAdapter {
                     .any(|alias| alias.contains(session_id)))
             .then_some(summary.session_id)
         })
+    }
+
+    fn resolve_index_session_id(&self, session_id: &str) -> Option<String> {
+        if session_id.is_empty() {
+            return self.resolve_canonical_id(session_id);
+        }
+        let dirs = self.session_dirs();
+        if let Some((name, _)) = dirs.iter().find(|(name, _)| name == session_id) {
+            return Some(name.clone());
+        }
+        let stamp = |path: &Path| {
+            std::fs::metadata(path.join("messages.jsonl"))
+                .and_then(|m| m.modified())
+                .ok()
+                .or_else(|| unified_payload_mtime(path))
+                .unwrap_or(std::time::SystemTime::UNIX_EPOCH)
+        };
+        dirs.iter()
+            .filter(|(name, _)| name.contains(session_id))
+            .max_by_key(|(_, path)| stamp(path))
+            .map(|(name, _)| name.clone())
+            .or_else(|| self.resolve_canonical_id(session_id))
     }
 
     fn payload_stamp(&self, session_id: &str) -> Option<i64> {

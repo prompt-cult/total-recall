@@ -338,6 +338,53 @@ fn a_fresh_session_never_extracts_as_empty() {
 }
 
 #[test]
+fn config_only_chunk_falls_back_to_the_dialogue_journal() {
+    let root = common::scratch::scratch("vibe_chunk_config_only");
+    let dir = root.join("unified").join(UUID);
+    std::fs::create_dir_all(dir.join("chunks")).unwrap();
+    std::fs::create_dir_all(dir.join("journal")).unwrap();
+    std::fs::write(
+        dir.join("meta.json"),
+        r#"{"title":"config-only chunk fixture"}"#,
+    )
+    .unwrap();
+
+    // Vibe 3.2.1 can write a session/configuration snapshot into the chunk
+    // store before any dialogue chunk exists. That snapshot is not a session
+    // history; the recovery journal is the only dialogue source in this state.
+    std::fs::write(
+        dir.join("chunks").join("config.json"),
+        serde_json::json!([{
+            "agent_types": [],
+            "hook_bindings": [],
+            "knowledge_folders": [],
+            "skills": [],
+            "tool_groups": [],
+        }])
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("journal").join("0000000000000001.jsonl"),
+        concat!(
+            r#"{"type":"core_input","payload":{"input":{"command":{"content":[{"type":"text","text":"synthetic question"}]},"determinism":{"time_unix_ms":1794568150339}}}}"#,
+            "\n",
+            r#"{"type":"action_result","payload":{"result":{"result":{"parts":[{"type":"text","text":"synthetic answer"}]}}}}"#,
+            "\n",
+        ),
+    )
+    .unwrap();
+
+    let ad = VibeAdapter::with_root(&*root);
+    let messages = ad.read_session(UUID).expect("journal fallback");
+    assert_eq!(messages.len(), 2, "{messages:?}");
+    assert_eq!(messages[0].role, "user");
+    assert_eq!(messages[0].content, "synthetic question");
+    assert_eq!(messages[1].role, "assistant");
+    assert_eq!(messages[1].content, "synthetic answer");
+}
+
+#[test]
 fn an_unknown_layout_is_an_error_not_an_empty_session() {
     let root = common::scratch::scratch("vibe_chunk_unknown_layout");
     let dir = root.join("unified").join(UUID);
