@@ -185,7 +185,7 @@ pub enum Command {
     /// Build/refresh per-session tantivy shadow indexes
     Index {
         /// Session ID (partial match, repeatable). Empty = all rollouts within --hours.
-        #[arg(long, value_name = "id")]
+        #[arg(long, value_name = "id", conflicts_with = "session")]
         sessions: Vec<String>,
         /// Hours back when no sessions are given (default 0 = no bound)
         #[arg(long, default_value_t = 0)]
@@ -201,7 +201,7 @@ pub enum Command {
         #[arg(long, required = true)]
         query: String,
         /// Session ID (partial match, repeatable). Empty = all rollouts within --hours.
-        #[arg(long, value_name = "id")]
+        #[arg(long, value_name = "id", conflicts_with = "session")]
         sessions: Vec<String>,
         /// Hours back when no sessions are given (default 48; 0 = no bound)
         #[arg(long, default_value_t = 48)]
@@ -903,20 +903,36 @@ async fn main() -> Result<()> {
             hours,
             directory,
         } => {
-            let (selected, unmatched) =
-                index::select_sessions(adapter.as_ref(), &sessions, hours, directory.as_deref());
-            if !unmatched.is_empty() {
-                eprintln!("error: unmatched session ids: {}", unmatched.join(", "));
-                std::process::exit(1);
-            }
-            for summary in &selected {
-                match index::index_session(adapter.as_ref(), &summary.session_id) {
+            if let Some(session) = cli.session.as_deref() {
+                match index::index_session(adapter.as_ref(), session) {
                     Ok(stats) => {
                         println!("indexed {} docs={}", stats.session_id, stats.doc_count)
                     }
                     Err(e) => {
                         eprintln!("error: {}", e);
                         std::process::exit(1);
+                    }
+                }
+            } else {
+                let (selected, unmatched) = index::select_sessions(
+                    adapter.as_ref(),
+                    &sessions,
+                    hours,
+                    directory.as_deref(),
+                );
+                if !unmatched.is_empty() {
+                    eprintln!("error: unmatched session ids: {}", unmatched.join(", "));
+                    std::process::exit(1);
+                }
+                for summary in &selected {
+                    match index::index_session(adapter.as_ref(), &summary.session_id) {
+                        Ok(stats) => {
+                            println!("indexed {} docs={}", stats.session_id, stats.doc_count)
+                        }
+                        Err(e) => {
+                            eprintln!("error: {}", e);
+                            std::process::exit(1);
+                        }
                     }
                 }
             }
@@ -927,55 +943,62 @@ async fn main() -> Result<()> {
             sessions,
             hours,
             directory,
-        } => match index::search(
-            adapter.as_ref(),
-            &sessions,
-            &query,
-            hours,
-            directory.as_deref(),
-        ) {
-            Ok(outcome) => {
-                let mut out = format!(
-                    "# do-android-dream-of-electric-sheep — query: {}\n",
-                    outcome.query
-                );
-                let mut header = format!(
-                    "{} sessions searched, {} with hits, {} not indexed (run index first)",
-                    outcome.sessions_searched,
-                    outcome.sessions_with_hits,
-                    outcome.not_indexed.len()
-                );
-                if !outcome.unmatched.is_empty() {
-                    header += &format!(
-                        ", {} unmatched session ids: {}",
-                        outcome.unmatched.len(),
-                        outcome.unmatched.join(", ")
+        } => {
+            let sessions = if let Some(session) = cli.session.as_deref() {
+                vec![session.to_string()]
+            } else {
+                sessions
+            };
+            match index::search(
+                adapter.as_ref(),
+                &sessions,
+                &query,
+                hours,
+                directory.as_deref(),
+            ) {
+                Ok(outcome) => {
+                    let mut out = format!(
+                        "# do-android-dream-of-electric-sheep — query: {}\n",
+                        outcome.query
                     );
-                }
-                for line in &outcome.corrupt {
-                    header += &format!("\ncorrupt index: {line}");
-                }
-                out += &header;
-                out.push('\n');
-                for hit in &outcome.hits {
-                    let role = if hit.in_thinking {
-                        format!("{} (thinking)", hit.role.to_uppercase())
-                    } else {
-                        hit.role.to_uppercase()
-                    };
-                    out += &format!(
-                        "{} | {:.4} | {} | {} | {}\n",
-                        hit.session_id, hit.score, hit.timestamp, role, hit.fragment
+                    let mut header = format!(
+                        "{} sessions searched, {} with hits, {} not indexed (run index first)",
+                        outcome.sessions_searched,
+                        outcome.sessions_with_hits,
+                        outcome.not_indexed.len()
                     );
+                    if !outcome.unmatched.is_empty() {
+                        header += &format!(
+                            ", {} unmatched session ids: {}",
+                            outcome.unmatched.len(),
+                            outcome.unmatched.join(", ")
+                        );
+                    }
+                    for line in &outcome.corrupt {
+                        header += &format!("\ncorrupt index: {line}");
+                    }
+                    out += &header;
+                    out.push('\n');
+                    for hit in &outcome.hits {
+                        let role = if hit.in_thinking {
+                            format!("{} (thinking)", hit.role.to_uppercase())
+                        } else {
+                            hit.role.to_uppercase()
+                        };
+                        out += &format!(
+                            "{} | {:.4} | {} | {} | {}\n",
+                            hit.session_id, hit.score, hit.timestamp, role, hit.fragment
+                        );
+                    }
+                    print!("{out}");
+                    let _ = std::io::stdout().flush();
                 }
-                print!("{out}");
-                let _ = std::io::stdout().flush();
+                Err(e) => {
+                    eprintln!("error: {}", e);
+                    std::process::exit(1);
+                }
             }
-            Err(e) => {
-                eprintln!("error: {}", e);
-                std::process::exit(1);
-            }
-        },
+        }
 
         Command::Mcp => {}
         Command::Chat { .. } => {}

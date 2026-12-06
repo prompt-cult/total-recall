@@ -207,6 +207,90 @@ fn harness_global_flag_works_after_index_and_sheep() {
 }
 
 #[test]
+fn index_global_session_selects_only_that_session() {
+    let root = scratch("index_global_session");
+    let unique = std::process::id();
+    let selected = format!("session_20261206_000000_{unique}_alpha");
+    let other = format!("session_20261206_000000_{unique}_beta");
+    for (name, text) in [
+        (&selected, "selected synthetic message"),
+        (&other, "other synthetic message"),
+    ] {
+        let dir = root.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("messages.jsonl"),
+            serde_json::json!({
+                "role": "user",
+                "content": text,
+                "timestamp": "2026-12-06T00:00:00Z",
+                "injected": false,
+            })
+            .to_string()
+                + "\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("meta.json"), r#"{"title":"synthetic"}"#).unwrap();
+    }
+
+    // An unrelated unreadable unified store. A selected-session index must not
+    // enumerate or read it, so its warning must never reach stderr.
+    let broken = root.join("unified").join(format!("broken-{unique}"));
+    std::fs::create_dir_all(&broken).unwrap();
+    std::fs::write(broken.join("meta.json"), r#"{"title":"broken synthetic"}"#).unwrap();
+
+    let cwd = child_cwd("index_global_session");
+    let output = bin(&cwd)
+        .args([
+            "--harness",
+            "vibe",
+            "--root",
+            root.to_str().unwrap(),
+            "--session",
+            "alpha",
+            "index",
+        ])
+        .output()
+        .expect("run index with global --session");
+    assert!(
+        output.status.success(),
+        "index failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stdout.contains(&selected),
+        "selected session not indexed: {stdout}"
+    );
+    assert!(
+        !stdout.contains(&other),
+        "unrelated session was indexed: {stdout}"
+    );
+    assert!(
+        !stderr.contains("broken synthetic"),
+        "unrelated broken store was read: {stderr}"
+    );
+
+    let index_root = root.parent().unwrap().join(".tantivy");
+    assert!(index_root.join(&selected).is_dir());
+    assert!(!index_root.join(&other).exists());
+    let _ = std::fs::remove_dir_all(index_root.join(&selected));
+    let _ = std::fs::remove_dir_all(&cwd);
+}
+
+#[test]
+fn index_rejects_global_session_and_repeatable_sessions_together() {
+    let err =
+        match Cli::try_parse_from(["bin", "index", "--session", "alpha", "--sessions", "beta"]) {
+            Ok(_) => panic!("--session and --sessions must not be combined"),
+            Err(e) => e,
+        };
+    assert_eq!(err.kind(), ErrorKind::ArgumentConflict);
+}
+
+#[test]
 fn index_hours_accepts_numbers_and_rejects_garbage() {
     Cli::try_parse_from(["bin", "index", "--hours", "0"]).expect("--hours 0 must parse");
     Cli::try_parse_from(["bin", "index", "--hours", "999"]).expect("--hours 999 must parse");

@@ -957,6 +957,13 @@ pub trait RolloutAdapter: Send + Sync {
         None
     }
 
+    /// Resolve a session selector for direct indexing. The default preserves
+    /// canonical-listing resolution; adapters with a cheap store-side match may
+    /// override it so indexing one session never needs a full payload listing.
+    fn resolve_index_session_id(&self, session_id: &str) -> Option<String> {
+        self.resolve_canonical_id(session_id)
+    }
+
     /// `profile_session` with the opt-in on-disk profile cache. `cache = true`
     /// serves the profile from `<shadow_root>/tr_<session-id>_meta.json` when
     /// it is fresh (staleness checked against this adapter's cheap
