@@ -1,6 +1,6 @@
 use total_recall::read_pipeline::{
-    Clip, HarnessReader, IntermediateClock, LiveSession, ReadPipeline, SessionSource,
-    clip_records, pointer_for_record,
+    Clip, HarnessReader, IntermediateClock, LiveSession, ReadPipeline, SessionSource, clip_records,
+    pointer_for_record,
 };
 
 #[test]
@@ -14,7 +14,10 @@ fn an_intermediate_is_valid_only_when_the_source_clock_is_covered() {
 fn every_clipped_record_has_a_record_pointer() {
     let clipped = clip_records("session-a", ["alpha", "beta", "gamma"], 10);
     assert!(matches!(clipped, Clip::Clipped { .. }));
-    assert_eq!(pointer_for_record("session-a", 2), "sid://session-a?record=2");
+    assert_eq!(
+        pointer_for_record("session-a", 2),
+        "sid://session-a?record=2"
+    );
     assert!(clipped.pointer().is_some());
 }
 

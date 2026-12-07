@@ -12,7 +12,10 @@ pub struct LiveSession {
 
 impl LiveSession {
     pub fn new(id: impl Into<String>, source_mtime: u64) -> Self {
-        Self { id: id.into(), source_mtime }
+        Self {
+            id: id.into(),
+            source_mtime,
+        }
     }
 }
 
@@ -41,7 +44,10 @@ pub struct IntermediateClock {
 
 impl IntermediateClock {
     pub fn new(source_max: u64, written_at: u64) -> Self {
-        Self { source_max, written_at }
+        Self {
+            source_max,
+            written_at,
+        }
     }
 
     pub fn is_valid(self) -> bool {
@@ -50,8 +56,13 @@ impl IntermediateClock {
 }
 
 pub enum Clip {
-    Complete { records: Vec<String> },
-    Clipped { records: Vec<String>, pointer: String },
+    Complete {
+        records: Vec<String>,
+    },
+    Clipped {
+        records: Vec<String>,
+        pointer: String,
+    },
 }
 
 impl Clip {
@@ -109,12 +120,17 @@ pub struct HarnessReader {
 
 impl HarnessReader {
     pub fn new(harness: impl Into<String>) -> Self {
-        Self { harness: harness.into() }
+        Self {
+            harness: harness.into(),
+        }
     }
 
     pub fn read(&self, pipeline: &ReadPipeline, session_id: &str) -> Result<ReadResult, String> {
         if pipeline.sessions().iter().any(|s| s.id == session_id) {
-            Ok(ReadResult { harness: self.harness.clone(), materialized: true })
+            Ok(ReadResult {
+                harness: self.harness.clone(),
+                materialized: true,
+            })
         } else {
             Err(format!("unknown live session: {session_id}"))
         }
@@ -127,6 +143,10 @@ pub struct ReadResult {
 }
 
 impl ReadResult {
-    pub fn harness(&self) -> &str { &self.harness }
-    pub fn materialized(&self) -> bool { self.materialized }
+    pub fn harness(&self) -> &str {
+        &self.harness
+    }
+    pub fn materialized(&self) -> bool {
+        self.materialized
+    }
 }
