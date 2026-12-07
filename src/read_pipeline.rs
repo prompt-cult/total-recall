@@ -2,7 +2,16 @@
 //!
 //! The implementation is intentionally introduced behind black-box tests.
 
+use std::fs::{self, File};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context, Result};
+use arrow_array::{ArrayRef, Int64Array, RecordBatch, StringArray};
+use arrow_schema::{DataType, Field, Schema};
+use parquet::arrow::ArrowWriter;
+use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LiveSession {
@@ -148,5 +157,112 @@ impl ReadResult {
     }
     pub fn materialized(&self) -> bool {
         self.materialized
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MaterializedRecord {
+    pub record_key: String,
+    pub role: String,
+    pub timestamp: Option<i64>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ColumnarStore {
+    root: PathBuf,
+    harness: String,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+struct ArtifactMeta {
+    source_max: u64,
+    written_at: u64,
+}
+
+impl ColumnarStore {
+    pub fn new(root: impl Into<PathBuf>, harness: impl Into<String>) -> Self {
+        Self {
+            root: root.into(),
+            harness: harness.into(),
+        }
+    }
+
+    pub fn artifact_path(&self, session_id: &str) -> PathBuf {
+        self.root
+            .join(&self.harness)
+            .join(format!("{session_id}.parquet"))
+    }
+
+    fn meta_path(&self, session_id: &str) -> PathBuf {
+        self.root
+            .join(&self.harness)
+            .join(format!("{session_id}.meta.json"))
+    }
+
+    pub fn is_valid(&self, session_id: &str, source_max: u64) -> bool {
+        let Ok(meta) = fs::read(self.meta_path(session_id)) else {
+            return false;
+        };
+        let Ok(meta) = serde_json::from_slice::<ArtifactMeta>(&meta) else {
+            return false;
+        };
+        self.artifact_path(session_id).is_file()
+            && IntermediateClock::new(source_max, meta.written_at).is_valid()
+            && meta.source_max <= source_max
+    }
+
+    pub fn materialize(
+        &self,
+        session_id: &str,
+        source_max: u64,
+        records: &[MaterializedRecord],
+    ) -> Result<PathBuf> {
+        if self.is_valid(session_id, source_max) {
+            return Ok(self.artifact_path(session_id));
+        }
+        let dir = self.root.join(&self.harness);
+        fs::create_dir_all(&dir).context("create intermediate directory")?;
+        let path = self.artifact_path(session_id);
+        let meta_path = self.meta_path(session_id);
+        let tmp_path = path.with_extension("parquet.tmp");
+        let tmp_meta = meta_path.with_extension("json.tmp");
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_file(&meta_path);
+
+        let schema = Schema::new(vec![
+            Field::new("record_key", DataType::Utf8, false),
+            Field::new("role", DataType::Utf8, false),
+            Field::new("timestamp", DataType::Int64, true),
+        ]);
+        let keys = StringArray::from_iter_values(records.iter().map(|r| r.record_key.as_str()));
+        let roles = StringArray::from_iter_values(records.iter().map(|r| r.role.as_str()));
+        let timestamps = Int64Array::from(records.iter().map(|r| r.timestamp).collect::<Vec<_>>());
+        let columns: Vec<ArrayRef> = vec![Arc::new(keys), Arc::new(roles), Arc::new(timestamps)];
+        let batch = RecordBatch::try_new(Arc::new(schema.clone()), columns)
+            .context("build intermediate batch")?;
+        let file = File::create(&tmp_path).context("create parquet temporary")?;
+        let mut writer =
+            ArrowWriter::try_new(file, Arc::new(schema), None).context("open parquet writer")?;
+        writer.write(&batch).context("write parquet batch")?;
+        writer.close().context("close parquet writer")?;
+        fs::rename(&tmp_path, &path).context("publish parquet intermediate")?;
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        fs::write(
+            &tmp_meta,
+            serde_json::to_vec(&ArtifactMeta {
+                source_max,
+                written_at: now,
+            })?,
+        )
+        .context("write intermediate metadata")?;
+        fs::rename(&tmp_meta, &meta_path).context("publish intermediate metadata")?;
+        Ok(path)
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
     }
 }
