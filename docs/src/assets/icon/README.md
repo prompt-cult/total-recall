@@ -13,10 +13,13 @@ silicon, drawn bold enough to survive a 16 px taskbar glyph.
 
 ## Files
 
-- `icon.svg` — the purchased vector (1200 pt viewBox, single path, black on
-  transparent). Source of truth for every derived form: the site banner, the
-  favicon and the installer icon.
-- `icon-1200.png` — the 1200×1200 PNG render from the purchase.
+- `noun_ArtificialIntelligence_8079168.svg` — the purchased vector (1200 pt
+  viewBox, single path, black on transparent). Source of truth for every
+  derived form: the site banner, the favicon and the installer icon.
+- `noun_ArtificialIntelligence_8079168_@1200.png` — the 1200×1200 PNG render
+  from the purchase.
+
+Licensing and provenance: see [LICENCE.md](LICENCE.md) in this folder.
 
 ## Derived forms (elsewhere in the repo)
 
