@@ -87,6 +87,15 @@ jobs:
           for HELP_ARG in -h --help help; do
             test "$("$EXE" "$HELP_ARG" | sed -n '1p')" = "$EXPECTED"
           done
+      - name: Build Windows NSIS installer
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          choco install nsis -y --no-progress
+          $releaseVersion = $env:VERSION.TrimStart('v')
+          & makensis "/DVERSION=$releaseVersion" windows/installer/total-recall.nsi
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item "windows/installer/total-recall-$($env:VERSION.TrimStart('v'))-setup.exe" dist/ -Force
       # The archive name is the contract with mise/aqua/ubi: <name>_<version>_<target-triple>.tar.gz
       # (goreleaser's convention). mise's asset autodetection reads the OS token
       # (darwin/linux), the arch token (x86_64/aarch64) and the libc token (gnu)
@@ -132,7 +141,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: total-recall-${{ matrix.triple }}
-          path: dist/*.tar.gz
+          path: dist/*
 
   release:
     needs: build
@@ -153,7 +162,7 @@ jobs:
         run: |
           set -euo pipefail
           cd dist
-          sha256sum *.tar.gz > SHA256SUMS
+          sha256sum * > SHA256SUMS
           cat SHA256SUMS
       - name: Extract release notes from CHANGELOG
         run: |
