@@ -8,6 +8,7 @@ pub mod mercury;
 pub mod profile_cache;
 pub mod profile_cache_types;
 pub mod prompt;
+pub mod read_pipeline;
 pub mod recall;
 pub mod redact;
 pub mod report_cap;
@@ -38,6 +39,7 @@ pub use rollout::pi::PiAdapter;
 pub use rollout::vibe::VibeAdapter;
 pub use rollout::{
     BackendKind, EventType, IDS_PER_LISTING_ROW, InterestingEvent, LISTING_ROW_CAP, ListingRow,
-    ModelChange, ModelIdentity, QaOption, QaPair, RolloutAdapter, RolloutMessage, SessionListing,
-    SessionProfile, SessionSummary, message_to_text, messages_to_text, summarize_tool_call,
+    ModelChange, ModelIdentity, QaOption, QaPair, ResolvedRecord, RolloutAdapter, RolloutMessage,
+    SessionListing, SessionProfile, SessionSummary, message_to_text, messages_to_text,
+    summarize_tool_call,
 };

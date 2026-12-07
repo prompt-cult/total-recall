@@ -16,6 +16,14 @@ use crate::redact::redact_secrets;
 /// list, so "unreadable" can never be mistaken for "nothing found".
 pub type ReadResult<T> = Result<T, String>;
 
+/// The exact record returned by a backend pointer resolver.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedRecord {
+    pub session_id: String,
+    pub record_id: String,
+    pub data: serde_json::Value,
+}
+
 /// Render a rollout-payload I/O failure, naming the path: the user has to be
 /// able to see which file the tool could not read.
 pub fn read_error(path: &Path, err: &std::io::Error) -> String {
@@ -957,6 +965,15 @@ pub trait RolloutAdapter: Send + Sync {
         None
     }
 
+    /// Resolve one backend-neutral `sid://` pointer. Existing commands do not
+    /// call this yet; it fixes the abstraction boundary for future read paths.
+    fn resolve_pointer(&self, _pointer: &crate::sid_uri::SidUri) -> ReadResult<ResolvedRecord> {
+        Err(format!(
+            "pointer resolution is not available for the {} harness",
+            self.name()
+        ))
+    }
+
     /// Resolve a session selector for direct indexing. The default preserves
     /// canonical-listing resolution; adapters with a cheap store-side match may
     /// override it so indexing one session never needs a full payload listing.
@@ -1123,6 +1140,25 @@ pub trait RolloutAdapter: Send + Sync {
             .parent()
             .unwrap_or_else(|| std::path::Path::new("."))
             .join(".tr_intermediates")
+    }
+
+    /// Materialize the harness-local columnar read-through artifact. The
+    /// source clock and record stream are obtained from this live adapter on
+    /// every call; no listing or profile cache participates in validity.
+    fn materialize_intermediate(&self, session_id: &str) -> ReadResult<PathBuf> {
+        let records = self.record_stream(session_id)?;
+        let rows = records
+            .iter()
+            .map(|record| crate::read_pipeline::MaterializedRecord {
+                record_key: record.record_key.clone(),
+                role: record.role.clone(),
+                timestamp: record.ts,
+            })
+            .collect::<Vec<_>>();
+        let source_max = self.payload_stamp(session_id).unwrap_or_default().max(0) as u64;
+        crate::read_pipeline::ColumnarStore::new(self.intermediate_root(), self.name())
+            .materialize(session_id, source_max, &rows)
+            .map_err(|err| format!("materialize {session_id}: {err:#}"))
     }
 
     /// Every `todowrite` flush of a session, in order, for `todo_history`:
