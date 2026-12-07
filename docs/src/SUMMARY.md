@@ -5,6 +5,7 @@
   - [MCP setup](mcp-setup.md)
   - [Tools](tools.md)
   - [Configuration](configuration.md)
+  - [Read pipeline and data-model laws](read-pipeline.md)
   - [Troubleshooting](troubleshooting.md)
   - [Operations](operations/opencode-store-vacuum.md)
 - [简体中文](index-CN.md)
