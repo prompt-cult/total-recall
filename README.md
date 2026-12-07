@@ -15,6 +15,16 @@ OpenCode, Codex, and Pi.
 
 ## Install
 
+## Read pipeline and pointers
+
+New read-path work follows the seven data-model laws in
+[`docs/src/read-pipeline.md`](docs/src/read-pipeline.md): live session
+metadata, mtime-valid per-harness intermediates, bounded textual output, and
+one pointer for every clip. The proof-slice pointer grammar is
+`sid://<session-id>?record=<record-id>`. OpenCode resolves the record key as
+the exact SQLite `part.id`, so a clipped tool result can be recovered without
+confusing it with another part in the same message.
+
 See the [installation guide](https://prompt-cult.github.io/total-recall/installation.html).
 
 With [mise](https://mise.jdx.dev):

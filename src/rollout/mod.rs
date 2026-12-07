@@ -16,6 +16,14 @@ use crate::redact::redact_secrets;
 /// list, so "unreadable" can never be mistaken for "nothing found".
 pub type ReadResult<T> = Result<T, String>;
 
+/// The exact record returned by a backend pointer resolver.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedRecord {
+    pub session_id: String,
+    pub record_id: String,
+    pub data: serde_json::Value,
+}
+
 /// Render a rollout-payload I/O failure, naming the path: the user has to be
 /// able to see which file the tool could not read.
 pub fn read_error(path: &Path, err: &std::io::Error) -> String {
@@ -955,6 +963,15 @@ pub trait RolloutAdapter: Send + Sync {
     /// by `resolve_location` once call sites move; this method stays for them.
     fn resolve_canonical_id(&self, _session_id: &str) -> Option<String> {
         None
+    }
+
+    /// Resolve one backend-neutral `sid://` pointer. Existing commands do not
+    /// call this yet; it fixes the abstraction boundary for future read paths.
+    fn resolve_pointer(&self, _pointer: &crate::sid_uri::SidUri) -> ReadResult<ResolvedRecord> {
+        Err(format!(
+            "pointer resolution is not available for the {} harness",
+            self.name()
+        ))
     }
 
     /// Resolve a session selector for direct indexing. The default preserves
