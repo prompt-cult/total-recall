@@ -1125,6 +1125,25 @@ pub trait RolloutAdapter: Send + Sync {
             .join(".tr_intermediates")
     }
 
+    /// Materialize the harness-local columnar read-through artifact. The
+    /// source clock and record stream are obtained from this live adapter on
+    /// every call; no listing or profile cache participates in validity.
+    fn materialize_intermediate(&self, session_id: &str) -> ReadResult<PathBuf> {
+        let records = self.record_stream(session_id)?;
+        let rows = records
+            .iter()
+            .map(|record| crate::read_pipeline::MaterializedRecord {
+                record_key: record.record_key.clone(),
+                role: record.role.clone(),
+                timestamp: record.ts,
+            })
+            .collect::<Vec<_>>();
+        let source_max = self.payload_stamp(session_id).unwrap_or_default().max(0) as u64;
+        crate::read_pipeline::ColumnarStore::new(self.intermediate_root(), self.name())
+            .materialize(session_id, source_max, &rows)
+            .map_err(|err| format!("materialize {session_id}: {err:#}"))
+    }
+
     /// Every `todowrite` flush of a session, in order, for `todo_history`:
     /// the whole todo list as each flush wrote it, with the ISO8601
     /// timestamp of the message that carried it. `full` reads the entire
