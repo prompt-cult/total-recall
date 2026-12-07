@@ -5,6 +5,7 @@ use std::path::Path;
 use total_recall::LISTING_ROW_CAP;
 use total_recall::RolloutAdapter;
 use total_recall::rollout::opencode::OpenCodeAdapter;
+use total_recall::sid_uri::parse as parse_sid_uri;
 
 use common::scratch::{ScratchRoot, scratch};
 
@@ -188,6 +189,21 @@ fn test_opencode_read_session() {
         "tool summary should mention the command: {}",
         assistant.tool_calls_summary[0]
     );
+}
+
+#[test]
+fn pointer_resolves_the_exact_elided_opencode_part() {
+    let (_fixture, adapter) = fixture_adapter("pointer");
+    let pointer = parse_sid_uri("sid://ses_fixture0001aaaa?record=part2").unwrap();
+    let resolved = adapter
+        .resolve_pointer(&pointer)
+        .expect("pointer resolves against the fixture store");
+
+    assert_eq!(resolved.session_id, "ses_fixture0001aaaa");
+    assert_eq!(resolved.record_id, "part2");
+    assert_eq!(resolved.data["type"], "tool");
+    assert_eq!(resolved.data["callID"], "c1");
+    assert_eq!(resolved.data["state"]["output"], "ok");
 }
 
 #[test]

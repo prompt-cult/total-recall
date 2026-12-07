@@ -6,9 +6,10 @@ use rusqlite::{Connection, OpenFlags};
 
 use super::{
     BackendKind, EventType, InterestingEvent, LISTING_ROW_CAP, ModelChange, ModelIdentity,
-    OPENCODE_ROOT_ENV_VAR, QaPair, ReadResult, RolloutAdapter, RolloutMessage, SessionListing,
-    SessionProfile, SessionSummary, ToolCallDetail, no_session_error, pair_tool_results,
-    parse_questions_payload, parse_quoted_string, resolve_root, summarize_tool_call,
+    OPENCODE_ROOT_ENV_VAR, QaPair, ReadResult, ResolvedRecord, RolloutAdapter, RolloutMessage,
+    SessionListing, SessionProfile, SessionSummary, ToolCallDetail, no_session_error,
+    pair_tool_results, parse_questions_payload, parse_quoted_string, resolve_root,
+    summarize_tool_call,
 };
 use crate::todo_history::{TodoItemState, TodoWrite};
 
@@ -79,6 +80,49 @@ impl OpenCodeAdapter {
             |row| row.get(0),
         )
         .ok()
+    }
+
+    /// Resolve `sid://<session>?record=<part id>` to the exact SQLite part.
+    /// The part key, rather than the message key, identifies the elided value
+    /// because one message can contain multiple parts.
+    pub fn resolve_part_pointer(
+        &self,
+        pointer: &crate::sid_uri::SidUri,
+    ) -> ReadResult<ResolvedRecord> {
+        let record_id = pointer
+            .record()
+            .ok_or_else(|| "sid pointer must name a record for OpenCode resolution".to_string())?;
+        let conn = self.connect()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT session_id, id, data FROM part
+                 WHERE session_id = ?1 AND id = ?2 LIMIT 1",
+            )
+            .map_err(|e| format!("cannot prepare pointer resolver: {e}"))?;
+        stmt.query_row(rusqlite::params![pointer.session(), record_id], |row| {
+            let session_id = row.get(0)?;
+            let record_id = row.get(1)?;
+            let data: String = row.get(2)?;
+            let data = serde_json::from_str(&data).map_err(|e| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    2,
+                    rusqlite::types::Type::Text,
+                    Box::new(e),
+                )
+            })?;
+            Ok(ResolvedRecord {
+                session_id,
+                record_id,
+                data,
+            })
+        })
+        .map_err(|e| {
+            format!(
+                "no opencode part '{}' in session '{}': {e}",
+                record_id,
+                pointer.session()
+            )
+        })
     }
 }
 
@@ -987,6 +1031,10 @@ impl RolloutAdapter for OpenCodeAdapter {
             });
         }
         Ok(changes)
+    }
+
+    fn resolve_pointer(&self, pointer: &crate::sid_uri::SidUri) -> ReadResult<ResolvedRecord> {
+        self.resolve_part_pointer(pointer)
     }
 }
 
