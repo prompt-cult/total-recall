@@ -8,6 +8,7 @@ pub mod mercury;
 pub mod profile_cache;
 pub mod profile_cache_types;
 pub mod prompt;
+pub mod read_pipeline;
 pub mod recall;
 pub mod redact;
 pub mod report_cap;

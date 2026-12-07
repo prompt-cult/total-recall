@@ -7,6 +7,7 @@
   - [Configuration](configuration.md)
   - [Read pipeline and data-model laws](read-pipeline.md)
   - [Troubleshooting](troubleshooting.md)
+  - [Data model laws and read pipeline](architecture.md)
   - [Operations](operations/opencode-store-vacuum.md)
 - [简体中文](index-CN.md)
   - [安装](installation-CN.md)

@@ -48,6 +48,9 @@ anyhow = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 memmap2 = "0.9"
+arrow-array = "56"
+arrow-schema = "56"
+parquet = { version = "56", features = ["arrow"] }
 reqwest = { version = "0.12", features = ["json"] }
 dotenvy = { version = "0.15", optional = true }
 rmcp = { version = "3.3", features = ["server", "transport-io"] }
