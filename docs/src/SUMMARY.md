@@ -6,6 +6,7 @@
   - [Tools](tools.md)
   - [Configuration](configuration.md)
   - [Troubleshooting](troubleshooting.md)
+  - [Data model laws and read pipeline](architecture.md)
   - [Operations](operations/opencode-store-vacuum.md)
 - [简体中文](index-CN.md)
   - [安装](installation-CN.md)
