@@ -46,7 +46,7 @@ fn a_harness_reader_materializes_only_its_own_intermediate() {
 #[test]
 fn stale_intermediates_are_rebuilt_deterministically_per_harness() {
     let root = scratch("columnar");
-    let store = ColumnarStore::new(&root, "vibe");
+    let store = ColumnarStore::new(root.to_path_buf(), "vibe");
     let records = vec![MaterializedRecord {
         record_key: "0".into(),
         role: "user".into(),
@@ -64,7 +64,7 @@ fn stale_intermediates_are_rebuilt_deterministically_per_harness() {
     assert_eq!(first, second);
     assert!(second.extension().is_some_and(|ext| ext == "parquet"));
     assert!(
-        !ColumnarStore::new(&root, "codex")
+        !ColumnarStore::new(root.to_path_buf(), "codex")
             .artifact_path("session-a")
             .exists()
     );
