@@ -160,20 +160,40 @@ impl Mcp {
         self.read_until_id(id)["result"]["tools"].clone()
     }
 
-    /// The SERVED input schema's properties for one tool.
-    fn schema(&mut self, name: &str) -> Map<String, Value> {
+    /// Served schemas and tool names. The default build is vendor-free, so
+    /// summary tools must be absent rather than advertised and failing.
+    fn schemas(&mut self) -> (Value, Vec<String>) {
         let tools = self.tools_list();
-        let tool = tools
+        let names: Vec<String> = tools
             .as_array()
             .expect("tools array")
             .iter()
-            .find(|t| t["name"].as_str() == Some(name))
-            .unwrap_or_else(|| panic!("{name} is registered"));
-        tool["inputSchema"]["properties"]
-            .as_object()
-            .unwrap_or_else(|| panic!("{name} serves a properties object"))
-            .clone()
+            .filter_map(|t| t["name"].as_str().map(String::from))
+            .collect();
+        for hidden in [
+            "summarise_from",
+            "prior_period_summary",
+            "chat_with_summary_llm",
+        ] {
+            assert!(
+                !names.iter().any(|name| name == hidden),
+                "{hidden} must be hidden without a summary provider key: {names:?}"
+            );
+        }
+        (tools, names)
     }
+}
+
+fn schema_from(tools: &Value, name: &str) -> Map<String, Value> {
+    tools
+        .as_array()
+        .expect("tools array")
+        .iter()
+        .find(|t| t["name"].as_str() == Some(name))
+        .unwrap_or_else(|| panic!("{name} is registered"))["inputSchema"]["properties"]
+        .as_object()
+        .unwrap_or_else(|| panic!("{name} serves a properties object"))
+        .clone()
 }
 
 fn spawn() -> (Mcp, common::scratch::ScratchRoot) {
@@ -230,7 +250,7 @@ fn reap(mcp: &mut Mcp) {
 
 /// Every tool that takes parameters, with the arguments that get it past its
 /// required fields.
-fn tools() -> [(&'static str, Value); 12] {
+fn tools() -> [(&'static str, Value); 13] {
     [
         ("list_sessions", json!({})),
         ("profile_session", json!({})),
@@ -242,18 +262,17 @@ fn tools() -> [(&'static str, Value); 12] {
         ("cache_delete_latest", json!({})),
         ("prior_period_summary", json!({})), // the deleted total_recall tool is gone
         ("index_sessions", json!({})),
-        (
-            "do_android_dream_of_electric_sheep",
-            json!({"query": "release"}),
-        ),
+        ("rebuild_tantivy_index", json!({})),
+        ("tantivy_ranked_search", json!({"query": "release"})),
         ("line_histogram", json!({"file_path": "{FILE}"})),
     ]
 }
 
-const WINDOW_TOOLS: [&str; 3] = [
+const WINDOW_TOOLS: [&str; 4] = [
     "list_sessions",
     "index_sessions",
-    "do_android_dream_of_electric_sheep",
+    "rebuild_tantivy_index",
+    "tantivy_ranked_search",
 ];
 
 const CONTRADICTION: &str =
@@ -263,7 +282,7 @@ const CONTRADICTION: &str =
 /// required arguments need.
 fn zero_hours_call(tool: &str) -> Value {
     match tool {
-        "do_android_dream_of_electric_sheep" => json!({"query": "release", "hours_back": 0}),
+        "tantivy_ranked_search" => json!({"query": "release", "hours_back": 0}),
         _ => json!({"hours_back": 0}),
     }
 }
@@ -275,7 +294,7 @@ fn all_with(hours: Value) -> Value {
 #[test]
 fn hours_back_zero_is_the_default_window_on_every_window_tool() {
     let (mut mcp, _dir) = spawn();
-    // The sheep search needs an index; build one over the whole store so the
+    // The ranked search needs an index; build one over the whole store so the
     // window is the only thing that can exclude the epoch-old session.
     let (err, text) = mcp.call("index_sessions", json!({"all": true}));
     assert!(!err, "whole-store indexing succeeds: {text}");
@@ -305,7 +324,7 @@ fn all_true_with_zero_hours_is_the_whole_store_and_a_real_window_still_contradic
     assert!(!err, "whole-store indexing succeeds: {text}");
     for tool in WINDOW_TOOLS {
         let args = match tool {
-            "do_android_dream_of_electric_sheep" => {
+            "tantivy_ranked_search" => {
                 json!({"query": "release", "all": true, "hours_back": 0})
             }
             _ => all_with(json!(0)),
@@ -321,7 +340,7 @@ fn all_true_with_zero_hours_is_the_whole_store_and_a_real_window_still_contradic
         );
 
         let args = match tool {
-            "do_android_dream_of_electric_sheep" => {
+            "tantivy_ranked_search" => {
                 json!({"query": "release", "all": true, "hours_back": 24})
             }
             _ => all_with(json!(24)),
@@ -342,12 +361,10 @@ fn all_true_with_zero_hours_is_the_whole_store_and_a_real_window_still_contradic
 #[test]
 fn served_schemas_state_the_bounds_the_handlers_enforce() {
     let (mut mcp, _dir) = spawn();
-    // Every window tool states minimum 1 on hours_back, so a schema-honouring
-    // client cannot send the 0 that the handler reads as "omitted".
-    let mut window_tools = WINDOW_TOOLS.to_vec();
-    window_tools.push("prior_period_summary");
+    let (tools, _) = mcp.schemas();
+    let window_tools = WINDOW_TOOLS.to_vec();
     for tool in window_tools {
-        let props = mcp.schema(tool);
+        let props = schema_from(&tools, tool);
         let hours = &props["hours_back"];
         assert_eq!(
             hours["minimum"].as_f64(),
@@ -363,7 +380,7 @@ fn served_schemas_state_the_bounds_the_handlers_enforce() {
         );
     }
     // The numeric bounds the handlers enforce.
-    let cases: [(&str, &str, Option<f64>, Option<f64>); 14] = [
+    let cases: [(&str, &str, Option<f64>, Option<f64>); 12] = [
         ("extract_messages", "limit", Some(0.0), Some(1000.0)),
         ("extract_messages", "offset", Some(0.0), None),
         (
@@ -384,23 +401,16 @@ fn served_schemas_state_the_bounds_the_handlers_enforce() {
         ("extract_by_type", "max_bytes", Some(0.0), Some(8_388_608.0)),
         ("list_sessions", "max_bytes", Some(1.0), Some(8_388_608.0)),
         (
-            "do_android_dream_of_electric_sheep",
+            "tantivy_ranked_search",
             "max_bytes",
             Some(1.0),
             Some(8_388_608.0),
         ),
-        (
-            "prior_period_summary",
-            "max_bytes",
-            Some(1.0),
-            Some(8_388_608.0),
-        ),
-        ("summarise_from", "from_id", Some(1.0), None),
         ("line_histogram", "line", Some(1.0), None),
         ("line_histogram", "start", Some(1.0), None),
     ];
     for (tool, field, min, max) in cases {
-        let props = mcp.schema(tool);
+        let props = schema_from(&tools, tool);
         let prop = props
             .get(field)
             .unwrap_or_else(|| panic!("{tool} takes {field}"));
@@ -416,17 +426,44 @@ fn served_schemas_state_the_bounds_the_handlers_enforce() {
         );
     }
     // line_histogram's `end` is 1-based like `start`.
-    let props = mcp.schema("line_histogram");
+    let props = schema_from(&tools, "line_histogram");
     assert_eq!(props["end"]["minimum"].as_f64(), Some(1.0));
+
+    // Summary schemas exist in the handler, but default discovery hides them.
+    // Direct calls still reach parameter validation and name the missing key.
+    for (tool, args, field) in [
+        (
+            "prior_period_summary",
+            json!({"hour_back": 24}),
+            "hours_back",
+        ),
+        (
+            "summarise_from",
+            json!({"from_id": 1, "hour_back": 24}),
+            "from_id",
+        ),
+    ] {
+        let (err, text) = mcp.call(tool, args);
+        assert!(
+            err,
+            "{tool} rejects unknown fields even when hidden: {text}"
+        );
+        assert!(text.contains("unrecognised field `hour_back`"), "{text}");
+        assert!(text.contains(field), "{text}");
+    }
     reap(&mut mcp);
 }
 
 #[test]
-fn every_tool_rejects_an_unknown_field_by_name_and_lists_what_it_accepts() {
+fn every_lossless_tool_rejects_an_unknown_field_by_name_and_lists_what_it_accepts() {
     let (mut mcp, dir) = spawn();
+    let (served, names) = mcp.schemas();
     for (tool, base) in tools() {
+        if !names.iter().any(|name| name == tool) {
+            continue;
+        }
+        let accepted = schema_from(&served, tool);
         let base = file_args(&base, &dir);
-        let accepted = mcp.schema(tool);
         let mut args = base.clone();
         let args_map = args.as_object_mut().expect("object args");
         args_map.insert("hour_back".to_string(), json!(24));
@@ -457,7 +494,7 @@ fn every_tool_rejects_an_unknown_field_by_name_and_lists_what_it_accepts() {
 fn every_numeric_input_out_of_range_returns_the_house_form() {
     let (mut mcp, dir) = spawn();
     // (tool, args, the field the error must name)
-    let cases: [(&str, Value, &str); 22] = [
+    let cases: [(&str, Value, &str); 23] = [
         ("list_sessions", json!({"hours_back": -1}), "hours_back"),
         ("list_sessions", json!({"max_bytes": -1}), "max_bytes"),
         (
@@ -467,12 +504,17 @@ fn every_numeric_input_out_of_range_returns_the_house_form() {
         ),
         ("index_sessions", json!({"hours_back": -7}), "hours_back"),
         (
-            "do_android_dream_of_electric_sheep",
+            "rebuild_tantivy_index",
+            json!({"hours_back": -7}),
+            "hours_back",
+        ),
+        (
+            "tantivy_ranked_search",
             json!({"query": "release", "hours_back": -1}),
             "hours_back",
         ),
         (
-            "do_android_dream_of_electric_sheep",
+            "tantivy_ranked_search",
             json!({"query": "release", "max_bytes": -3}),
             "max_bytes",
         ),

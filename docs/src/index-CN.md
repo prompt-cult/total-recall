@@ -11,6 +11,18 @@
 - 可选的 LLM 支持的摘要。核心日志挖掘无需 API 密钥。
 - 大结果采用有界响应，并附溢出文件。
 
+## 三种读取模式
+
+按保真度选择：
+
+| 模式 | 工具面 | 保证 |
+|---|---|---|
+| **当下读取** | `he_said_she_said_they_did`、`extract_messages`、`extract_by_type` | 无损读取当前对话：逐字的用户/助手文本、动作和压缩边界。不调用 LLM。 |
+| **回溯检索** | `tantivy_ranked_search`（`tantivy-ranked-search`），然后提取 | 无损历史查找。Tantivy 排序用于定位源记录；提取读取记录，不做摘要。不调用 LLM。 |
+| **上下文启动** | `summarise_from`、`prior_period_summary`、`chat_with_summary_llm` | 有损的 LLM 定位。摘要压缩历史，可能遗漏细节；需要准确措辞或完整性时，请使用无损模式。 |
+
+前两种模式是默认选择。摘要 LLM 工具需要显式启用：默认构建不含 LLM 提供商，MCP 在其编译内置提供商的密钥配置好之前会隐藏这三个有损工具。参见[配置](configuration-CN.md#可选-llm-摘要)。
+
 ## Harness
 
 | Harness | 默认存储 |
@@ -34,16 +46,16 @@
 total-recall --harness vibe list
 total-recall --harness opencode --session <id> extract-by-type --type user --full
 total-recall --harness codex index --hours 24
-total-recall --harness pi do-android-dream-of-electric-sheep --query 'error handling'
+total-recall --harness pi tantivy-ranked-search --query 'error handling'
 ```
 
 面向存储的 CLI 命令必须提供 `--harness`。运行 `total-recall --help` 查看完整 CLI 面，或运行 `total-recall skill` 获取内置用法指南。
 
 ## 数据处理
 
-会话存储以只读方式打开。total-recall 不会压缩、清理或重写 harness 历史。搜索索引与剖析/摘要缓存存放在独立的可丢弃目录中；大型工具响应可能会在系统临时目录中创建私有溢出文件。
+会话存储以只读方式打开。total-recall 不会压缩、清理或重写 harness 历史。搜索索引与剖析/摘要缓存存放在独立的可丢弃目录中；大型工具响应可能会在系统临时目录中创建私有溢出文件。绝不要用 `head`、`tail` 或过滤器缩小有界响应：应改为用 `offset` 分页，并读取 EOF 标记所指的溢出文件。参见[工具](tools-CN.md#输出与溢出)。
 
-只有可选的 LLM 工具会把会话文本发送给外部提供商。列举、剖析、提取、索引、搜索、缓存检查和阅读报告都保留在本地，不需要任何密钥。参见[配置](configuration-CN.md#可选-llm-摘要)。
+只有可选的有损 LLM 工具会把文本发送给外部提供商。列举、剖析、提取、索引、搜索、缓存检查和无损阅读报告都保留在本地，不需要任何密钥。显式启用构建、密钥和 MCP 发现约定参见[配置](configuration-CN.md#可选-llm-摘要)。
 
 ## 开始使用
 

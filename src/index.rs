@@ -34,28 +34,54 @@ pub enum ReindexDecision {
     Stale,
 }
 
+/// The state of one session's index for a read-only search pass. Rebuilding
+/// is deliberately not a variant: only an explicit index/rebuild call writes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IndexStatus {
+    Fresh,
+    NotIndexed,
+    Stale,
+    Corrupt(String),
+}
+
+/// Inspect an index without opening a Tantivy writer or changing any file.
+/// Unreadable metadata is corruption, not a reason to rebuild behind the
+/// caller's back. An adapter with no payload stamp cannot prove freshness.
+pub fn index_status(adapter: &dyn RolloutAdapter, session_id: &str) -> IndexStatus {
+    let canonical = crate::harness::canonical_session_id(adapter, session_id);
+    let path = meta_path(adapter, &canonical);
+    if !path.is_file() {
+        return IndexStatus::NotIndexed;
+    }
+    let meta = match std::fs::read_to_string(&path) {
+        Ok(meta) => meta,
+        Err(e) => return IndexStatus::Corrupt(format!("cannot read index meta: {e}")),
+    };
+    let meta: serde_json::Value = match serde_json::from_str(&meta) {
+        Ok(meta) => meta,
+        Err(e) => return IndexStatus::Corrupt(format!("cannot parse index meta: {e}")),
+    };
+    let source_mtime = meta.get("source_mtime").and_then(|m| m.as_u64());
+    match (source_mtime, adapter.payload_stamp(&canonical)) {
+        (Some(built), Some(now)) if built == now as u64 => IndexStatus::Fresh,
+        _ => IndexStatus::Stale,
+    }
+}
+
 /// Payload-stamp gate: the meta records the source stamp it indexed
 /// (`source_mtime`); a build is fresh only while that matches the adapter's
 /// current payload stamp. A harness that cannot report a stamp is always stale,
-/// so the gate never claims freshness it cannot verify. No index is stale.
+/// so the gate never claims freshness it cannot verify. This is read-only;
+/// callers that want a replacement must invoke the explicit indexing path.
 pub fn index_session_fresh(
     adapter: &dyn RolloutAdapter,
     session_id: &str,
 ) -> Result<ReindexDecision, String> {
-    let canonical = crate::harness::canonical_session_id(adapter, session_id);
-    if !index_exists(adapter, &canonical) {
-        return Ok(ReindexDecision::Stale);
-    }
-    let meta = std::fs::read_to_string(meta_path(adapter, &canonical))
-        .map_err(|e| format!("cannot read index meta: {e}"))?;
-    let meta: serde_json::Value =
-        serde_json::from_str(&meta).map_err(|e| format!("cannot parse index meta: {e}"))?;
-    let source_mtime = meta.get("source_mtime").and_then(|m| m.as_u64());
-    let payload_mtime = adapter.payload_stamp(&canonical);
-    match (source_mtime, payload_mtime) {
-        (Some(built), Some(now)) if built == now as u64 => Ok(ReindexDecision::Fresh),
-        _ => Ok(ReindexDecision::Stale),
-    }
+    Ok(match index_status(adapter, session_id) {
+        IndexStatus::Fresh => ReindexDecision::Fresh,
+        IndexStatus::NotIndexed | IndexStatus::Stale => ReindexDecision::Stale,
+        IndexStatus::Corrupt(e) => return Err(e),
+    })
 }
 
 pub fn annotate_sessions(sessions: &mut [SessionSummary], adapter: &dyn RolloutAdapter) {
@@ -282,15 +308,17 @@ pub struct Hit {
     pub in_thinking: bool,
 }
 
-/// The structured search outcome behind `do_android_dream_of_electric_sheep`:
+/// The structured search outcome behind `tantivy_ranked_search`:
 /// relevance-ordered hits plus the counts the record stream's meta record
 /// carries. The prose rendering died with the JSONL cutover — the MCP layer
 /// streams these as records; the CLI renders its own human-facing table.
+#[derive(Debug)]
 pub struct SearchOutcome {
     pub query: String,
     pub sessions_searched: usize,
     pub sessions_with_hits: usize,
     pub not_indexed: Vec<String>,
+    pub stale: Vec<String>,
     pub unmatched: Vec<String>,
     pub corrupt: Vec<String>,
     pub hits: Vec<Hit>,
@@ -347,9 +375,7 @@ pub fn search(
     directory: Option<&str>,
 ) -> Result<SearchOutcome, String> {
     if query.trim().is_empty() {
-        return Err(
-            "do-android-dream-of-electric-sheep requires a tantivy query in `query`".to_string(),
-        );
+        return Err("tantivy-ranked-search requires a tantivy query in `query`".to_string());
     }
 
     let (selected, unmatched) = select_sessions(adapter, sessions, hours_back, directory);
@@ -363,23 +389,28 @@ pub fn search(
     let tokens = query_tokens(query);
     let mut hits: Vec<Hit> = Vec::new();
     let mut not_indexed: Vec<String> = Vec::new();
+    let mut stale: Vec<String> = Vec::new();
     let mut corrupt: Vec<String> = Vec::new();
     let mut sessions_with_hits = 0usize;
 
     for summary in &selected {
-        // A stale index is rebuilt whenever the adapter can prove a payload
-        // stamp. A store that cannot prove freshness is reported rather than
-        // silently serving an index of unknown age.
-        if index_session_fresh(adapter, &summary.session_id)? == ReindexDecision::Stale {
-            let has_index = index_exists(adapter, &summary.session_id);
-            if summary.backend_kind == Some(crate::rollout::BackendKind::File)
-                || (has_index && adapter.payload_stamp(&summary.session_id).is_some())
-            {
-                index_session(adapter, &summary.session_id)?;
-            } else {
+        // Search is a read-only consumer of indexes. Missing, stale and
+        // corrupt states are reported to the caller; only an explicit
+        // index/rebuild call may replace or create an index.
+        match index_status(adapter, &summary.session_id) {
+            IndexStatus::NotIndexed => {
                 not_indexed.push(summary.session_id.clone());
                 continue;
             }
+            IndexStatus::Stale => {
+                stale.push(summary.session_id.clone());
+                continue;
+            }
+            IndexStatus::Corrupt(reason) => {
+                corrupt.push(format!("{}: {reason}", summary.session_id));
+                continue;
+            }
+            IndexStatus::Fresh => {}
         }
         let dir = session_index_dir(adapter, &summary.session_id);
         let result = (|| -> Result<Vec<Hit>, String> {
@@ -434,7 +465,7 @@ pub fn search(
                 }
                 hits.extend(session_hits);
             }
-            Err(e) => corrupt.push(e),
+            Err(e) => corrupt.push(format!("{}: {e}", summary.session_id)),
         }
     }
 
@@ -449,6 +480,7 @@ pub fn search(
         sessions_searched: selected.len(),
         sessions_with_hits,
         not_indexed,
+        stale,
         unmatched,
         corrupt,
         hits,

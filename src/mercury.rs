@@ -63,13 +63,13 @@ pub fn unknown_provider_error(requested: &str) -> String {
     )
 }
 
-/// Build the LLM provider for `name` (`None` = the default vendor, `mercury`),
+/// Build the LLM provider for `name` (`None` = the default compiled-in vendor),
 /// or fail descriptively when that vendor is not compiled into this build.
 /// This is the single construction point for both the CLI and the MCP server,
 /// so a vendor-free build fails the same way everywhere and never falls back
 /// to a vendor the caller did not ask for.
 pub fn provider_for(name: Option<&str>) -> Result<MercuryProvider> {
-    let requested = name.unwrap_or("mercury");
+    let requested = name.unwrap_or(default_provider());
     if !KNOWN_VENDORS.contains(&requested) {
         return Err(anyhow!(unknown_provider_error(requested)));
     }
@@ -178,7 +178,7 @@ pub struct Usage {
 
 /// One one-shot chat completion: the reply text, the wall-clock time it took,
 /// the token accounting and the API's `finish_reason`. The shape
-/// `chat_with_mercury` returns as data — the response, the speed, the tokens.
+/// `chat_with_summary_llm` returns as data — the response, the speed, the tokens.
 #[derive(Debug, Clone)]
 pub struct ChatOnce {
     pub text: String,
@@ -187,28 +187,57 @@ pub struct ChatOnce {
     pub finish_reason: Option<String>,
 }
 
-/// The house key-guard error: names WHERE to set `INCEPTION_API_KEY`, for
-/// whichever path the caller came in by. An EMPTY key string is the same as
-/// missing. This runs BEFORE any provider construction, so the setup help is
-/// never buried under a mid-flow API failure.
-pub fn check_inception_key() -> Result<(), String> {
+/// The house key-guard error for `provider`'s key (`None` = the compiled-in
+/// default). An EMPTY key string is the same as missing. This runs BEFORE any
+/// provider construction, so the setup help is never buried under a mid-flow
+/// API failure. Honest in every build: an unknown name fails as unknown, a
+/// known-but-uncompiled vendor fails as a build error, and only a vendor that
+/// is actually compiled in is asked for its key.
+pub fn check_provider_key(provider: Option<&str>) -> Result<(), String> {
+    let requested = provider.unwrap_or(default_provider());
+    if !KNOWN_VENDORS.contains(&requested) {
+        return Err(unknown_provider_error(requested));
+    }
     #[cfg(feature = "mercury")]
+    if requested == "mercury" {
+        return key_state("INCEPTION_API_KEY");
+    }
+    #[cfg(feature = "mistral")]
+    if requested == "mistral" {
+        return key_state("MISTRAL_API_KEY");
+    }
+    Err(vendor_not_compiled_error(requested))
+}
+
+/// The three-setup-places check for one provider's key. Compiled out in a
+/// vendor-free build, where there is no key to check.
+#[cfg(any(feature = "mercury", feature = "mistral"))]
+fn key_state(env_var: &str) -> Result<(), String> {
     let _ = dotenvy::dotenv();
-    let key = std::env::var("INCEPTION_API_KEY");
-    match key {
+    match std::env::var(env_var) {
         Ok(k) if !k.trim().is_empty() => Ok(()),
-        Ok(_) => Err(missing_key_error("set but EMPTY")),
-        Err(_) => Err(missing_key_error("not set")),
+        Ok(_) => Err(missing_key_error(env_var, "set but EMPTY")),
+        Err(_) => Err(missing_key_error(env_var, "not set")),
     }
 }
 
-fn missing_key_error(state: &str) -> String {
+#[cfg(any(feature = "mercury", feature = "mistral"))]
+fn missing_key_error(env_var: &str, state: &str) -> String {
     format!(
-        "INCEPTION_API_KEY is {state}. Set it in one of three places, then retry: \
+        "{env_var} is {state}. Set it in one of three places, then retry: \
 (1) the MCP client config's mcp environment block — see docs/src/mcp-setup.md; \
-(2) export INCEPTION_API_KEY=… in the shell (zshenv) — for the CLI; \
-(3) a .env file at or above the working directory. Use `chat_with_mercury` (CLI: `chat`) to verify."
+(2) export {env_var}=… in the shell (zshenv) — for the CLI; \
+(3) a .env file at or above the working directory. \
+Use `chat_with_summary_llm` (CLI: `chat-with-summary-llm`) to verify."
     )
+}
+
+/// The default summary-LLM provider: the first vendor compiled into this
+/// build (`mercury` in the default build). A vendor-free build has none; the
+/// name still resolves and fails at [`provider_for`] with
+/// [`vendor_not_compiled_error`], never as a missing key.
+pub fn default_provider() -> &'static str {
+    VENDORS.first().copied().unwrap_or("mercury")
 }
 
 /// Mercury 3 provider for compaction.
@@ -279,6 +308,11 @@ impl MercuryProvider {
         ))
     }
 
+    /// The model id this provider sends, for the tool's meta record.
+    pub fn model(&self) -> &str {
+        &self.model
+    }
+
     /// Send one prompt through the guarded request path.
     pub async fn compact(&self, system_prompt: &str, user_prompt: &str) -> Result<String> {
         self.send_guarded(system_prompt, user_prompt).await
@@ -289,7 +323,7 @@ impl MercuryProvider {
     /// no input-cap theatre (a chat message is small by construction) — but
     /// the same 429/5xx handling, and the same no-content diagnostics as
     /// `send_guarded` (finish_reason named, the knob pointed at). Returns the
-    /// [`ChatOnce`] record the `chat_with_mercury` tool returns as data.
+    /// [`ChatOnce`] record the `chat_with_summary_llm` tool returns as data.
     pub async fn chat_once(&self, system: &str, user: &str, max_tokens: u32) -> Result<ChatOnce> {
         let system = redact_secrets(system);
         let user = redact_secrets(user);

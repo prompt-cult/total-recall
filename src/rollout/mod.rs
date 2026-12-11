@@ -1767,10 +1767,12 @@ pub fn summarize_tool_call(name: &str, args_str: &str) -> String {
         "edit" => {
             let fp = args
                 .get("file_path")
+                .or_else(|| args.get("path"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("?");
             let old_len = args
                 .get("old_string")
+                .or_else(|| args.get("oldString"))
                 .and_then(|v| v.as_str())
                 .map(|s| s.len())
                 .unwrap_or(0);

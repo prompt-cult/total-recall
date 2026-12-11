@@ -71,8 +71,10 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub verbose: bool,
 
-    /// LLM provider: mercury (default) or mistral. Providers not compiled
-    /// into this build fail with an explicit error.
+    /// LLM provider for the summary-LLM commands (`chat-with-summary-llm`,
+    /// `summarise-from`, `prior-period-summary`): `mercury` or `mistral`.
+    /// The default is the provider compiled into this build. Providers not
+    /// compiled into this build fail with an explicit error.
     #[arg(long, global = true)]
     pub provider: Option<String>,
 
@@ -167,12 +169,15 @@ pub enum Command {
     /// compaction boundary, or the whole session when none exists.
     #[command(name = "prior-period-summary")]
     PriorPeriodSummary,
-    /// Chat once with Mercury as a one-call key check.
+    /// Chat once with the summary LLM as a one-call key check.
     ///
     /// Prints the reply, elapsed time, and token counts. A missing or empty
-    /// `INCEPTION_API_KEY` fails before any request is attempted.
-    Chat {
-        /// The text to send to Mercury
+    /// key for the selected provider (the global `--provider` flag; default
+    /// is the provider compiled into this build) fails before any request is
+    /// attempted.
+    #[command(name = "chat-with-summary-llm")]
+    ChatWithSummaryLlm {
+        /// The text to send to the summary LLM
         message: String,
         /// The completion budget for the reply, tokens (default 4000,
         /// ceiling 32000 — a reasoning model draws from the budget first)
@@ -195,8 +200,8 @@ pub enum Command {
         directory: Option<String>,
     },
     /// Full-text search across per-session tantivy shadow indexes
-    #[command(name = "do-android-dream-of-electric-sheep")]
-    Sheep {
+    #[command(name = "tantivy-ranked-search")]
+    RankedSearch {
         /// Tantivy query syntax (required)
         #[arg(long, required = true)]
         query: String,
@@ -210,6 +215,21 @@ pub enum Command {
         #[arg(long)]
         directory: Option<String>,
     },
+    /// Explicitly rebuild per-session tantivy shadow indexes. This (and
+    /// `index`) is the only writer; `tantivy-ranked-search` is read-only and
+    /// reports not-indexed/stale/corrupt instead of rebuilding.
+    #[command(name = "rebuild-tantivy-index")]
+    RebuildTantivyIndex {
+        /// Session ID (partial match, repeatable). Empty = all rollouts within --hours.
+        #[arg(long, value_name = "id", conflicts_with = "session")]
+        sessions: Vec<String>,
+        /// Hours back when no sessions are given (default 0 = no bound)
+        #[arg(long, default_value_t = 0)]
+        hours: u64,
+        /// Directory substring filter (empty-session-list mode)
+        #[arg(long)]
+        directory: Option<String>,
+    },
     /// Report what the participants said and did in a session.
     ///
     /// Returns a compact JSON record array covering the period, compaction
@@ -217,6 +237,37 @@ pub enum Command {
     /// On overflow, an EOF marker names a JSONL file with the remaining records.
     #[command(name = "he-said-she-said-they-did")]
     HeSaidSheSaidTheyDid,
+    /// Parity placeholder: the CLI surface of the MCP `extract_messages`
+    /// tool. NOT IMPLEMENTED — invoking this subcommand panics with `todo!()`.
+    /// The CLI/MCP selector parity work (one shared selector set:
+    /// `--directory`, `--sessions`, `--hours`, `--session` on every read
+    /// command) is deferred until after the read-pipeline rewrite (GH #135).
+    /// Do not document this subcommand as working.
+    #[command(name = "extract-messages")]
+    ExtractMessages {
+        /// Parity placeholder selector (accepted, unused until the parity
+        /// work lands).
+        #[arg(long, value_name = "SUBSTR")]
+        directory: Option<String>,
+        /// Parity placeholder selector (accepted, unused until the parity
+        /// work lands).
+        #[arg(long, value_name = "id", conflicts_with = "session")]
+        sessions: Vec<String>,
+        /// Parity placeholder selector (accepted, unused until the parity
+        /// work lands).
+        #[arg(long, default_value_t = 0)]
+        hours: u64,
+    },
+    /// Parity placeholder: the CLI surface of the MCP `line_histogram` tool.
+    /// NOT IMPLEMENTED — invoking this subcommand panics with `todo!()`.
+    /// Deferred with the parity work (GH #135). Do not document this
+    /// subcommand as working.
+    #[command(name = "line-histogram")]
+    LineHistogram {
+        /// File to profile (parity placeholder arg; unused until the parity
+        /// work lands).
+        file_path: String,
+    },
     /// Print the bundled skill guide.
     ///
     /// The guide documents the tool surface and usage; the MCP `skill` tool
@@ -398,10 +449,10 @@ async fn main() -> Result<()> {
         return Ok(());
     }
 
-    // `chat` is harness-free: it never touches the rollout stores, so it sits
-    // beside `mcp` and ahead of the --harness requirement.
+    // `chat-with-summary-llm` is harness-free: it never touches the rollout
+    // stores, so it sits beside `mcp` and ahead of the --harness requirement.
     if let Some((message, max_tokens, system)) = match &cli.command {
-        Command::Chat {
+        Command::ChatWithSummaryLlm {
             message,
             max_tokens,
             system,
@@ -415,11 +466,11 @@ async fn main() -> Result<()> {
             }
             other => other.unwrap_or(4000),
         };
-        if let Err(e) = total_recall::mercury::check_inception_key() {
+        if let Err(e) = total_recall::mercury::check_provider_key(cli.provider.as_deref()) {
             eprintln!("error: {e}");
             std::process::exit(2);
         }
-        let provider = provider_for(None).unwrap_or_else(|e| {
+        let provider = provider_for(cli.provider.as_deref()).unwrap_or_else(|e| {
             eprintln!("error: {e:#}");
             std::process::exit(2);
         });
@@ -484,6 +535,21 @@ async fn main() -> Result<()> {
         return Ok(());
     }
 
+    // The summary-LLM commands are opt-in twice: the vendor must be compiled
+    // in and its key must be configured. Check both before resolving a
+    // session, so the command fails with the env var (or the cargo feature)
+    // rather than an unrelated "No sessions found" or a mid-flow API error.
+    if matches!(
+        cli.command,
+        Command::SummariseFrom { .. }
+            | Command::PriorPeriodSummary
+            | Command::ChatWithSummaryLlm { .. }
+    ) && let Err(e) = total_recall::mercury::check_provider_key(cli.provider.as_deref())
+    {
+        eprintln!("error: {e}");
+        std::process::exit(2);
+    }
+
     let harness_name = match cli.harness.as_deref() {
         Some(name) => name,
         None => {
@@ -498,7 +564,10 @@ async fn main() -> Result<()> {
         eprintln!("error: {}", e);
         std::process::exit(2);
     });
-    let session_id = if matches!(cli.command, Command::Index { .. } | Command::Sheep { .. }) {
+    let session_id = if matches!(
+        cli.command,
+        Command::Index { .. } | Command::RebuildTantivyIndex { .. } | Command::RankedSearch { .. }
+    ) {
         String::new()
     } else {
         resolve_session(adapter.as_ref(), cli.session.as_deref().unwrap_or("")).unwrap_or_else(
@@ -938,7 +1007,47 @@ async fn main() -> Result<()> {
             }
         }
 
-        Command::Sheep {
+        Command::RebuildTantivyIndex {
+            sessions,
+            hours,
+            directory,
+        } => {
+            if let Some(session) = cli.session.as_deref() {
+                match index::index_session(adapter.as_ref(), session) {
+                    Ok(stats) => {
+                        println!("rebuilt {} docs={}", stats.session_id, stats.doc_count)
+                    }
+                    Err(e) => {
+                        eprintln!("error: {}", e);
+                        std::process::exit(1);
+                    }
+                }
+            } else {
+                let (selected, unmatched) = index::select_sessions(
+                    adapter.as_ref(),
+                    &sessions,
+                    hours,
+                    directory.as_deref(),
+                );
+                if !unmatched.is_empty() {
+                    eprintln!("error: unmatched session ids: {}", unmatched.join(", "));
+                    std::process::exit(1);
+                }
+                for summary in &selected {
+                    match index::index_session(adapter.as_ref(), &summary.session_id) {
+                        Ok(stats) => {
+                            println!("rebuilt {} docs={}", stats.session_id, stats.doc_count)
+                        }
+                        Err(e) => {
+                            eprintln!("error: {}", e);
+                            std::process::exit(1);
+                        }
+                    }
+                }
+            }
+        }
+
+        Command::RankedSearch {
             query,
             sessions,
             hours,
@@ -957,16 +1066,20 @@ async fn main() -> Result<()> {
                 directory.as_deref(),
             ) {
                 Ok(outcome) => {
-                    let mut out = format!(
-                        "# do-android-dream-of-electric-sheep — query: {}\n",
-                        outcome.query
-                    );
+                    let mut out = format!("# tantivy-ranked-search — query: {}\n", outcome.query);
                     let mut header = format!(
-                        "{} sessions searched, {} with hits, {} not indexed (run index first)",
+                        "{} sessions searched, {} with hits, {} not indexed (run rebuild-tantivy-index first)",
                         outcome.sessions_searched,
                         outcome.sessions_with_hits,
                         outcome.not_indexed.len()
                     );
+                    if !outcome.stale.is_empty() {
+                        header += &format!(
+                            ", {} stale (run rebuild-tantivy-index): {}",
+                            outcome.stale.len(),
+                            outcome.stale.join(", ")
+                        );
+                    }
                     if !outcome.unmatched.is_empty() {
                         header += &format!(
                             ", {} unmatched session ids: {}",
@@ -1001,7 +1114,16 @@ async fn main() -> Result<()> {
         }
 
         Command::Mcp => {}
-        Command::Chat { .. } => {}
+        Command::ChatWithSummaryLlm { .. } => {}
+        // Parity placeholders (GH #135): the CLI surfaces of the MCP
+        // `extract_messages` and `line_histogram` tools are deliberately
+        // unimplemented `todo!()` stubs until the selector parity work
+        // lands after the read-pipeline rewrite.
+        Command::ExtractMessages { .. } | Command::LineHistogram { .. } => {
+            todo!(
+                "parity placeholder (GH #135): not implemented until after the read-pipeline rewrite"
+            )
+        }
         Command::HeSaidSheSaidTheyDid => {
             let session_id =
                 total_recall::harness::canonical_session_id(adapter.as_ref(), &session_id);

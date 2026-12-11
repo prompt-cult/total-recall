@@ -523,7 +523,10 @@ fn the_scratch_fixture_supports_the_boundary_test_isolation() {
 
 mod served {
     use rusqlite::Connection;
+    #[cfg(any(feature = "mercury", feature = "mistral"))]
     use serde_json::{Map, Value, json};
+    #[cfg(not(any(feature = "mercury", feature = "mistral")))]
+    use serde_json::{Value, json};
     use std::io::{BufRead, Write};
 
     struct Mcp {
@@ -574,6 +577,7 @@ mod served {
             )
         }
 
+        #[cfg(any(feature = "mercury", feature = "mistral"))]
         fn tools_list(&mut self) -> Value {
             let id = self.next;
             self.next += 1;
@@ -581,6 +585,7 @@ mod served {
             self.read_until_id(id)["result"]["tools"].clone()
         }
 
+        #[cfg(any(feature = "mercury", feature = "mistral"))]
         fn schema(&mut self, name: &str) -> Map<String, Value> {
             let tools = self.tools_list();
             let tool = tools
@@ -597,6 +602,10 @@ mod served {
     }
 
     fn spawn() -> (Mcp, std::path::PathBuf) {
+        spawn_with_summary_key(false)
+    }
+
+    fn spawn_with_summary_key(summary_key: bool) -> (Mcp, std::path::PathBuf) {
         let dir = crate::common::scratch::scratch("prior_period_served");
         let conn = Connection::open(dir.join("fixture.db")).unwrap();
         conn.execute_batch(
@@ -634,7 +643,8 @@ mod served {
         .unwrap();
 
         let cwd = crate::common::scratch::child_cwd("prior_period_served");
-        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_total-recall"))
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_total-recall"));
+        command
             .args(["--harness", "opencode", "mcp"])
             .current_dir(&cwd)
             .env("TOTAL_RECALL_OPENCODE_ROOT", dir.join("fixture.db"))
@@ -642,9 +652,13 @@ mod served {
             .env_remove("MISTRAL_API_KEY")
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .expect("spawn mcp");
+            .stderr(std::process::Stdio::null());
+        if summary_key {
+            command
+                .env("INCEPTION_API_KEY", "schema-test-only")
+                .env("MISTRAL_API_KEY", "schema-test-only");
+        }
+        let mut child = command.spawn().expect("spawn mcp");
         let reader = std::io::BufReader::new(child.stdout.take().unwrap());
         let stdin = child.stdin.take().unwrap();
         let mut mcp = Mcp {
@@ -670,9 +684,10 @@ mod served {
         let _ = std::fs::remove_dir_all(&mcp.cwd);
     }
 
+    #[cfg(any(feature = "mercury", feature = "mistral"))]
     #[test]
     fn the_deleted_tool_is_gone_and_the_new_tool_registered() {
-        let (mut mcp, _db) = spawn();
+        let (mut mcp, _db) = spawn_with_summary_key(true);
         let tools = mcp.tools_list();
         let array = tools.as_array().expect("tools array");
 
@@ -715,9 +730,10 @@ mod served {
         reap(&mut mcp);
     }
 
+    #[cfg(any(feature = "mercury", feature = "mistral"))]
     #[test]
     fn the_served_schema_states_exactly_the_fields_the_handler_accepts() {
-        let (mut mcp, _db) = spawn();
+        let (mut mcp, _db) = spawn_with_summary_key(true);
         let schema = mcp.schema("prior_period_summary");
         let mut fields: Vec<&str> = schema.keys().map(String::as_str).collect();
         fields.sort_unstable();

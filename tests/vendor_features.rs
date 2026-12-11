@@ -1,7 +1,8 @@
-//! The LLM vendor is a compile-time cargo feature (`mercury`, `mistral`), so
-//! a vendor-free build (`--no-default-features`) is a first-class artifact:
-//! every log-mining tool keeps working and the LLM-backed ones fail with an
-//! explicit "not compiled into this build" error instead of a missing key.
+//! The LLM vendors are opt-in compile-time cargo features (`mercury`,
+//! `mistral`), so the default build is vendor-free: every log-mining, help and
+//! skill tool keeps working losslessly and the three summary-LLM tools stay
+//! out of `tools/list`. Direct calls still explain the missing cargo feature
+//! instead of failing silently.
 //!
 //! The binary is always spawned with the vendor key variables removed AND the
 //! working directory pointed at an empty scratch dir, so a developer's real
@@ -21,6 +22,16 @@ use total_recall::mercury::{
 const MERCURY_KEY: &str = "INCEPTION_API_KEY";
 const MISTRAL_KEY: &str = "MISTRAL_API_KEY";
 
+fn default_key() -> Option<&'static str> {
+    if cfg!(feature = "mercury") {
+        Some(MERCURY_KEY)
+    } else if cfg!(feature = "mistral") {
+        Some(MISTRAL_KEY)
+    } else {
+        None
+    }
+}
+
 // --- Feature surface (pure, no I/O) ---
 
 #[test]
@@ -35,9 +46,6 @@ fn vendors_list_reflects_the_compiled_features() {
         cfg!(feature = "mistral"),
         "VENDORS must track the `mistral` feature"
     );
-    if cfg!(feature = "mercury") && cfg!(feature = "mistral") {
-        assert_eq!(VENDORS, &["mercury", "mistral"], "default build vendors");
-    }
 }
 
 #[test]
@@ -103,7 +111,7 @@ fn unknown_provider_is_refused() {
     assert!(msg.contains("unknown LLM provider"), "{msg}");
 }
 
-#[cfg(not(feature = "mercury"))]
+#[cfg(not(any(feature = "mercury", feature = "mistral")))]
 #[test]
 fn default_provider_lookup_reports_the_missing_build_not_a_missing_key() {
     let msg = provider_err(None);
@@ -254,7 +262,143 @@ fn extract_by_type_works_without_any_vendor() {
 
 // --- CLI LLM paths: explicit vendor error, never a key error, no network ---
 
-#[cfg(not(feature = "mercury"))]
+// --- CLI summary paths: the key or feature error wins before session resolution ---
+
+fn run_summary_without_key(tag: &str, args: &[&str]) -> std::process::Output {
+    // Deliberately no fixture and no sessions: the opt-in guard must fail
+    // before adapter/session work with the actionable setup error.
+    run_cli(tag, Path::new("/path/that/does/not/exist"), args)
+}
+
+fn assert_cli_guard_error(stderr: &str, expected_key: Option<&str>) {
+    if let Some(key) = expected_key {
+        assert!(
+            stderr.contains(key),
+            "stderr must name the required env var {key}: {stderr}"
+        );
+        assert!(
+            stderr.contains("export "),
+            "stderr must tell the user how to set it: {stderr}"
+        );
+        assert!(
+            !stderr.contains("not compiled into this build"),
+            "a compiled vendor needs its key, not a rebuild: {stderr}"
+        );
+    } else {
+        assert!(
+            stderr.contains("not compiled into this build")
+                && stderr.contains("--features mercury"),
+            "stderr must name the missing vendor feature and rebuild: {stderr}"
+        );
+        assert!(
+            !stderr.contains(MERCURY_KEY),
+            "a vendor-free build must not ask for a key: {stderr}"
+        );
+    }
+    assert!(
+        !stderr.contains("No sessions found"),
+        "the key guard must run before session resolution: {stderr}"
+    );
+}
+
+#[test]
+fn cli_chat_with_summary_llm_guard_names_the_selected_key_or_feature() {
+    let out = run_summary_without_key(
+        "cli-chat-guard",
+        &["--harness", "vibe", "chat-with-summary-llm", "hello"],
+    );
+    assert!(!out.status.success(), "chat-with-summary-llm must fail");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_cli_guard_error(&stderr, default_key());
+}
+
+#[test]
+fn cli_summarise_from_guard_names_the_selected_key_or_feature() {
+    let out = run_summary_without_key(
+        "cli-summarise-guard",
+        &["--harness", "vibe", "summarise-from", "--from-id", "1"],
+    );
+    assert!(!out.status.success(), "summarise-from must fail");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_cli_guard_error(&stderr, default_key());
+}
+
+#[test]
+fn cli_prior_period_guard_names_the_selected_key_or_feature() {
+    let out = run_summary_without_key(
+        "cli-prior-guard",
+        &["--harness", "vibe", "prior-period-summary"],
+    );
+    assert!(!out.status.success(), "prior-period-summary must fail");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_cli_guard_error(&stderr, default_key());
+}
+
+#[cfg(feature = "mistral")]
+#[test]
+fn cli_mistral_selection_names_the_mistral_key() {
+    let out = run_summary_without_key(
+        "cli-mistral-guard",
+        &[
+            "--harness",
+            "vibe",
+            "--provider",
+            "mistral",
+            "prior-period-summary",
+        ],
+    );
+    assert!(!out.status.success(), "prior-period-summary must fail");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_cli_guard_error(&stderr, Some(MISTRAL_KEY));
+}
+
+#[test]
+fn cli_lossless_help_needs_no_key_or_session() {
+    let cwd = child_cwd("cli-lossless-help");
+    let help = Command::new(env!("CARGO_BIN_EXE_total-recall"))
+        .arg("--help")
+        .current_dir(&cwd)
+        .env_remove(MERCURY_KEY)
+        .env_remove(MISTRAL_KEY)
+        .output()
+        .expect("spawn help");
+    let _ = std::fs::remove_dir_all(&cwd);
+    assert!(help.status.success(), "help must always succeed");
+    let stdout = String::from_utf8_lossy(&help.stdout);
+    for name in [
+        "list",
+        "summary-cache",
+        "line-histogram",
+        "skill",
+        "chat-with-summary-llm",
+    ] {
+        assert!(
+            stdout.contains(name),
+            "help must still describe the full CLI: missing {name}: {stdout}"
+        );
+    }
+}
+
+#[test]
+fn cli_lossless_skill_needs_no_key_or_session() {
+    let cwd = child_cwd("cli-lossless-skill");
+    let skill = Command::new(env!("CARGO_BIN_EXE_total-recall"))
+        .arg("skill")
+        .current_dir(&cwd)
+        .env_remove(MERCURY_KEY)
+        .env_remove(MISTRAL_KEY)
+        .output()
+        .expect("spawn skill");
+    let _ = std::fs::remove_dir_all(&cwd);
+    assert!(skill.status.success(), "skill must always succeed");
+    let stdout = String::from_utf8_lossy(&skill.stdout);
+    assert!(
+        stdout.contains("line_histogram") || stdout.contains("summarise_from"),
+        "skill must serve the usage guide: {stdout}"
+    );
+}
+
+#[cfg(not(any(feature = "mercury", feature = "mistral")))]
 #[test]
 fn vendor_free_prior_period_explains_the_build() {
     let root = scratch("prior-period");
@@ -279,9 +423,9 @@ fn vendor_free_prior_period_explains_the_build() {
     );
 }
 
-#[cfg(feature = "mercury")]
+#[cfg(any(feature = "mercury", feature = "mistral"))]
 #[test]
-fn default_build_prior_period_reports_the_missing_key() {
+fn compiled_default_prior_period_reports_the_missing_key() {
     let root = scratch("keyed");
     make_session(&root);
     let out = run_cli(
@@ -294,9 +438,10 @@ fn default_build_prior_period_reports_the_missing_key() {
         "prior-period-summary must exit non-zero"
     );
     let stderr = String::from_utf8_lossy(&out.stderr);
+    let key = default_key().expect("this test only runs with a compiled vendor");
     assert!(
-        stderr.contains(MERCURY_KEY),
-        "a vendor build with no key must name the key: {stderr}"
+        stderr.contains(key),
+        "a vendor build with no key must name the key {key}: {stderr}"
     );
     assert!(
         !stderr.contains("not compiled into this build"),
@@ -331,7 +476,7 @@ fn vendor_free_mistral_selection_explains_the_feature() {
     );
 }
 
-// --- MCP: the tool NAMES stay registered, the calls report the build ---
+// --- MCP: the lossless inventory is unconditional; the lossy surface is key-gated ---
 
 /// An MCP child, plus the scratch working directory it was spawned in.
 ///
@@ -437,7 +582,7 @@ fn tool_names(resp: &serde_json::Value) -> Vec<String> {
 }
 
 #[test]
-fn llm_tool_names_are_registered_in_every_build() {
+fn lossless_tools_are_registered_in_every_build() {
     let root = scratch("tools_list");
     make_session(&root);
     let (mut child, mut reader, mut stdin, cwd) = spawn_mcp(&root);
@@ -450,21 +595,51 @@ fn llm_tool_names_are_registered_in_every_build() {
     let names = tool_names(&read_id(&mut reader, 2));
     reap_mcp(&mut child, &cwd);
 
-    // Clients bind by name: the LLM-backed tools must stay in tools/list
-    // whatever the features are, so a vendor-free build degrades on call
-    // rather than breaking the client's tool inventory. the summary
-    // cache's introspection and rollback tools ride along — they never call
-    // the LLM, but they are part of the same block surface.
+    // These tools return lossless source material or help: they need neither
+    // a compiled vendor nor a key and must always be discoverable.
     for expected in [
+        "help",
+        "skill",
+        "line_histogram",
         "summary_cache",
-        "summarise_from",
         "cache_delete_latest",
-        "prior_period_summary",
         "list_sessions",
+        "profile_session",
+        "extract_messages",
+        "extract_user_messages",
+        "extract_by_type",
+        "index_sessions",
+        "rebuild_tantivy_index",
+        "tantivy_ranked_search",
+        "he_said_she_said_they_did",
     ] {
         assert!(
             names.iter().any(|n| n == expected),
-            "tools/list must advertise {expected}, got {names:?}"
+            "tools/list must advertise lossless tool {expected}, got {names:?}"
+        );
+    }
+
+    let llm_tools: Vec<&str> = names
+        .iter()
+        .map(String::as_str)
+        .filter(|name| {
+            [
+                "summarise_from",
+                "prior_period_summary",
+                "chat_with_summary_llm",
+            ]
+            .contains(name)
+        })
+        .collect();
+    if total_recall::mercury::VENDORS.is_empty() {
+        assert!(
+            llm_tools.is_empty(),
+            "a vendor-free build must hide summary-LLM tools, got {llm_tools:?}"
+        );
+    } else {
+        assert!(
+            llm_tools.is_empty(),
+            "without the default provider key the summary tools must be hidden, got {llm_tools:?}"
         );
     }
 }
@@ -504,9 +679,9 @@ fn no_mcp_tool_description_advertises_the_provider_flag() {
     }
 }
 
-#[cfg(not(feature = "mercury"))]
+#[cfg(not(any(feature = "mercury", feature = "mistral")))]
 #[test]
-fn vendor_free_mcp_call_reports_the_build() {
+fn vendor_free_direct_mcp_call_reports_the_build() {
     let root = scratch("mcp_call");
     make_session(&root);
     let (mut child, mut reader, mut stdin, cwd) = spawn_mcp(&root);
@@ -521,13 +696,13 @@ fn vendor_free_mcp_call_reports_the_build() {
     );
     assert!(
         resp.pointer("/result/isError") == Some(&serde_json::Value::Bool(true)),
-        "it must come back as a tool error, not a protocol error: {text}"
+        "a direct call to a hidden tool must still be a tool error, not a protocol error: {text}"
     );
 }
 
 #[cfg(feature = "mercury")]
 #[test]
-fn vendor_build_mcp_call_reports_the_missing_key() {
+fn vendor_build_direct_mcp_call_reports_the_missing_key() {
     let root = scratch("mcp_key");
     make_session(&root);
     let (mut child, mut reader, mut stdin, cwd) = spawn_mcp(&root);

@@ -29,11 +29,13 @@ exclude = [
 ]
 
 [features]
-# LLM vendors are compile-time features. A vendor-free build
-# (`--no-default-features`) keeps every log-mining tool and makes no LLM call;
-# the LLM-backed tools fail with an explicit "not compiled into this build"
-# error instead.
-default = ["mercury", "mistral"]
+# LLM vendors are opt-in cargo features. The default build has none: every
+# log-mining, help and skill tool is lossless and makes no LLM call. Enable one
+# or both with `--features mercury` / `--features mistral` (also after
+# `--no-default-features`); the key-bearing summary tools then become visible.
+# A vendor-free build fails LLM-backed calls with an explicit "not compiled
+# into this build" error instead.
+default = []
 # Inception Mercury 3 (`--provider mercury`, the default).
 mercury = ["dep:dotenvy"]
 # Mistral (`--provider mistral`), an OpenAI-compatible chat completions API.

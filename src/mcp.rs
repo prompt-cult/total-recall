@@ -210,8 +210,8 @@ pub struct SummariseFromParams {
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ChatWithMercuryParams {
-    #[schemars(description = "The text to send to Mercury 3.")]
+pub struct ChatWithSummaryLlmParams {
+    #[schemars(description = "The text to send to the summary LLM.")]
     pub message: String,
     #[schemars(
         description = "The completion budget for the reply, tokens (a reasoning model draws from it first). Default 4000; ceiling 32000.",
@@ -222,6 +222,11 @@ pub struct ChatWithMercuryParams {
     #[schemars(description = "Optional system prompt.")]
     #[serde(default)]
     pub system: String,
+    #[schemars(
+        description = "Optional summary-LLM provider name: `mercury` or `mistral`. Omit for the compiled-in default provider."
+    )]
+    #[serde(default)]
+    pub provider: String,
 }
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
@@ -291,7 +296,7 @@ fn default_index_hours() -> u64 {
     24
 }
 
-fn default_sheep_hours() -> u64 {
+fn default_search_hours() -> u64 {
     48
 }
 
@@ -376,7 +381,30 @@ pub struct IndexSessionsParams {
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct SheepParams {
+pub struct RebuildTantivyIndexParams {
+    #[schemars(
+        description = "Session ID (partial match). Empty = the window (hours_back / directory / all)."
+    )]
+    #[serde(default)]
+    pub session_id: String,
+    #[schemars(
+        description = "Hours back when session_id is empty. A window in hours, 1 or more; omitted or 0 = the default window (Default: 24 = the last day).",
+        range(min = 1)
+    )]
+    #[serde(default)]
+    pub hours_back: Option<i64>,
+    #[schemars(
+        description = "The whole store, explicitly: every session of every project. Default false; with hours_back set it is rejected — pass one, not both."
+    )]
+    #[serde(default)]
+    pub all: bool,
+    #[schemars(description = "Optional directory substring filter (empty-session-id mode).")]
+    pub directory: Option<String>,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RankedSearchParams {
     #[schemars(description = "Tantivy query syntax. Required.")]
     pub query: String,
     #[schemars(
@@ -453,9 +481,10 @@ Total-recall: log mining of agent session rollouts as a long-term memory store.
 Run as an MCP server in a harness (the `mcp` subcommand). MCP publishes \
 harness, skill, help, list_sessions, profile_session, extract_messages, \
 extract_user_messages, extract_by_type, index_sessions, \
-do_android_dream_of_electric_sheep, he_said_she_said_they_did, summary_cache, \
+rebuild_tantivy_index, tantivy_ranked_search, he_said_she_said_they_did, \
+summary_cache, \
 summarise_from, cache_delete_latest, prior_period_summary, line_histogram, \
-and chat_with_mercury.
+and chat_with_summary_llm.
 
 Run the `skill` tool (or `total-recall skill` on the CLI) for the full usage guide.
 ";
@@ -623,8 +652,31 @@ fn capped_text(tool: &str, scope: &str, text: String, max_bytes: usize) -> CallT
     ))])
 }
 
-#[tool_router]
+#[tool_router(router = tool_router_all)]
 impl TotalRecallServer {
+    /// The lossy, key-bearing tools. They stay out of `tools/list` until the
+    /// build has at least one vendor AND that vendor's key is configured, so
+    /// an agent's default tool surface is the lossless log-mining one.
+    const SUMMARY_LLM_TOOLS: &'static [&'static str] = &[
+        "summarise_from",
+        "prior_period_summary",
+        "chat_with_summary_llm",
+    ];
+
+    fn summary_llm_enabled() -> bool {
+        crate::mercury::check_provider_key(None).is_ok()
+    }
+
+    fn tool_router() -> rmcp::handler::server::router::tool::ToolRouter<Self> {
+        let mut router = Self::tool_router_all();
+        if !Self::summary_llm_enabled() {
+            for name in Self::SUMMARY_LLM_TOOLS {
+                router.disable_route(*name);
+            }
+        }
+        router
+    }
+
     #[tool(
         name = "harness",
         description = "Total-recall MCP tool: report which harness this server is bound to as a compact JSON record array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"harness\",\"harness\":\"…\"}, with no data records; the binding is the whole payload."
@@ -830,15 +882,83 @@ impl TotalRecallServer {
     }
 
     #[tool(
-        name = "do_android_dream_of_electric_sheep",
-        description = "Total-recall MCP tool: full-text search (tantivy) across per-session shadow indexes as a compact JSON record array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"do_android_dream_of_electric_sheep\",\"query\":\"…\",\"scope\":\"…\",\"sessions_searched\":N,\"sessions_with_hits\":N,\"not_indexed\":[…],\"unmatched\":[…],\"corrupt\":[…]}, followed by one {\"type\":\"hit\",\"session_id\":\"…\",\"score\":F,\"ts\":\"…\",\"role\":\"…\",\"thinking\":bool,\"fragment\":\"…\"} record per hit, relevance-ordered (top hits per session merged by score). The session_id (partial match) selects one session, or, when empty, the window (hours_back, default 48; directory; or all: true). Sessions without an index are named in the meta record's not_indexed (run index_sessions first); a corrupt index is named in corrupt — neither is fatal."
+        name = "rebuild_tantivy_index",
+        description = "Total-recall MCP tool: explicitly rebuild per-session tantivy full-text shadow indexes for the selected scope; tantivy_ranked_search is read-only and reports not_indexed/stale/corrupt instead of rebuilding. Returns a compact JSON record array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"rebuild_tantivy_index\",\"scope\":\"…\",\"rebuilt\":N} and each later element is a record {\"type\":\"rebuilt\",\"session_id\":\"…\",\"doc_count\":N}; unresolved session ids and a failed rebuild return a tool error and never enter the stream. The session_id (partial match) selects one session, or, when empty, the window (hours_back, default 24 = the last day; directory; or all: true)."
     )]
-    async fn do_android_dream_of_electric_sheep(
+    async fn rebuild_tantivy_index(
         &self,
-        Parameters(params): Parameters<SheepParams>,
+        Parameters(params): Parameters<RebuildTantivyIndexParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let adapter = self.adapter()?;
+        let hours = match window_hours(
+            "rebuild_tantivy_index",
+            params.hours_back,
+            params.all,
+            default_index_hours(),
+        ) {
+            Ok(h) => h,
+            Err(e) => return Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
+        };
+        let sessions: Vec<String> = if params.session_id.is_empty() {
+            Vec::new()
+        } else {
+            vec![params.session_id.clone()]
+        };
+        let (selected, unmatched) = crate::index::select_sessions(
+            adapter.as_ref(),
+            &sessions,
+            hours,
+            params.directory.as_deref(),
+        );
+        if !unmatched.is_empty() {
+            return Ok(CallToolResult::error(vec![ContentBlock::text(format!(
+                "rebuild_tantivy_index: unmatched session ids: {}",
+                unmatched.join(", ")
+            ))]));
+        }
+        let scope = if params.session_id.is_empty() {
+            "all"
+        } else {
+            params.session_id.as_str()
+        };
+        let mut sink = crate::jsonl_sink::JsonlSink::new(
+            "rebuild_tantivy_index",
+            scope,
+            crate::report_cap::DEFAULT_MAX_BYTES,
+        );
+        sink.push_meta(&serde_json::json!({
+            "type": "meta",
+            "tool": "rebuild_tantivy_index",
+            "scope": scope,
+            "rebuilt": selected.len(),
+        }));
+        for summary in &selected {
+            match crate::index::index_session(adapter.as_ref(), &summary.session_id) {
+                Ok(stats) => sink.push(&serde_json::json!({
+                    "type": "rebuilt",
+                    "session_id": stats.session_id,
+                    "doc_count": stats.doc_count,
+                })),
+                Err(e) => {
+                    return Ok(CallToolResult::error(vec![ContentBlock::text(e)]));
+                }
+            }
+        }
+        Ok(CallToolResult::success(vec![ContentBlock::text(
+            sink.finish(),
+        )]))
+    }
+
+    #[tool(
+        name = "tantivy_ranked_search",
+        description = "Total-recall MCP tool: read-only full-text search (tantivy) across per-session shadow indexes as a compact JSON record array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"tantivy_ranked_search\",\"query\":\"…\",\"scope\":\"…\",\"sessions_searched\":N,\"sessions_with_hits\":N,\"not_indexed\":[…],\"stale\":[…],\"unmatched\":[…],\"corrupt\":[…]}, followed by one {\"type\":\"hit\",\"session_id\":\"…\",\"score\":F,\"ts\":\"…\",\"role\":\"…\",\"thinking\":bool,\"fragment\":\"…\"} record per hit, relevance-ordered (top hits per session merged by score). The session_id (partial match) selects one session, or, when empty, the window (hours_back, default 48; directory; or all: true). Search never builds or rebuilds an index: sessions without an index are named in not_indexed, indexes whose payload changed since the build in stale, and unreadable indexes in corrupt — none is fatal, and all three are fixed only by an explicit rebuild_tantivy_index call."
+    )]
+    async fn tantivy_ranked_search(
+        &self,
+        Parameters(params): Parameters<RankedSearchParams>,
     ) -> Result<CallToolResult, McpError> {
         let max_bytes = match number(
-            "do_android_dream_of_electric_sheep",
+            "tantivy_ranked_search",
             "max_bytes",
             params.max_bytes,
             1,
@@ -851,15 +971,14 @@ impl TotalRecallServer {
         let adapter = self.adapter()?;
         if params.query.trim().is_empty() {
             return Ok(CallToolResult::error(vec![ContentBlock::text(
-                "do_android_dream_of_electric_sheep requires a tantivy query in `query`"
-                    .to_string(),
+                "tantivy_ranked_search requires a tantivy query in `query`".to_string(),
             )]));
         }
         let hours = match window_hours(
-            "do_android_dream_of_electric_sheep",
+            "tantivy_ranked_search",
             params.hours_back,
             params.all,
-            default_sheep_hours(),
+            default_search_hours(),
         ) {
             Ok(h) => h,
             Err(e) => return Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
@@ -882,19 +1001,17 @@ impl TotalRecallServer {
             params.directory.as_deref(),
         ) {
             Ok(outcome) => {
-                let mut sink = crate::jsonl_sink::JsonlSink::new(
-                    "do_android_dream_of_electric_sheep",
-                    scope,
-                    max_bytes,
-                );
+                let mut sink =
+                    crate::jsonl_sink::JsonlSink::new("tantivy_ranked_search", scope, max_bytes);
                 sink.push_meta(&serde_json::json!({
                     "type": "meta",
-                    "tool": "do_android_dream_of_electric_sheep",
+                    "tool": "tantivy_ranked_search",
                     "query": outcome.query,
                     "scope": scope,
                     "sessions_searched": outcome.sessions_searched,
                     "sessions_with_hits": outcome.sessions_with_hits,
                     "not_indexed": outcome.not_indexed,
+                    "stale": outcome.stale,
                     "unmatched": outcome.unmatched,
                     "corrupt": outcome.corrupt,
                 }));
@@ -1177,7 +1294,7 @@ impl TotalRecallServer {
 
     #[tool(
         name = "summarise_from",
-        description = "Total-recall MCP tool: summarise a session from an explicit 1-based message id, returning a compact JSON record array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"summarise_from\",\"session_id\":\"…\",\"from_id\":N}, followed by one {\"type\":\"section\",\"name\":\"part N: from_ts → to_ts (ids from..to)\",\"text\":\"…\"} record per composed part and the cache footer as a named section (name summary_cache). The guard: from_id must be the first unsummarised id — one past the last cached block's to_id, or 1 with no blocks — anything else is an error naming the expected id, so run summary_cache first. On success the messages from from_id to the session's end are summarised and stored as a new block; a tail that is already covered serves the cache without an LLM call. Uses the LLM vendor compiled in as the default (Mercury); the server has no provider selector."
+        description = "Total-recall MCP tool: summarise a session from an explicit 1-based message id, returning a compact JSON record array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"summarise_from\",\"session_id\":\"…\",\"from_id\":N}, followed by one {\"type\":\"section\",\"name\":\"part N: from_ts → to_ts (ids from..to)\",\"text\":\"…\"} record per composed part and the cache footer as a named section (name summary_cache). The guard: from_id must be the first unsummarised id — one past the last cached block's to_id, or 1 with no blocks — anything else is an error naming the expected id, so run summary_cache first. On success the messages from from_id to the session's end are summarised and stored as a new block; a tail that is already covered serves the cache without an LLM call. Uses the compiled-in default summary-LLM provider; the MCP tool has no provider selector. It is lossy and is advertised only when summary-LLM support is explicitly enabled and configured."
     )]
     async fn summarise_from(
         &self,
@@ -1239,20 +1356,24 @@ impl TotalRecallServer {
     }
 
     #[tool(
-        name = "chat_with_mercury",
-        description = "Total-recall MCP tool: THE one-call key check — chat once with Mercury 3 and get the response, the speed and the tokens as a compact JSON record array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"chat_with_mercury\",\"model\":\"mercury-3\",\"max_tokens\":N}, followed by {\"type\":\"reply\",\"text\":\"…\",\"elapsed_s\":F,\"prompt_tokens\":N,\"completion_tokens\":N,\"total_tokens\":N,\"finish_reason\":\"…\"}. The key guard runs FIRST: INCEPTION_API_KEY missing or empty and the call is refused with the setup places named — the MCP environment block (docs/src/mcp-setup.md), export INCEPTION_API_KEY=… in the shell, or a .env at/above the working directory — and the request is never attempted. Params: message (required), max_tokens (default 4000, ceiling 32000), system (optional)."
+        name = "chat_with_summary_llm",
+        description = "Total-recall MCP tool: THE one-call key check — chat once with the selected summary-LLM provider and get the response, the speed and the tokens as a compact JSON record array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"chat_with_summary_llm\",\"model\":\"…\",\"max_tokens\":N}, followed by {\"type\":\"reply\",\"text\":\"…\",\"elapsed_s\":F,\"prompt_tokens\":N,\"completion_tokens\":N,\"total_tokens\":N,\"finish_reason\":\"…\"}. The key guard runs FIRST: the selected provider's key (INCEPTION_API_KEY for Mercury, MISTRAL_API_KEY for Mistral) missing or empty and the call is refused with the setup places named — the MCP environment block (docs/src/mcp-setup.md), an export in the shell, or a .env at/above the working directory — and the request is never attempted. Params: message (required), max_tokens (default 4000, ceiling 32000), system (optional), provider (optional; mercury|mistral; default = the provider compiled into this build)."
     )]
-    async fn chat_with_mercury(
+    async fn chat_with_summary_llm(
         &self,
-        Parameters(params): Parameters<ChatWithMercuryParams>,
+        Parameters(params): Parameters<ChatWithSummaryLlmParams>,
     ) -> Result<CallToolResult, McpError> {
-        // The key guard first: the request is never built without the key, so
+        // The provider selector first: a typo'd name is answered as unknown,
+        // a vendor this build lacks as a build error, both before any key or
+        // request work.
+        let provider_name = (!params.provider.is_empty()).then_some(params.provider.as_str());
+        // The key guard next: the request is never built without the key, so
         // the failure is always the front-door setup help, never mid-flow.
-        if let Err(e) = crate::mercury::check_inception_key() {
+        if let Err(e) = crate::mercury::check_provider_key(provider_name) {
             return Ok(CallToolResult::error(vec![ContentBlock::text(e)]));
         }
         let max_tokens = match number(
-            "chat_with_mercury",
+            "chat_with_summary_llm",
             "max_tokens",
             params.max_tokens.unwrap_or(4000),
             1,
@@ -1262,7 +1383,7 @@ impl TotalRecallServer {
             Ok(v) => v as u32,
             Err(e) => return Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
         };
-        let provider = match provider_for(None) {
+        let provider = match provider_for(provider_name) {
             Ok(p) => p,
             Err(e) => {
                 return Ok(CallToolResult::error(vec![ContentBlock::text(format!(
@@ -1277,14 +1398,14 @@ impl TotalRecallServer {
             Ok(outcome) => {
                 let usage = outcome.usage;
                 let mut sink = crate::jsonl_sink::JsonlSink::new(
-                    "chat_with_mercury",
+                    "chat_with_summary_llm",
                     "chat",
                     crate::report_cap::DEFAULT_MAX_BYTES,
                 );
                 sink.push_meta(&serde_json::json!({
                     "type": "meta",
-                    "tool": "chat_with_mercury",
-                    "model": "mercury-3",
+                    "tool": "chat_with_summary_llm",
+                    "model": provider.model(),
                     "max_tokens": max_tokens,
                 }));
                 sink.push(&serde_json::json!({
@@ -1666,7 +1787,7 @@ impl TotalRecallServer {
     }
 }
 
-#[tool_handler]
+#[tool_handler(router = Self::tool_router())]
 impl ServerHandler for TotalRecallServer {
     fn get_info(&self) -> ServerInfo {
         ServerInfo::new(ServerCapabilities::builder().enable_tools().build())
@@ -1683,7 +1804,10 @@ impl ServerHandler for TotalRecallServer {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
-        let router = Self::tool_router();
+        // Discovery is key-aware; a direct call still reaches the handler so
+        // it can explain the missing key or cargo feature rather than return
+        // an anonymous "tool not found".
+        let router = Self::tool_router_all();
         let tool = request.name.to_string();
         let accepted = accepted_fields(&router, &tool);
         let response = router

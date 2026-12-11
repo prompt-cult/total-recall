@@ -22,8 +22,9 @@ pub use version::VERSION;
 
 pub use mercury::{
     KNOWN_VENDORS, MAX_5XX_RETRIES, MAX_429_RETRIES, MAX_BACKOFF, MAX_CONCURRENCY,
-    MAX_INPUT_TOKENS_PER_CALL, MercuryProvider, VENDORS, estimate_tokens, provider_for,
-    retry_after_or, unknown_provider_error, vendor_not_compiled_error,
+    MAX_INPUT_TOKENS_PER_CALL, MercuryProvider, VENDORS, check_provider_key, default_provider,
+    estimate_tokens, provider_for, retry_after_or, unknown_provider_error,
+    vendor_not_compiled_error,
 };
 pub use prompt::{SYSTEM_PROMPT, build_structured_prompt};
 pub use recall::{

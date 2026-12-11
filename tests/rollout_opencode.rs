@@ -5,7 +5,7 @@ use std::path::Path;
 use total_recall::LISTING_ROW_CAP;
 use total_recall::RolloutAdapter;
 use total_recall::rollout::opencode::OpenCodeAdapter;
-use total_recall::sid_uri::parse as parse_sid_uri;
+use total_recall::sid_uri::{SidUri, parse as parse_sid_uri};
 
 use common::scratch::{ScratchRoot, scratch};
 
@@ -194,7 +194,14 @@ fn test_opencode_read_session() {
 #[test]
 fn pointer_resolves_the_exact_elided_opencode_part() {
     let (_fixture, adapter) = fixture_adapter("pointer");
-    let pointer = parse_sid_uri("sid://ses_fixture0001aaaa?record=part2").unwrap();
+    // Emit the pointer for the elided tool part (part2 of msg2) with the
+    // tool-side constructor, render it to its canonical string, then hand
+    // that copied string back through the parser — emit -> parse -> resolve.
+    let emitted = SidUri::with_record("ses_fixture0001aaaa", "part2")
+        .expect("emit a pointer for the elided part")
+        .format();
+    assert_eq!(emitted, "sid://ses_fixture0001aaaa?record=part2");
+    let pointer = parse_sid_uri(&emitted).unwrap();
     let resolved = adapter
         .resolve_pointer(&pointer)
         .expect("pointer resolves against the fixture store");

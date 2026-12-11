@@ -60,6 +60,17 @@ cargo build --release
 ./target/release/total-recall --help
 ```
 
+The default build is vendor-free and keeps all lossless log-mining tools. To
+compile optional lossy summary-LLM tools, select a vendor:
+
+```sh
+cargo build --release --features mercury
+cargo build --release --features mistral
+```
+
+MCP still hides those three tools until the compiled-in provider's key is
+configured; see [Configuration](configuration.md#optional-llm-summaries).
+
 To install the built binary on `PATH`:
 
 ```sh

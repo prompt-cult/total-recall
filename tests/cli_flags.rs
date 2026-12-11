@@ -95,10 +95,10 @@ fn root_flag_is_global_and_parses_as_a_path() {
 }
 
 #[test]
-fn sheep_without_query_exits_nonzero_with_useful_stderr() {
-    let cwd = child_cwd("sheep_flag");
+fn search_without_query_exits_nonzero_with_useful_stderr() {
+    let cwd = child_cwd("search_flag");
     let output = bin(&cwd)
-        .arg("do-android-dream-of-electric-sheep")
+        .arg("tantivy-ranked-search")
         .output()
         .expect("failed to spawn total-recall binary");
     assert!(
@@ -156,7 +156,7 @@ fn user_messages_applies_record_clamp_without_other_bounds() {
 }
 
 #[test]
-fn index_and_sheep_appear_in_help() {
+fn index_and_search_appear_in_help() {
     let cwd = child_cwd("help_flag");
     let output = bin(&cwd)
         .arg("--help")
@@ -169,8 +169,8 @@ fn index_and_sheep_appear_in_help() {
         "--help must mention the index subcommand, got: {stdout}"
     );
     assert!(
-        stdout.contains("do-android-dream-of-electric-sheep"),
-        "--help must mention the do-android-dream-of-electric-sheep subcommand, got: {stdout}"
+        stdout.contains("tantivy-ranked-search"),
+        "--help must mention the tantivy-ranked-search subcommand, got: {stdout}"
     );
     let _ = std::fs::remove_dir_all(&cwd);
 }
@@ -187,23 +187,23 @@ fn legacy_summary_aliases_are_not_cli_commands() {
 }
 
 #[test]
-fn harness_global_flag_works_after_index_and_sheep() {
+fn harness_global_flag_works_after_index_and_search() {
     let index = Cli::try_parse_from(["bin", "index", "--harness", "vibe"])
         .unwrap_or_else(|e| panic!("clap rejected --harness after index: {e}"));
     assert!(matches!(index.command, cli::Command::Index { .. }));
     assert_eq!(index.harness.as_deref(), Some("vibe"));
 
-    let sheep = Cli::try_parse_from([
+    let search = Cli::try_parse_from([
         "bin",
-        "do-android-dream-of-electric-sheep",
+        "tantivy-ranked-search",
         "--harness",
         "vibe",
         "--query",
         "test",
     ])
-    .unwrap_or_else(|e| panic!("clap rejected --harness after sheep: {e}"));
-    assert!(matches!(sheep.command, cli::Command::Sheep { .. }));
-    assert_eq!(sheep.harness.as_deref(), Some("vibe"));
+    .unwrap_or_else(|e| panic!("clap rejected --harness after search: {e}"));
+    assert!(matches!(search.command, cli::Command::RankedSearch { .. }));
+    assert_eq!(search.harness.as_deref(), Some("vibe"));
 }
 
 #[test]

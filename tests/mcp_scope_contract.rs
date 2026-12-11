@@ -203,10 +203,11 @@ fn whole_listing(text: &str) -> String {
     }
 }
 
-const WINDOW_TOOLS: [&str; 3] = [
+const WINDOW_TOOLS: [&str; 4] = [
     "list_sessions",
     "index_sessions",
-    "do_android_dream_of_electric_sheep",
+    "rebuild_tantivy_index",
+    "tantivy_ranked_search",
 ];
 
 const CONTRADICTION: &str =
@@ -220,7 +221,7 @@ fn all_true_with_hours_back_is_rejected_on_every_window_tool() {
             tool,
             match tool {
                 "list_sessions" => serde_json::json!({"all": true, "hours_back": 48}),
-                "do_android_dream_of_electric_sheep" => {
+                "tantivy_ranked_search" => {
                     serde_json::json!({"query": "release", "all": true, "hours_back": 48})
                 }
                 _ => serde_json::json!({"all": true, "hours_back": 48}),
