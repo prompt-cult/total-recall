@@ -221,6 +221,7 @@ fn key_state(env_var: &str) -> Result<(), String> {
     }
 }
 
+#[cfg(any(feature = "mercury", feature = "mistral"))]
 fn missing_key_error(env_var: &str, state: &str) -> String {
     format!(
         "{env_var} is {state}. Set it in one of three places, then retry: \

@@ -535,6 +535,21 @@ async fn main() -> Result<()> {
         return Ok(());
     }
 
+    // The summary-LLM commands are opt-in twice: the vendor must be compiled
+    // in and its key must be configured. Check both before resolving a
+    // session, so the command fails with the env var (or the cargo feature)
+    // rather than an unrelated "No sessions found" or a mid-flow API error.
+    if matches!(
+        cli.command,
+        Command::SummariseFrom { .. }
+            | Command::PriorPeriodSummary
+            | Command::ChatWithSummaryLlm { .. }
+    ) && let Err(e) = total_recall::mercury::check_provider_key(cli.provider.as_deref())
+    {
+        eprintln!("error: {e}");
+        std::process::exit(2);
+    }
+
     let harness_name = match cli.harness.as_deref() {
         Some(name) => name,
         None => {

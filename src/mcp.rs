@@ -652,8 +652,31 @@ fn capped_text(tool: &str, scope: &str, text: String, max_bytes: usize) -> CallT
     ))])
 }
 
-#[tool_router]
+#[tool_router(router = tool_router_all)]
 impl TotalRecallServer {
+    /// The lossy, key-bearing tools. They stay out of `tools/list` until the
+    /// build has at least one vendor AND that vendor's key is configured, so
+    /// an agent's default tool surface is the lossless log-mining one.
+    const SUMMARY_LLM_TOOLS: &'static [&'static str] = &[
+        "summarise_from",
+        "prior_period_summary",
+        "chat_with_summary_llm",
+    ];
+
+    fn summary_llm_enabled() -> bool {
+        crate::mercury::check_provider_key(None).is_ok()
+    }
+
+    fn tool_router() -> rmcp::handler::server::router::tool::ToolRouter<Self> {
+        let mut router = Self::tool_router_all();
+        if !Self::summary_llm_enabled() {
+            for name in Self::SUMMARY_LLM_TOOLS {
+                router.disable_route(*name);
+            }
+        }
+        router
+    }
+
     #[tool(
         name = "harness",
         description = "Total-recall MCP tool: report which harness this server is bound to as a compact JSON record array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"harness\",\"harness\":\"…\"}, with no data records; the binding is the whole payload."
@@ -1764,7 +1787,7 @@ impl TotalRecallServer {
     }
 }
 
-#[tool_handler]
+#[tool_handler(router = Self::tool_router())]
 impl ServerHandler for TotalRecallServer {
     fn get_info(&self) -> ServerInfo {
         ServerInfo::new(ServerCapabilities::builder().enable_tools().build())
@@ -1781,7 +1804,10 @@ impl ServerHandler for TotalRecallServer {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
-        let router = Self::tool_router();
+        // Discovery is key-aware; a direct call still reaches the handler so
+        // it can explain the missing key or cargo feature rather than return
+        // an anonymous "tool not found".
+        let router = Self::tool_router_all();
         let tool = request.name.to_string();
         let accepted = accepted_fields(&router, &tool);
         let response = router

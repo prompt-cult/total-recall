@@ -1,11 +1,12 @@
 //! `chat_with_summary_llm` + CLI `chat-with-summary-llm` — THE one-call key
 //! check. The key guard runs FIRST: the selected provider's key (`INCEPTION_API_KEY`
 //! for the compiled-in default Mercury, `MISTRAL_API_KEY` for Mistral) missing or
-//! EMPTY and the call is refused with the house error naming the three setup
+//! EMPTY and a direct call is refused with the house error naming the three setup
 //! places, and the request is never attempted (there is no network in the test
 //! env; the guard's error must not depend on one). Written RED, before the
-//! implementation existed. The success path is live-verified once — vendor-free
-//! tests pin the guard and the shapes.
+//! implementation existed. Without a key the lossy tools are hidden from
+//! tools/list; the lossless inventory is unchanged. Direct calls still exercise
+//! the guard, and vendor-free builds keep the shapes.
 
 mod common;
 
@@ -87,16 +88,27 @@ impl Mcp {
     }
 }
 
-/// Spawn the MCP server with the vendor keys REMOVED, in a working directory
-/// with no `.env` above it (the child does not need the harness store: the
-/// guard fires before any adapter work).
-fn spawn_mcp() -> Mcp {
+/// Spawn the MCP server in a working directory with no `.env` above it (the
+/// child does not need the harness store: the guard fires before any adapter
+/// work). When `keyed` is false the vendor keys are removed and the lossy tools
+/// are hidden from discovery; when true a dummy key makes them discoverable
+/// while direct-call tests override it with an empty or missing value.
+fn spawn_mcp_with_key(keyed: bool) -> Mcp {
     let cwd = child_cwd("chat_summary_llm_mcp");
-    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_total-recall"))
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_total-recall"));
+    command
         .args(["--harness", "opencode", "mcp"])
         .current_dir(&cwd)
         .env_remove("INCEPTION_API_KEY")
-        .env_remove("MISTRAL_API_KEY")
+        .env_remove("MISTRAL_API_KEY");
+    if keyed {
+        match total_recall::mercury::VENDORS.first() {
+            Some(&"mercury") => command.env("INCEPTION_API_KEY", "test-key-not-used-for-network"),
+            Some(&"mistral") => command.env("MISTRAL_API_KEY", "test-key-not-used-for-network"),
+            _ => panic!("a keyed fixture needs a compiled vendor"),
+        };
+    }
+    let mut child = command
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
@@ -121,12 +133,17 @@ fn spawn_mcp() -> Mcp {
     mcp
 }
 
+fn spawn_mcp() -> Mcp {
+    spawn_mcp_with_key(false)
+}
+
 fn reap(mcp: &mut Mcp) {
     mcp.child.kill().ok();
     mcp.child.wait().ok();
     let _ = std::fs::remove_dir_all(&mcp.cwd);
 }
 
+#[cfg(feature = "mercury")]
 #[test]
 fn missing_key_refuses_at_the_front_door_naming_the_setup_places() {
     let mut mcp = spawn_mcp();
@@ -158,6 +175,7 @@ fn missing_key_refuses_at_the_front_door_naming_the_setup_places() {
     );
 }
 
+#[cfg(feature = "mercury")]
 #[test]
 fn empty_key_is_the_same_as_missing() {
     let cwd = child_cwd("chat_summary_llm_empty");
@@ -242,8 +260,41 @@ fn unknown_provider_is_refused_naming_the_known_providers() {
 }
 
 #[test]
+fn tool_is_hidden_without_a_key_and_appears_with_one_when_compiled() {
+    let mut unkeyed = spawn_mcp();
+    let names = unkeyed.tools_list();
+    reap(&mut unkeyed);
+    let names: Vec<&str> = names
+        .as_array()
+        .expect("tools array")
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .collect();
+    assert!(
+        !names.contains(&"chat_with_summary_llm"),
+        "the lossy chat tool must be hidden without a key: {names:?}"
+    );
+    for lossless in ["help", "skill", "line_histogram", "list_sessions"] {
+        assert!(
+            names.contains(&lossless),
+            "lossless tool {lossless} must always be discoverable: {names:?}"
+        );
+    }
+
+    if !total_recall::mercury::VENDORS.is_empty() {
+        let mut keyed = spawn_mcp_with_key(true);
+        let tool = keyed.tool("chat_with_summary_llm");
+        reap(&mut keyed);
+        assert_eq!(tool["name"], "chat_with_summary_llm");
+    }
+}
+
+#[test]
 fn tool_is_registered_describes_the_key_check_and_serves_the_provider_selector() {
-    let mut mcp = spawn_mcp();
+    if total_recall::mercury::VENDORS.is_empty() {
+        return;
+    }
+    let mut mcp = spawn_mcp_with_key(true);
     let tool = mcp.tool("chat_with_summary_llm");
     let schema = mcp.schema("chat_with_summary_llm");
     reap(&mut mcp);
