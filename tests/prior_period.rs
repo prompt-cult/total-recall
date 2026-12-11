@@ -654,7 +654,9 @@ mod served {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null());
         if summary_key {
-            command.env("INCEPTION_API_KEY", "schema-test-only");
+            command
+                .env("INCEPTION_API_KEY", "schema-test-only")
+                .env("MISTRAL_API_KEY", "schema-test-only");
         }
         let mut child = command.spawn().expect("spawn mcp");
         let reader = std::io::BufReader::new(child.stdout.take().unwrap());
