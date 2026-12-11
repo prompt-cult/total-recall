@@ -160,20 +160,40 @@ impl Mcp {
         self.read_until_id(id)["result"]["tools"].clone()
     }
 
-    /// The SERVED input schema's properties for one tool.
-    fn schema(&mut self, name: &str) -> Map<String, Value> {
+    /// Served schemas and tool names. The default build is vendor-free, so
+    /// summary tools must be absent rather than advertised and failing.
+    fn schemas(&mut self) -> (Value, Vec<String>) {
         let tools = self.tools_list();
-        let tool = tools
+        let names: Vec<String> = tools
             .as_array()
             .expect("tools array")
             .iter()
-            .find(|t| t["name"].as_str() == Some(name))
-            .unwrap_or_else(|| panic!("{name} is registered"));
-        tool["inputSchema"]["properties"]
-            .as_object()
-            .unwrap_or_else(|| panic!("{name} serves a properties object"))
-            .clone()
+            .filter_map(|t| t["name"].as_str().map(String::from))
+            .collect();
+        for hidden in [
+            "summarise_from",
+            "prior_period_summary",
+            "chat_with_summary_llm",
+        ] {
+            assert!(
+                !names.iter().any(|name| name == hidden),
+                "{hidden} must be hidden without a summary provider key: {names:?}"
+            );
+        }
+        (tools, names)
     }
+}
+
+fn schema_from(tools: &Value, name: &str) -> Map<String, Value> {
+    tools
+        .as_array()
+        .expect("tools array")
+        .iter()
+        .find(|t| t["name"].as_str() == Some(name))
+        .unwrap_or_else(|| panic!("{name} is registered"))["inputSchema"]["properties"]
+        .as_object()
+        .unwrap_or_else(|| panic!("{name} serves a properties object"))
+        .clone()
 }
 
 fn spawn() -> (Mcp, common::scratch::ScratchRoot) {
@@ -341,12 +361,10 @@ fn all_true_with_zero_hours_is_the_whole_store_and_a_real_window_still_contradic
 #[test]
 fn served_schemas_state_the_bounds_the_handlers_enforce() {
     let (mut mcp, _dir) = spawn();
-    // Every window tool states minimum 1 on hours_back, so a schema-honouring
-    // client cannot send the 0 that the handler reads as "omitted".
-    let mut window_tools = WINDOW_TOOLS.to_vec();
-    window_tools.push("prior_period_summary");
+    let (tools, _) = mcp.schemas();
+    let window_tools = WINDOW_TOOLS.to_vec();
     for tool in window_tools {
-        let props = mcp.schema(tool);
+        let props = schema_from(&tools, tool);
         let hours = &props["hours_back"];
         assert_eq!(
             hours["minimum"].as_f64(),
@@ -362,7 +380,7 @@ fn served_schemas_state_the_bounds_the_handlers_enforce() {
         );
     }
     // The numeric bounds the handlers enforce.
-    let cases: [(&str, &str, Option<f64>, Option<f64>); 14] = [
+    let cases: [(&str, &str, Option<f64>, Option<f64>); 12] = [
         ("extract_messages", "limit", Some(0.0), Some(1000.0)),
         ("extract_messages", "offset", Some(0.0), None),
         (
@@ -388,18 +406,11 @@ fn served_schemas_state_the_bounds_the_handlers_enforce() {
             Some(1.0),
             Some(8_388_608.0),
         ),
-        (
-            "prior_period_summary",
-            "max_bytes",
-            Some(1.0),
-            Some(8_388_608.0),
-        ),
-        ("summarise_from", "from_id", Some(1.0), None),
         ("line_histogram", "line", Some(1.0), None),
         ("line_histogram", "start", Some(1.0), None),
     ];
     for (tool, field, min, max) in cases {
-        let props = mcp.schema(tool);
+        let props = schema_from(&tools, tool);
         let prop = props
             .get(field)
             .unwrap_or_else(|| panic!("{tool} takes {field}"));
@@ -415,17 +426,44 @@ fn served_schemas_state_the_bounds_the_handlers_enforce() {
         );
     }
     // line_histogram's `end` is 1-based like `start`.
-    let props = mcp.schema("line_histogram");
+    let props = schema_from(&tools, "line_histogram");
     assert_eq!(props["end"]["minimum"].as_f64(), Some(1.0));
+
+    // Summary schemas exist in the handler, but default discovery hides them.
+    // Direct calls still reach parameter validation and name the missing key.
+    for (tool, args, field) in [
+        (
+            "prior_period_summary",
+            json!({"hour_back": 24}),
+            "hours_back",
+        ),
+        (
+            "summarise_from",
+            json!({"from_id": 1, "hour_back": 24}),
+            "from_id",
+        ),
+    ] {
+        let (err, text) = mcp.call(tool, args);
+        assert!(
+            err,
+            "{tool} rejects unknown fields even when hidden: {text}"
+        );
+        assert!(text.contains("unrecognised field `hour_back`"), "{text}");
+        assert!(text.contains(field), "{text}");
+    }
     reap(&mut mcp);
 }
 
 #[test]
-fn every_tool_rejects_an_unknown_field_by_name_and_lists_what_it_accepts() {
+fn every_lossless_tool_rejects_an_unknown_field_by_name_and_lists_what_it_accepts() {
     let (mut mcp, dir) = spawn();
+    let (served, names) = mcp.schemas();
     for (tool, base) in tools() {
+        if !names.iter().any(|name| name == tool) {
+            continue;
+        }
+        let accepted = schema_from(&served, tool);
         let base = file_args(&base, &dir);
-        let accepted = mcp.schema(tool);
         let mut args = base.clone();
         let args_map = args.as_object_mut().expect("object args");
         args_map.insert("hour_back".to_string(), json!(24));
