@@ -381,6 +381,29 @@ pub struct IndexSessionsParams {
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct RebuildTantivyIndexParams {
+    #[schemars(
+        description = "Session ID (partial match). Empty = the window (hours_back / directory / all)."
+    )]
+    #[serde(default)]
+    pub session_id: String,
+    #[schemars(
+        description = "Hours back when session_id is empty. A window in hours, 1 or more; omitted or 0 = the default window (Default: 24 = the last day).",
+        range(min = 1)
+    )]
+    #[serde(default)]
+    pub hours_back: Option<i64>,
+    #[schemars(
+        description = "The whole store, explicitly: every session of every project. Default false; with hours_back set it is rejected — pass one, not both."
+    )]
+    #[serde(default)]
+    pub all: bool,
+    #[schemars(description = "Optional directory substring filter (empty-session-id mode).")]
+    pub directory: Option<String>,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct RankedSearchParams {
     #[schemars(description = "Tantivy query syntax. Required.")]
     pub query: String,
@@ -458,7 +481,8 @@ Total-recall: log mining of agent session rollouts as a long-term memory store.
 Run as an MCP server in a harness (the `mcp` subcommand). MCP publishes \
 harness, skill, help, list_sessions, profile_session, extract_messages, \
 extract_user_messages, extract_by_type, index_sessions, \
-tantivy_ranked_search, he_said_she_said_they_did, summary_cache, \
+rebuild_tantivy_index, tantivy_ranked_search, he_said_she_said_they_did, \
+summary_cache, \
 summarise_from, cache_delete_latest, prior_period_summary, line_histogram, \
 and chat_with_summary_llm.
 
@@ -835,8 +859,76 @@ impl TotalRecallServer {
     }
 
     #[tool(
+        name = "rebuild_tantivy_index",
+        description = "Total-recall MCP tool: explicitly rebuild per-session tantivy full-text shadow indexes for the selected scope; tantivy_ranked_search is read-only and reports not_indexed/stale/corrupt instead of rebuilding. Returns a compact JSON record array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"rebuild_tantivy_index\",\"scope\":\"…\",\"rebuilt\":N} and each later element is a record {\"type\":\"rebuilt\",\"session_id\":\"…\",\"doc_count\":N}; unresolved session ids and a failed rebuild return a tool error and never enter the stream. The session_id (partial match) selects one session, or, when empty, the window (hours_back, default 24 = the last day; directory; or all: true)."
+    )]
+    async fn rebuild_tantivy_index(
+        &self,
+        Parameters(params): Parameters<RebuildTantivyIndexParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let adapter = self.adapter()?;
+        let hours = match window_hours(
+            "rebuild_tantivy_index",
+            params.hours_back,
+            params.all,
+            default_index_hours(),
+        ) {
+            Ok(h) => h,
+            Err(e) => return Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
+        };
+        let sessions: Vec<String> = if params.session_id.is_empty() {
+            Vec::new()
+        } else {
+            vec![params.session_id.clone()]
+        };
+        let (selected, unmatched) = crate::index::select_sessions(
+            adapter.as_ref(),
+            &sessions,
+            hours,
+            params.directory.as_deref(),
+        );
+        if !unmatched.is_empty() {
+            return Ok(CallToolResult::error(vec![ContentBlock::text(format!(
+                "rebuild_tantivy_index: unmatched session ids: {}",
+                unmatched.join(", ")
+            ))]));
+        }
+        let scope = if params.session_id.is_empty() {
+            "all"
+        } else {
+            params.session_id.as_str()
+        };
+        let mut sink = crate::jsonl_sink::JsonlSink::new(
+            "rebuild_tantivy_index",
+            scope,
+            crate::report_cap::DEFAULT_MAX_BYTES,
+        );
+        sink.push_meta(&serde_json::json!({
+            "type": "meta",
+            "tool": "rebuild_tantivy_index",
+            "scope": scope,
+            "rebuilt": selected.len(),
+        }));
+        for summary in &selected {
+            match crate::index::index_session(adapter.as_ref(), &summary.session_id) {
+                Ok(stats) => sink.push(&serde_json::json!({
+                    "type": "rebuilt",
+                    "session_id": stats.session_id,
+                    "doc_count": stats.doc_count,
+                })),
+                Err(e) => {
+                    return Ok(CallToolResult::error(vec![ContentBlock::text(e)]));
+                }
+            }
+        }
+        Ok(CallToolResult::success(vec![ContentBlock::text(
+            sink.finish(),
+        )]))
+    }
+
+    #[tool(
         name = "tantivy_ranked_search",
-        description = "Total-recall MCP tool: full-text search (tantivy) across per-session shadow indexes as a compact JSON record array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"tantivy_ranked_search\",\"query\":\"…\",\"scope\":\"…\",\"sessions_searched\":N,\"sessions_with_hits\":N,\"not_indexed\":[…],\"unmatched\":[…],\"corrupt\":[…]}, followed by one {\"type\":\"hit\",\"session_id\":\"…\",\"score\":F,\"ts\":\"…\",\"role\":\"…\",\"thinking\":bool,\"fragment\":\"…\"} record per hit, relevance-ordered (top hits per session merged by score). The session_id (partial match) selects one session, or, when empty, the window (hours_back, default 48; directory; or all: true). Sessions without an index are named in the meta record's not_indexed (run index_sessions first); a corrupt index is named in corrupt — neither is fatal."
+        description = "Total-recall MCP tool: read-only full-text search (tantivy) across per-session shadow indexes as a compact JSON record array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"tantivy_ranked_search\",\"query\":\"…\",\"scope\":\"…\",\"sessions_searched\":N,\"sessions_with_hits\":N,\"not_indexed\":[…],\"stale\":[…],\"unmatched\":[…],\"corrupt\":[…]}, followed by one {\"type\":\"hit\",\"session_id\":\"…\",\"score\":F,\"ts\":\"…\",\"role\":\"…\",\"thinking\":bool,\"fragment\":\"…\"} record per hit, relevance-ordered (top hits per session merged by score). The session_id (partial match) selects one session, or, when empty, the window (hours_back, default 48; directory; or all: true). Search never builds or rebuilds an index: sessions without an index are named in not_indexed, indexes whose payload changed since the build in stale, and unreadable indexes in corrupt — none is fatal, and all three are fixed only by an explicit rebuild_tantivy_index call."
     )]
     async fn tantivy_ranked_search(
         &self,
@@ -896,6 +988,7 @@ impl TotalRecallServer {
                     "sessions_searched": outcome.sessions_searched,
                     "sessions_with_hits": outcome.sessions_with_hits,
                     "not_indexed": outcome.not_indexed,
+                    "stale": outcome.stale,
                     "unmatched": outcome.unmatched,
                     "corrupt": outcome.corrupt,
                 }));

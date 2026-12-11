@@ -465,7 +465,7 @@ pub fn search(
                 }
                 hits.extend(session_hits);
             }
-            Err(e) => corrupt.push(e),
+            Err(e) => corrupt.push(format!("{}: {e}", summary.session_id)),
         }
     }
 

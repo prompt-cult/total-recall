@@ -203,7 +203,12 @@ fn whole_listing(text: &str) -> String {
     }
 }
 
-const WINDOW_TOOLS: [&str; 3] = ["list_sessions", "index_sessions", "tantivy_ranked_search"];
+const WINDOW_TOOLS: [&str; 4] = [
+    "list_sessions",
+    "index_sessions",
+    "rebuild_tantivy_index",
+    "tantivy_ranked_search",
+];
 
 const CONTRADICTION: &str =
     "all: true is the whole store; hours_back is a window — pass one, not both";

@@ -230,7 +230,7 @@ fn reap(mcp: &mut Mcp) {
 
 /// Every tool that takes parameters, with the arguments that get it past its
 /// required fields.
-fn tools() -> [(&'static str, Value); 12] {
+fn tools() -> [(&'static str, Value); 13] {
     [
         ("list_sessions", json!({})),
         ("profile_session", json!({})),
@@ -242,12 +242,18 @@ fn tools() -> [(&'static str, Value); 12] {
         ("cache_delete_latest", json!({})),
         ("prior_period_summary", json!({})), // the deleted total_recall tool is gone
         ("index_sessions", json!({})),
+        ("rebuild_tantivy_index", json!({})),
         ("tantivy_ranked_search", json!({"query": "release"})),
         ("line_histogram", json!({"file_path": "{FILE}"})),
     ]
 }
 
-const WINDOW_TOOLS: [&str; 3] = ["list_sessions", "index_sessions", "tantivy_ranked_search"];
+const WINDOW_TOOLS: [&str; 4] = [
+    "list_sessions",
+    "index_sessions",
+    "rebuild_tantivy_index",
+    "tantivy_ranked_search",
+];
 
 const CONTRADICTION: &str =
     "all: true is the whole store; hours_back is a window — pass one, not both";
@@ -450,7 +456,7 @@ fn every_tool_rejects_an_unknown_field_by_name_and_lists_what_it_accepts() {
 fn every_numeric_input_out_of_range_returns_the_house_form() {
     let (mut mcp, dir) = spawn();
     // (tool, args, the field the error must name)
-    let cases: [(&str, Value, &str); 22] = [
+    let cases: [(&str, Value, &str); 23] = [
         ("list_sessions", json!({"hours_back": -1}), "hours_back"),
         ("list_sessions", json!({"max_bytes": -1}), "max_bytes"),
         (
@@ -459,6 +465,11 @@ fn every_numeric_input_out_of_range_returns_the_house_form() {
             "max_bytes",
         ),
         ("index_sessions", json!({"hours_back": -7}), "hours_back"),
+        (
+            "rebuild_tantivy_index",
+            json!({"hours_back": -7}),
+            "hours_back",
+        ),
         (
             "tantivy_ranked_search",
             json!({"query": "release", "hours_back": -1}),

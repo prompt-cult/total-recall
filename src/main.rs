@@ -215,6 +215,21 @@ pub enum Command {
         #[arg(long)]
         directory: Option<String>,
     },
+    /// Explicitly rebuild per-session tantivy shadow indexes. This (and
+    /// `index`) is the only writer; `tantivy-ranked-search` is read-only and
+    /// reports not-indexed/stale/corrupt instead of rebuilding.
+    #[command(name = "rebuild-tantivy-index")]
+    RebuildTantivyIndex {
+        /// Session ID (partial match, repeatable). Empty = all rollouts within --hours.
+        #[arg(long, value_name = "id", conflicts_with = "session")]
+        sessions: Vec<String>,
+        /// Hours back when no sessions are given (default 0 = no bound)
+        #[arg(long, default_value_t = 0)]
+        hours: u64,
+        /// Directory substring filter (empty-session-list mode)
+        #[arg(long)]
+        directory: Option<String>,
+    },
     /// Report what the participants said and did in a session.
     ///
     /// Returns a compact JSON record array covering the period, compaction
@@ -536,7 +551,7 @@ async fn main() -> Result<()> {
     });
     let session_id = if matches!(
         cli.command,
-        Command::Index { .. } | Command::RankedSearch { .. }
+        Command::Index { .. } | Command::RebuildTantivyIndex { .. } | Command::RankedSearch { .. }
     ) {
         String::new()
     } else {
@@ -977,6 +992,46 @@ async fn main() -> Result<()> {
             }
         }
 
+        Command::RebuildTantivyIndex {
+            sessions,
+            hours,
+            directory,
+        } => {
+            if let Some(session) = cli.session.as_deref() {
+                match index::index_session(adapter.as_ref(), session) {
+                    Ok(stats) => {
+                        println!("rebuilt {} docs={}", stats.session_id, stats.doc_count)
+                    }
+                    Err(e) => {
+                        eprintln!("error: {}", e);
+                        std::process::exit(1);
+                    }
+                }
+            } else {
+                let (selected, unmatched) = index::select_sessions(
+                    adapter.as_ref(),
+                    &sessions,
+                    hours,
+                    directory.as_deref(),
+                );
+                if !unmatched.is_empty() {
+                    eprintln!("error: unmatched session ids: {}", unmatched.join(", "));
+                    std::process::exit(1);
+                }
+                for summary in &selected {
+                    match index::index_session(adapter.as_ref(), &summary.session_id) {
+                        Ok(stats) => {
+                            println!("rebuilt {} docs={}", stats.session_id, stats.doc_count)
+                        }
+                        Err(e) => {
+                            eprintln!("error: {}", e);
+                            std::process::exit(1);
+                        }
+                    }
+                }
+            }
+        }
+
         Command::RankedSearch {
             query,
             sessions,
@@ -998,11 +1053,18 @@ async fn main() -> Result<()> {
                 Ok(outcome) => {
                     let mut out = format!("# tantivy-ranked-search — query: {}\n", outcome.query);
                     let mut header = format!(
-                        "{} sessions searched, {} with hits, {} not indexed (run index first)",
+                        "{} sessions searched, {} with hits, {} not indexed (run rebuild-tantivy-index first)",
                         outcome.sessions_searched,
                         outcome.sessions_with_hits,
                         outcome.not_indexed.len()
                     );
+                    if !outcome.stale.is_empty() {
+                        header += &format!(
+                            ", {} stale (run rebuild-tantivy-index): {}",
+                            outcome.stale.len(),
+                            outcome.stale.join(", ")
+                        );
+                    }
                     if !outcome.unmatched.is_empty() {
                         header += &format!(
                             ", {} unmatched session ids: {}",
