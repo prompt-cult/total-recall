@@ -128,6 +128,11 @@ fn build_fixture(root: &std::path::Path) {
         ("apart7", "amsg2", sid, now - 460_000,
          serde_json::json!({"type":"tool","tool":"todowrite",
              "state":{"status":"completed","input":{"todos":["item00: ship"]},"output":"todo list written"}}).to_string()),
+        // OpenCode-native edit input: path/oldString must not render as ?/0.
+        ("apart9", "amsg2", sid, now - 440_000,
+         serde_json::json!({"type":"tool","tool":"edit",
+             "state":{"status":"completed","input":{"path":"src/main.rs","oldString":"before","newString":"after"},
+                      "output":"edit applied"}}).to_string()),
         // compaction part: the boundary, inline in THEY DID
         ("apart8", "amsg2", sid, now - 450_000,
          serde_json::json!({"type":"compaction"}).to_string()),
@@ -382,6 +387,17 @@ fn she_said_is_assistant_text_only() {
 }
 
 #[test]
+fn opencode_edit_summary_retains_native_path_and_replacement_size() {
+    assert_eq!(
+        total_recall::summarize_tool_call(
+            "edit",
+            r#"{"path":"src/main.rs","oldString":"before","newString":"after"}"#,
+        ),
+        "edit(src/main.rs, 6 chars replaced)",
+    );
+}
+
+#[test]
 fn they_did_is_every_action_without_results() {
     let (mut mcp, _dir) = spawn();
     let (err, text) = call_he_said(&mut mcp, serde_json::json!({"session_id": "ses_alpha"}));
@@ -400,6 +416,12 @@ fn they_did_is_every_action_without_results() {
     assert!(
         calls.iter().any(|c| c.contains("todowrite(")),
         "todo action: {calls:?}"
+    );
+    assert!(
+        calls
+            .iter()
+            .any(|c| *c == "edit(src/main.rs, 6 chars replaced)"),
+        "OpenCode-native edit path and replacement size survive: {calls:?}"
     );
     assert!(
         records.iter().all(|r| !r["call"]
