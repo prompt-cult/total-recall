@@ -21,6 +21,70 @@ fn err(input: &str) -> SidUriError {
     }
 }
 
+/// Emit-side constructors produce exactly the canonical grammar: the pointer
+/// the tool emits is the string the parser accepts, byte for byte.
+#[test]
+fn emit_produces_the_canonical_grammar() {
+    let whole = SidUri::new("ses_e250a3909ffekzYjYwDspRzqJn").unwrap();
+    assert_eq!(
+        whole.format(),
+        "sid://ses_e250a3909ffekzYjYwDspRzqJn",
+        "whole-session emit renders the bare authority form"
+    );
+
+    let record = SidUri::with_record("ses_fixture0001aaaa", "part2").unwrap();
+    assert_eq!(
+        record.format(),
+        "sid://ses_fixture0001aaaa?record=part2",
+        "record emit renders the canonical query form"
+    );
+
+    // Every emitted pointer parses back to itself: emit -> parse is identity.
+    for uri in [whole, record] {
+        assert_eq!(
+            parse(&uri.format()),
+            Ok(uri),
+            "emitted pointer must round-trip"
+        );
+    }
+}
+
+/// The emit side enforces the same rules as the parse side: one validator
+/// behind both, so an emitted pointer can never fail its own round-trip.
+#[test]
+fn emit_rejects_what_parse_rejects() {
+    assert_eq!(SidUri::new(""), Err(SidUriError::MissingSession));
+    assert_eq!(
+        SidUri::with_record("ses_x", ""),
+        Err(SidUriError::EmptyRecord)
+    );
+    for (session, record) in [
+        ("bad session", "r"),
+        ("sid://x", "r"),
+        ("ses_x", "bad/record"),
+        ("ses_x", "bad record"),
+        ("ses_x", "récord"),
+    ] {
+        match SidUri::with_record(session, record) {
+            Err(SidUriError::Other(msg)) => {
+                assert!(!msg.is_empty(), "rejection must name the fragment");
+            }
+            other => panic!("with_record({session:?}, {record:?}) must reject: {other:?}"),
+        }
+    }
+}
+
+/// The byte cap binds on emit, not only on parse.
+#[test]
+fn emit_rejects_too_long() {
+    let session_len = MAX_SID_URI_BYTES - "sid://".len() - "?record=1".len();
+    assert!(SidUri::with_record(&"a".repeat(session_len), "1").is_ok());
+    assert_eq!(
+        SidUri::with_record(&"a".repeat(session_len + 1), "1"),
+        Err(SidUriError::TooLong)
+    );
+}
+
 #[test]
 fn valid_pointers_parse() {
     let cases: &[(&str, &str, Option<&str>)] = &[

@@ -36,6 +36,12 @@
 //!   whitespace, control bytes, non-ASCII characters, and any other byte
 //!   outside the token alphabet (session and record ids are restricted to
 //!   ASCII alphanumerics plus `-`, `_`, and `.`).
+//!
+//! Emission is the mirror of parsing: [`SidUri::new`] and
+//! [`SidUri::with_record`] build a pointer tool-side from a session id and an
+//! optional record key, enforcing the same token alphabet and byte cap, and
+//! [`SidUri::format`] renders the canonical string. Emitted pointers always
+//! round-trip through [`parse`].
 
 /// Hard cap on pointer length in bytes. Anything longer is rejected with
 /// [`SidUriError::TooLong`]; the parser stays O(len) and total.
@@ -67,6 +73,61 @@ impl SidUri {
     /// The record key, if the pointer names one.
     pub fn record(&self) -> Option<&str> {
         self.record.as_deref()
+    }
+
+    /// Emit a whole-session pointer (no `record` parameter).
+    ///
+    /// The tool-side emit entry point: pointers are emitted by the tool,
+    /// copied verbatim by the caller, and resolved by the tool. Fails with
+    /// [`SidUriError::MissingSession`] on an empty session id,
+    /// [`SidUriError::Other`] on characters outside the token alphabet, and
+    /// [`SidUriError::TooLong`] when the rendered pointer would exceed
+    /// [`MAX_SID_URI_BYTES`].
+    pub fn new(session: impl Into<String>) -> Result<Self, SidUriError> {
+        Self::build(session.into(), None)
+    }
+
+    /// Emit a pointer naming one record inside the session (the
+    /// backend-neutral `record` key: a part key on sqlite, a line number on
+    /// an append-only JSONL rollout).
+    ///
+    /// Same validation as [`SidUri::new`], plus
+    /// [`SidUriError::EmptyRecord`] and the token alphabet for the record
+    /// id. Every pointer this returns satisfies `parse(p.format()) == Ok(p)`.
+    pub fn with_record(
+        session: impl Into<String>,
+        record: impl Into<String>,
+    ) -> Result<Self, SidUriError> {
+        Self::build(session.into(), Some(record.into()))
+    }
+
+    /// The shared constructor behind [`SidUri::new`] and
+    /// [`SidUri::with_record`]: one validator so an emitted pointer can never
+    /// fail its own round-trip through [`parse`].
+    fn build(session: String, record: Option<String>) -> Result<Self, SidUriError> {
+        if session.is_empty() {
+            return Err(SidUriError::MissingSession);
+        }
+        if !is_valid_token(&session) {
+            return Err(SidUriError::Other(format!(
+                "invalid character in session id: {session:?}"
+            )));
+        }
+        if let Some(record) = &record {
+            if record.is_empty() {
+                return Err(SidUriError::EmptyRecord);
+            }
+            if !is_valid_token(record) {
+                return Err(SidUriError::Other(format!(
+                    "invalid character in record id: {record:?}"
+                )));
+            }
+        }
+        let uri = Self { session, record };
+        if uri.format().len() > MAX_SID_URI_BYTES {
+            return Err(SidUriError::TooLong);
+        }
+        Ok(uri)
     }
 
     /// Render the pointer back to its canonical `sid://` string form.

@@ -46,12 +46,18 @@ The first vertical slice uses the fixed grammar:
 sid://<session-id>?record=<record-id>
 ```
 
+This session-URI spelling is the one grammar; the pointer spec's original
+`llm://<store>?sid=…&record=…` spelling is superseded and must not be emitted
+or parsed. The backend is never encoded in the pointer — the session id sits
+in the authority slot and the driver resolves the store.
+
 The pointer is a query, not a connection. The agent copies a pointer emitted
 by total-recall and hands it back; it never constructs a path or opens a
-backend. JSONL backends use an append-only line number as `record`. The
-OpenCode SQLite backend uses the **part key**, not the message key, because a
-message can contain multiple parts and only the part key identifies the exact
-elided value.
+backend. JSONL backends use an append-only line number as `record`: rollouts
+are append-only, and that is a contract, not an accident — a rewrite that
+renumbers lines breaks the key. The OpenCode SQLite backend uses the **part
+key**, not the message key, because a message can contain multiple parts and
+only the part key identifies the exact elided value.
 
 The core adapter exposes one resolver boundary. The OpenCode proof resolver
 looks up `(session id, part id)` and returns the exact JSON part. Its fixture
