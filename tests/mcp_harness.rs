@@ -325,7 +325,7 @@ fn mcp_explicit_root_overrides_the_environment_root() {
 }
 
 #[test]
-fn mcp_tools_list_includes_index_and_sheep() {
+fn mcp_tools_list_includes_index_and_search() {
     let (mut child, mut reader, mut stdin, cwd) = spawn_mcp_server("vibe", None, None);
 
     send_json(
@@ -378,10 +378,8 @@ fn mcp_tools_list_includes_index_and_sheep() {
         "tools/list must include index_sessions, got: {names:?}"
     );
     assert!(
-        names
-            .iter()
-            .any(|n| n == "do_android_dream_of_electric_sheep"),
-        "tools/list must include do_android_dream_of_electric_sheep, got: {names:?}"
+        names.iter().any(|n| n == "tantivy_ranked_search"),
+        "tools/list must include tantivy_ranked_search, got: {names:?}"
     );
 
     let index_tool = tools
@@ -398,27 +396,25 @@ fn mcp_tools_list_includes_index_and_sheep() {
         "index_sessions description must mention indexing, got: {index_desc}"
     );
 
-    let sheep_tool = tools
+    let search_tool = tools
         .iter()
-        .find(|t| {
-            t.get("name").and_then(|n| n.as_str()) == Some("do_android_dream_of_electric_sheep")
-        })
-        .expect("sheep tool metadata");
-    let sheep_desc = sheep_tool
+        .find(|t| t.get("name").and_then(|n| n.as_str()) == Some("tantivy_ranked_search"))
+        .expect("search tool metadata");
+    let search_desc = search_tool
         .get("description")
         .and_then(|d| d.as_str())
         .unwrap_or("")
         .to_lowercase();
     assert!(
-        sheep_desc.contains("search") || sheep_desc.contains("full-text"),
-        "sheep tool description must mention search, got: {sheep_desc}"
+        search_desc.contains("search") || search_desc.contains("full-text"),
+        "search tool description must mention search, got: {search_desc}"
     );
 
     reap_mcp(&mut child, &cwd);
 }
 
 #[test]
-fn mcp_sheep_errors_on_empty_query() {
+fn mcp_search_errors_on_empty_query() {
     let (mut child, mut reader, mut stdin, cwd) = spawn_mcp_server("vibe", None, None);
 
     send_json(
@@ -455,7 +451,7 @@ fn mcp_sheep_errors_on_empty_query() {
             "id": 2,
             "method": "tools/call",
             "params": {
-                "name": "do_android_dream_of_electric_sheep",
+                "name": "tantivy_ranked_search",
                 "arguments": {
                     "query": "",
                     "sessions": [],

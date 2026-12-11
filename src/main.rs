@@ -71,8 +71,10 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub verbose: bool,
 
-    /// LLM provider: mercury (default) or mistral. Providers not compiled
-    /// into this build fail with an explicit error.
+    /// LLM provider for the summary-LLM commands (`chat-with-summary-llm`,
+    /// `summarise-from`, `prior-period-summary`): `mercury` (the compiled-in
+    /// default) or `mistral`. Providers not compiled into this build fail
+    /// with an explicit error.
     #[arg(long, global = true)]
     pub provider: Option<String>,
 
@@ -167,12 +169,15 @@ pub enum Command {
     /// compaction boundary, or the whole session when none exists.
     #[command(name = "prior-period-summary")]
     PriorPeriodSummary,
-    /// Chat once with Mercury as a one-call key check.
+    /// Chat once with the summary LLM as a one-call key check.
     ///
     /// Prints the reply, elapsed time, and token counts. A missing or empty
-    /// `INCEPTION_API_KEY` fails before any request is attempted.
-    Chat {
-        /// The text to send to Mercury
+    /// key for the selected provider (the global `--provider` flag; default
+    /// is the provider compiled into this build) fails before any request is
+    /// attempted.
+    #[command(name = "chat-with-summary-llm")]
+    ChatWithSummaryLlm {
+        /// The text to send to the summary LLM
         message: String,
         /// The completion budget for the reply, tokens (default 4000,
         /// ceiling 32000 — a reasoning model draws from the budget first)
@@ -195,8 +200,8 @@ pub enum Command {
         directory: Option<String>,
     },
     /// Full-text search across per-session tantivy shadow indexes
-    #[command(name = "do-android-dream-of-electric-sheep")]
-    Sheep {
+    #[command(name = "tantivy-ranked-search")]
+    RankedSearch {
         /// Tantivy query syntax (required)
         #[arg(long, required = true)]
         query: String,
@@ -398,10 +403,10 @@ async fn main() -> Result<()> {
         return Ok(());
     }
 
-    // `chat` is harness-free: it never touches the rollout stores, so it sits
-    // beside `mcp` and ahead of the --harness requirement.
+    // `chat-with-summary-llm` is harness-free: it never touches the rollout
+    // stores, so it sits beside `mcp` and ahead of the --harness requirement.
     if let Some((message, max_tokens, system)) = match &cli.command {
-        Command::Chat {
+        Command::ChatWithSummaryLlm {
             message,
             max_tokens,
             system,
@@ -415,11 +420,11 @@ async fn main() -> Result<()> {
             }
             other => other.unwrap_or(4000),
         };
-        if let Err(e) = total_recall::mercury::check_inception_key() {
+        if let Err(e) = total_recall::mercury::check_provider_key(cli.provider.as_deref()) {
             eprintln!("error: {e}");
             std::process::exit(2);
         }
-        let provider = provider_for(None).unwrap_or_else(|e| {
+        let provider = provider_for(cli.provider.as_deref()).unwrap_or_else(|e| {
             eprintln!("error: {e:#}");
             std::process::exit(2);
         });
@@ -498,7 +503,10 @@ async fn main() -> Result<()> {
         eprintln!("error: {}", e);
         std::process::exit(2);
     });
-    let session_id = if matches!(cli.command, Command::Index { .. } | Command::Sheep { .. }) {
+    let session_id = if matches!(
+        cli.command,
+        Command::Index { .. } | Command::RankedSearch { .. }
+    ) {
         String::new()
     } else {
         resolve_session(adapter.as_ref(), cli.session.as_deref().unwrap_or("")).unwrap_or_else(
@@ -938,7 +946,7 @@ async fn main() -> Result<()> {
             }
         }
 
-        Command::Sheep {
+        Command::RankedSearch {
             query,
             sessions,
             hours,
@@ -957,10 +965,7 @@ async fn main() -> Result<()> {
                 directory.as_deref(),
             ) {
                 Ok(outcome) => {
-                    let mut out = format!(
-                        "# do-android-dream-of-electric-sheep — query: {}\n",
-                        outcome.query
-                    );
+                    let mut out = format!("# tantivy-ranked-search — query: {}\n", outcome.query);
                     let mut header = format!(
                         "{} sessions searched, {} with hits, {} not indexed (run index first)",
                         outcome.sessions_searched,
@@ -1001,7 +1006,7 @@ async fn main() -> Result<()> {
         }
 
         Command::Mcp => {}
-        Command::Chat { .. } => {}
+        Command::ChatWithSummaryLlm { .. } => {}
         Command::HeSaidSheSaidTheyDid => {
             let session_id =
                 total_recall::harness::canonical_session_id(adapter.as_ref(), &session_id);

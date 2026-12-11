@@ -917,6 +917,29 @@ fn search_freshness_uses_payload_stamp() {
             index::ReindexDecision::Stale,
             "{name}"
         );
+        // Search never rebuilds: a stale index is reported, and the untouched
+        // index must not answer for content indexed after the build.
+        let outcome = index::search(
+            adapter,
+            std::slice::from_ref(&fixture.partial),
+            "freshsearchprobe",
+            0,
+            None,
+        )
+        .unwrap();
+        assert!(
+            outcome.stale.iter().any(|id| id == &fixture.id),
+            "{name}: {:?}",
+            outcome.stale
+        );
+        assert!(
+            !outcome.hits.iter().any(|h| h.session_id == fixture.id),
+            "{name}: {:?}",
+            outcome.hits
+        );
+        // The explicit indexing path is the only writer; after it the new
+        // content is searchable.
+        index::index_session(adapter, &fixture.partial).unwrap();
         let outcome = index::search(
             adapter,
             std::slice::from_ref(&fixture.partial),

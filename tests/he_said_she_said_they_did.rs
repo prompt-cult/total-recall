@@ -122,7 +122,7 @@ fn build_fixture(root: &std::path::Path) {
              "input":{"command":"git status"},"output":"status output the build was clean"}}).to_string()),
         // an MCP-ish tool call: anything tool-like is an action
         ("apart6", "amsg2", sid, now - 470_000,
-         serde_json::json!({"type":"tool","tool":"do_android_dream_of_electric_sheep",
+         serde_json::json!({"type":"tool","tool":"tantivy_ranked_search",
              "state":{"status":"completed","input":{"query":"branch"},"output":"hits"}}).to_string()),
         // a todo action: also just a tool-like part
         ("apart7", "amsg2", sid, now - 460_000,
@@ -394,9 +394,7 @@ fn they_did_is_every_action_without_results() {
         "built-in call by name+args: {calls:?}"
     );
     assert!(
-        calls
-            .iter()
-            .any(|c| c.contains("do_android_dream_of_electric_sheep(")),
+        calls.iter().any(|c| c.contains("tantivy_ranked_search(")),
         "MCP-style call: {calls:?}"
     );
     assert!(

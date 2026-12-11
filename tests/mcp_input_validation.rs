@@ -242,19 +242,12 @@ fn tools() -> [(&'static str, Value); 12] {
         ("cache_delete_latest", json!({})),
         ("prior_period_summary", json!({})), // the deleted total_recall tool is gone
         ("index_sessions", json!({})),
-        (
-            "do_android_dream_of_electric_sheep",
-            json!({"query": "release"}),
-        ),
+        ("tantivy_ranked_search", json!({"query": "release"})),
         ("line_histogram", json!({"file_path": "{FILE}"})),
     ]
 }
 
-const WINDOW_TOOLS: [&str; 3] = [
-    "list_sessions",
-    "index_sessions",
-    "do_android_dream_of_electric_sheep",
-];
+const WINDOW_TOOLS: [&str; 3] = ["list_sessions", "index_sessions", "tantivy_ranked_search"];
 
 const CONTRADICTION: &str =
     "all: true is the whole store; hours_back is a window — pass one, not both";
@@ -263,7 +256,7 @@ const CONTRADICTION: &str =
 /// required arguments need.
 fn zero_hours_call(tool: &str) -> Value {
     match tool {
-        "do_android_dream_of_electric_sheep" => json!({"query": "release", "hours_back": 0}),
+        "tantivy_ranked_search" => json!({"query": "release", "hours_back": 0}),
         _ => json!({"hours_back": 0}),
     }
 }
@@ -275,7 +268,7 @@ fn all_with(hours: Value) -> Value {
 #[test]
 fn hours_back_zero_is_the_default_window_on_every_window_tool() {
     let (mut mcp, _dir) = spawn();
-    // The sheep search needs an index; build one over the whole store so the
+    // The ranked search needs an index; build one over the whole store so the
     // window is the only thing that can exclude the epoch-old session.
     let (err, text) = mcp.call("index_sessions", json!({"all": true}));
     assert!(!err, "whole-store indexing succeeds: {text}");
@@ -305,7 +298,7 @@ fn all_true_with_zero_hours_is_the_whole_store_and_a_real_window_still_contradic
     assert!(!err, "whole-store indexing succeeds: {text}");
     for tool in WINDOW_TOOLS {
         let args = match tool {
-            "do_android_dream_of_electric_sheep" => {
+            "tantivy_ranked_search" => {
                 json!({"query": "release", "all": true, "hours_back": 0})
             }
             _ => all_with(json!(0)),
@@ -321,7 +314,7 @@ fn all_true_with_zero_hours_is_the_whole_store_and_a_real_window_still_contradic
         );
 
         let args = match tool {
-            "do_android_dream_of_electric_sheep" => {
+            "tantivy_ranked_search" => {
                 json!({"query": "release", "all": true, "hours_back": 24})
             }
             _ => all_with(json!(24)),
@@ -384,7 +377,7 @@ fn served_schemas_state_the_bounds_the_handlers_enforce() {
         ("extract_by_type", "max_bytes", Some(0.0), Some(8_388_608.0)),
         ("list_sessions", "max_bytes", Some(1.0), Some(8_388_608.0)),
         (
-            "do_android_dream_of_electric_sheep",
+            "tantivy_ranked_search",
             "max_bytes",
             Some(1.0),
             Some(8_388_608.0),
@@ -467,12 +460,12 @@ fn every_numeric_input_out_of_range_returns_the_house_form() {
         ),
         ("index_sessions", json!({"hours_back": -7}), "hours_back"),
         (
-            "do_android_dream_of_electric_sheep",
+            "tantivy_ranked_search",
             json!({"query": "release", "hours_back": -1}),
             "hours_back",
         ),
         (
-            "do_android_dream_of_electric_sheep",
+            "tantivy_ranked_search",
             json!({"query": "release", "max_bytes": -3}),
             "max_bytes",
         ),
