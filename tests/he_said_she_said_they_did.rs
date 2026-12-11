@@ -418,9 +418,7 @@ fn they_did_is_every_action_without_results() {
         "todo action: {calls:?}"
     );
     assert!(
-        calls
-            .iter()
-            .any(|c| *c == "edit(src/main.rs, 6 chars replaced)"),
+        calls.contains(&"edit(src/main.rs, 6 chars replaced)"),
         "OpenCode-native edit path and replacement size survive: {calls:?}"
     );
     assert!(

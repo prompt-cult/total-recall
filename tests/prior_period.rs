@@ -523,7 +523,10 @@ fn the_scratch_fixture_supports_the_boundary_test_isolation() {
 
 mod served {
     use rusqlite::Connection;
+    #[cfg(any(feature = "mercury", feature = "mistral"))]
     use serde_json::{Map, Value, json};
+    #[cfg(not(any(feature = "mercury", feature = "mistral")))]
+    use serde_json::{Value, json};
     use std::io::{BufRead, Write};
 
     struct Mcp {
@@ -574,6 +577,7 @@ mod served {
             )
         }
 
+        #[cfg(any(feature = "mercury", feature = "mistral"))]
         fn tools_list(&mut self) -> Value {
             let id = self.next;
             self.next += 1;
@@ -581,6 +585,7 @@ mod served {
             self.read_until_id(id)["result"]["tools"].clone()
         }
 
+        #[cfg(any(feature = "mercury", feature = "mistral"))]
         fn schema(&mut self, name: &str) -> Map<String, Value> {
             let tools = self.tools_list();
             let tool = tools

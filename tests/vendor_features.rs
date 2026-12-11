@@ -47,10 +47,7 @@ fn vendors_list_reflects_the_compiled_features() {
         "VENDORS must track the `mistral` feature"
     );
     if VENDORS.is_empty() {
-        assert!(
-            !cfg!(feature = "mercury") && !cfg!(feature = "mistral"),
-            "a vendor-free build must compile with neither feature"
-        );
+        const { assert!(!cfg!(feature = "mercury") && !cfg!(feature = "mistral")) };
     }
 }
 

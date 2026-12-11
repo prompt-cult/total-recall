@@ -78,9 +78,9 @@ fn emit_rejects_what_parse_rejects() {
 #[test]
 fn emit_rejects_too_long() {
     let session_len = MAX_SID_URI_BYTES - "sid://".len() - "?record=1".len();
-    assert!(SidUri::with_record(&"a".repeat(session_len), "1").is_ok());
+    assert!(SidUri::with_record("a".repeat(session_len), "1").is_ok());
     assert_eq!(
-        SidUri::with_record(&"a".repeat(session_len + 1), "1"),
+        SidUri::with_record("a".repeat(session_len + 1), "1"),
         Err(SidUriError::TooLong)
     );
 }
