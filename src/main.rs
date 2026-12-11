@@ -222,6 +222,37 @@ pub enum Command {
     /// On overflow, an EOF marker names a JSONL file with the remaining records.
     #[command(name = "he-said-she-said-they-did")]
     HeSaidSheSaidTheyDid,
+    /// Parity placeholder: the CLI surface of the MCP `extract_messages`
+    /// tool. NOT IMPLEMENTED — invoking this subcommand panics with `todo!()`.
+    /// The CLI/MCP selector parity work (one shared selector set:
+    /// `--directory`, `--sessions`, `--hours`, `--session` on every read
+    /// command) is deferred until after the read-pipeline rewrite (GH #135).
+    /// Do not document this subcommand as working.
+    #[command(name = "extract-messages")]
+    ExtractMessages {
+        /// Parity placeholder selector (accepted, unused until the parity
+        /// work lands).
+        #[arg(long, value_name = "SUBSTR")]
+        directory: Option<String>,
+        /// Parity placeholder selector (accepted, unused until the parity
+        /// work lands).
+        #[arg(long, value_name = "id", conflicts_with = "session")]
+        sessions: Vec<String>,
+        /// Parity placeholder selector (accepted, unused until the parity
+        /// work lands).
+        #[arg(long, default_value_t = 0)]
+        hours: u64,
+    },
+    /// Parity placeholder: the CLI surface of the MCP `line_histogram` tool.
+    /// NOT IMPLEMENTED — invoking this subcommand panics with `todo!()`.
+    /// Deferred with the parity work (GH #135). Do not document this
+    /// subcommand as working.
+    #[command(name = "line-histogram")]
+    LineHistogram {
+        /// File to profile (parity placeholder arg; unused until the parity
+        /// work lands).
+        file_path: String,
+    },
     /// Print the bundled skill guide.
     ///
     /// The guide documents the tool surface and usage; the MCP `skill` tool
@@ -1007,6 +1038,15 @@ async fn main() -> Result<()> {
 
         Command::Mcp => {}
         Command::ChatWithSummaryLlm { .. } => {}
+        // Parity placeholders (GH #135): the CLI surfaces of the MCP
+        // `extract_messages` and `line_histogram` tools are deliberately
+        // unimplemented `todo!()` stubs until the selector parity work
+        // lands after the read-pipeline rewrite.
+        Command::ExtractMessages { .. } | Command::LineHistogram { .. } => {
+            todo!(
+                "parity placeholder (GH #135): not implemented until after the read-pipeline rewrite"
+            )
+        }
         Command::HeSaidSheSaidTheyDid => {
             let session_id =
                 total_recall::harness::canonical_session_id(adapter.as_ref(), &session_id);
