@@ -38,16 +38,24 @@ JSONL lines are skipped with a warning that names the line number.
 `read_error` field and whatever counts could be read. Indexing propagates read
 errors rather than creating a misleading empty index.
 
-## 401 or a missing-key error from an LLM tool
+## An LLM tool is hidden or refuses a missing key
 
-`chat_with_mercury`, `summarise_from`, and `prior_period_summary` need
-`INCEPTION_API_KEY` on MCP. CLI summarisation can instead use
-`--provider mistral` with `MISTRAL_API_KEY`.
+`chat_with_summary_llm`, `summarise_from`, and `prior_period_summary` are
+opt-in and lossy. The default build has no LLM vendor. Build with
+`--features mercury`, `--features mistral`, or both, then configure the
+compiled-in default provider's key: `INCEPTION_API_KEY` for a Mercury-first
+build, `MISTRAL_API_KEY` for a Mistral-only build.
 
-Put the key in the MCP registration environment or export it in the shell that
-starts the server. A `.env` in the working directory or an ancestor also works
-for provider-enabled builds, but the client controls that directory. Local
-log-mining tools do not need a key.
+Without that key, MCP omits all three tools from `tools/list`. Direct CLI calls
+fail before any request. Put the key in the MCP registration environment or
+export it in the shell that starts the server. A `.env` in the working directory
+or an ancestor also works for provider-enabled builds, but the client controls
+that directory. The lossless log-mining tools need no key.
+
+CLI `--provider mercury|mistral` selects a vendor for all three commands.
+MCP `chat_with_summary_llm` has a `provider` field; `summarise_from` and
+`prior_period_summary` use the compiled-in default. An unknown provider or one
+not compiled into the build is a setup error, not a missing-key error.
 
 ## "LLM provider is not compiled into this build"
 
@@ -57,8 +65,10 @@ The local log-mining tools remain usable without it.
 ## "unknown LLM provider"
 
 The known CLI providers are `mercury` and `mistral`. `--provider` applies to
-`summarise-from` and `prior-period-summary`.
-MCP and `chat` always use Mercury 3.
+`chat-with-summary-llm`, `summarise-from`, and `prior-period-summary`. The
+provider must also be compiled into the build. MCP `chat_with_summary_llm`
+accepts its own `provider` field; the other two MCP summary tools use the
+compiled-in default.
 
 ## `skill` cannot find `SKILL.md`
 
@@ -67,14 +77,17 @@ Install the release's `SKILL.md` at
 `TOTAL_RECALL_SKILL_PATH` to its absolute path. See
 [Installation](installation.md).
 
-## Search reports "not indexed" or "corrupt"
+## Search reports "not indexed", "stale", or "corrupt"
 
-Run `total-recall --harness <name> index` or MCP `index_sessions`, then search
-again. Search rebuilds an index automatically when its payload stamp changes.
+Search never rebuilds an index. Run `total-recall --harness <name>
+rebuild-tantivy-index` or MCP `rebuild_tantivy_index` for the affected session or
+scope, then search again. `index` and `index_sessions` remain explicit indexing
+entry points.
 
-A corrupt index is reported in the search metadata. Delete the affected
-disposable [shadow root](configuration.md#generated-files) and rebuild if the
-error persists.
+A corrupt or stale index is reported in the search metadata and skipped. An
+explicit rebuild replaces it; if the rebuild reports an error, inspect the
+named [shadow root](configuration.md#generated-files) rather than assuming the
+old index was preserved.
 
 ## Extraction is truncated
 
@@ -83,15 +96,18 @@ JSONL file containing the complete selected stream. Advance `offset` by the
 returned data-record count or the marker's `records_returned`; metadata has no
 `next_offset`.
 
-For exact tool inputs and results, set `max_record_bytes: 0`. Byte-budget
-overflow alone does not clamp records. CLI extraction is unbounded unless
-`--limit` or `--max-bytes` is set; notices go to stderr.
+Never pipe the response through `head`, `tail`, or a filter to shrink it: that
+can discard the `--- [EOF-TRUNCATED] ---` marker and hide overflow. Read the
+named JSONL file instead. Report tools default to `max_bytes: 16384` with an
+8 MiB ceiling; `max_record_bytes: 0` keeps records exact. Byte-budget overflow
+alone does not clamp records. CLI extraction is unbounded unless `--limit` or
+`--max-bytes` is set; notices go to stderr.
 
 ## "even one record exceeds max_bytes"
 
 The first selected record is larger than the explicit CLI byte budget. Raise
-`--max-bytes` or set a positive `--max-record-bytes` clamp. MCP record tools use
-an overflow file instead of failing this way.
+`--max-bytes` or set a positive `--max-record-bytes` clamp. MCP record tools
+use an overflow file instead of failing this way.
 
 ## `he_said_she_said_they_did` has little assistant text
 
@@ -116,5 +132,7 @@ the CLI's unbounded `list --hours 0` when a full stream is intended.
 
 Use the exact field names from MCP `tools/list`: the window field is
 `hours_back`, not `hour_back`. Extraction accepts `limit` from 0 to 1000 and
-`max_bytes` from 0 to 8 MiB, where 0 selects the default. Report tools require
-`max_bytes` from 1 to 8 MiB and default to 16384. Line selectors are 1-based.
+`max_bytes` from 0 to 8 MiB, where 0 selects the 8 MiB default. Report tools
+require `max_bytes` from 1 to 8 MiB and default to 16384. Extraction's
+`max_record_bytes` accepts 0 (no clamp) or 1..=8388608. Line selectors are
+1-based.

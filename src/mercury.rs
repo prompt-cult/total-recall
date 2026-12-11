@@ -63,7 +63,7 @@ pub fn unknown_provider_error(requested: &str) -> String {
     )
 }
 
-/// Build the LLM provider for `name` (`None` = the default vendor, `mercury`),
+/// Build the LLM provider for `name` (`None` = the default compiled-in vendor),
 /// or fail descriptively when that vendor is not compiled into this build.
 /// This is the single construction point for both the CLI and the MCP server,
 /// so a vendor-free build fails the same way everywhere and never falls back

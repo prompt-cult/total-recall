@@ -72,9 +72,9 @@ pub struct Cli {
     pub verbose: bool,
 
     /// LLM provider for the summary-LLM commands (`chat-with-summary-llm`,
-    /// `summarise-from`, `prior-period-summary`): `mercury` (the compiled-in
-    /// default) or `mistral`. Providers not compiled into this build fail
-    /// with an explicit error.
+    /// `summarise-from`, `prior-period-summary`): `mercury` or `mistral`.
+    /// The default is the provider compiled into this build. Providers not
+    /// compiled into this build fail with an explicit error.
     #[arg(long, global = true)]
     pub provider: Option<String>,
 

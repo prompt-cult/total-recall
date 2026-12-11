@@ -14,6 +14,21 @@ Vibe, OpenCode, Codex, and Pi.
 - Optional LLM-backed summaries. Core log-mining needs no API key.
 - Bounded responses with overflow files for large results.
 
+## Three read modes
+
+Choose by fidelity:
+
+| Mode | Surface | Guarantee |
+|---|---|---|
+| **In the now** | `he_said_she_said_they_did`, `extract_messages`, `extract_by_type` | Lossless current-conversation reading: verbatim user/assistant text, actions, and compaction boundaries. No LLM. |
+| **Retrospective** | `tantivy_ranked_search` (`tantivy-ranked-search`), then extraction | Lossless historical lookup. Tantivy ranking finds source records; extraction reads them without summarising. No LLM. |
+| **Context booting** | `summarise_from`, `prior_period_summary`, `chat_with_summary_llm` | Lossy LLM orientation. Summaries compress history and may omit detail; use a lossless mode when exact wording or completeness matters. |
+
+The first two modes are the default. Summary-LLM tools are opt-in: the default
+build has no LLM vendor, and MCP hides the three lossy tools until its
+compiled-in provider key is configured. See
+[Configuration](configuration.md#optional-llm-summaries).
+
 ## Harnesses
 
 | Harness | Default store |
@@ -42,7 +57,7 @@ Use the CLI for direct queries and scripts:
 total-recall --harness vibe list
 total-recall --harness opencode --session <id> extract-by-type --type user --full
 total-recall --harness codex index --hours 24
-total-recall --harness pi do-android-dream-of-electric-sheep --query 'error handling'
+total-recall --harness pi tantivy-ranked-search --query 'error handling'
 ```
 
 `--harness` is required for store-backed CLI commands. Run
@@ -54,11 +69,16 @@ the bundled usage guide.
 Session stores are opened read-only. total-recall does not compact, prune, or
 rewrite harness history. Search indexes and profile/summary caches live in
 separate disposable directories; large tool responses may create private
-overflow files in the system temporary directory.
+overflow files in the system temporary directory. Never shrink a bounded
+response with `head`, `tail`, or a filter: page with `offset` and read the
+overflow file the EOF marker names instead. See
+[Tools](tools.md#output-and-overflow).
 
-Only the optional LLM tools send session text to an external provider. Listing,
-profiling, extraction, indexing, search, cache inspection, and reading reports
-stay local and need no key. See [Configuration](configuration.md#optional-llm-summaries).
+Only the optional lossy LLM tools send text to an external provider. Listing,
+profiling, extraction, indexing, search, cache inspection, and the lossless
+reading report stay local and need no key. See
+[Configuration](configuration.md#optional-llm-summaries) for the opt-in build,
+key, and MCP discovery contract.
 
 ## Get started
 

@@ -40,31 +40,55 @@ Core log mining is local and needs no key: listing, profiling, extraction,
 indexing, search, summary-cache inspection, reading reports, `help`, `skill`, and
 `line_histogram` all work without an API key.
 
-Three MCP tools can call an external LLM:
+Three lossy MCP tools can call an external LLM:
 
 | MCP tool | CLI command | Provider and key |
 |---|---|---|
-| `summarise_from` | `summarise-from` | Mercury 3 with `INCEPTION_API_KEY`, or Mistral with `--provider mistral` and `MISTRAL_API_KEY` |
-| `prior_period_summary` | `prior-period-summary` | Same CLI provider choice |
-| `chat_with_mercury` | `chat` | Mercury 3 with `INCEPTION_API_KEY` |
+| `summarise_from` | `summarise-from` | Compiled-in default provider |
+| `prior_period_summary` | `prior-period-summary` | Compiled-in default provider |
+| `chat_with_summary_llm` | `chat-with-summary-llm` | MCP `provider` or CLI `--provider`; compiled-in default when omitted |
 
-These tools send the selected session text to the provider. Do not enable them
-for history that must remain local. Common secret patterns are redacted before
-requests, but redaction is not a guarantee that all sensitive content is removed.
+These tools send the selected text to the provider. Do not call them for history
+that must remain local. Common secret patterns are redacted before requests, but
+redaction is not a guarantee that all sensitive content is removed.
 
-MCP always uses Mercury 3 and has no provider selector. On the CLI,
-`--provider mercury|mistral` applies to `summarise-from` and
-`prior-period-summary`; `chat` always uses Mercury 3.
+### Opt-in build and discovery
+
+The default build has no LLM vendor. Compile one explicitly:
+
+```sh
+cargo build --release --features mercury
+cargo build --release --features mistral
+cargo build --release --features mercury,mistral
+```
+
+MCP exposes the three lossy tools in `tools/list` only when the compiled-in
+default provider has a valid key: `INCEPTION_API_KEY` for a Mercury-first build,
+or `MISTRAL_API_KEY` for a Mistral-only build. A vendor-free build exposes none
+of them. The lossless log-mining tools remain visible in every build. CLI
+commands remain listed in help but fail before making a request when the
+selected provider is unknown, absent from the build, or missing/empty its key.
 
 Supply keys through the process environment or the MCP registration's
 environment block. A `.env` in the working directory or an ancestor is also
 loaded by provider-enabled builds. Because an MCP client controls the server's
 working directory, the registration environment is the reliable route.
 
+On the CLI, global `--provider mercury|mistral` applies to `chat-with-summary-llm`,
+`summarise-from`, and `prior-period-summary`. MCP `chat_with_summary_llm` accepts
+the equivalent `provider` field. `summarise_from` and `prior_period_summary`
+have no MCP provider selector and use the compiled-in default. The MCP server
+does not read the CLI's `--provider` flag.
+
 Get an Inception key at <https://platform.inceptionlabs.ai>. Mistral keys are
 issued by Mistral. A binary built without a provider reports that the provider
 is not compiled in; use a provider-enabled release or rebuild from source. This
 does not affect the local log-mining tools.
+
+To verify a provider without reading session history, call
+`total-recall chat-with-summary-llm "hello"` or MCP
+`chat_with_summary_llm` with `{"message":"hello"}`. The key guard runs before
+provider construction and any network request.
 
 ## Generated files
 
@@ -79,8 +103,10 @@ separately:
 | `pi` | `~/.pi/agent/.tantivy/` | Same |
 
 Temporary index-staging files sit beside the shadow root. Overflow files live
-under the system temporary directory in `total-recall/`. All of these files are
-disposable; do not commit a shadow root that falls inside a Git repository.
+under `$TMPDIR/total-recall/` as mode-600 JSONL on Unix and are pruned after 24
+hours by later capped calls. All of these files are disposable; do not commit a
+shadow root that falls inside a Git repository. See
+[Output and overflow](tools.md#output-and-overflow) for paging and marker rules.
 
 `TOTAL_RECALL_SKILL_PATH` points the `skill` command and MCP tool at a specific
 `SKILL.md`. Otherwise they look in

@@ -12,14 +12,21 @@ Security fixes land on `main` and are released in the next patch tag; see
 
 ## API keys
 
-Two API keys are read, both only by the LLM-backed tools
-(`chat_with_mercury`, `summarise_from`, and `prior_period_summary`, with their
-CLI equivalents):
+Two API keys are read, both only by the opt-in LLM-backed tools
+(`chat_with_summary_llm`, `summarise_from`, and `prior_period_summary`, with their
+CLI equivalents `chat-with-summary-llm`, `summarise-from`, and
+`prior-period-summary`):
 
 | Variable | Vendor | Read by |
 |----------|--------|---------|
-| `INCEPTION_API_KEY` | Inception Mercury 3 (default) | `src/mercury.rs` |
-| `MISTRAL_API_KEY` | Mistral (`--provider mistral`) | `src/mercury.rs` |
+| `INCEPTION_API_KEY` | Inception Mercury 3 | `src/mercury.rs` |
+| `MISTRAL_API_KEY` | Mistral (`--provider mistral` or MCP `provider`) | `src/mercury.rs` |
+
+The default build compiles no LLM vendor. In a provider-enabled build, MCP
+exposes these three lossy tools only when the compiled-in default provider's
+key is non-empty. CLI calls fail before any request if the selected provider is
+unknown, not compiled in, or missing its key. The lossless tools never read a
+key or send session content.
 
 A key reaches the binary one of two ways:
 
@@ -37,9 +44,12 @@ A key reaches the binary one of two ways:
 key. A key in a committed file is a compromised key: rotate it at the vendor
 immediately, then remove it from history.
 
-A **vendor-free build** (`cargo build --release --no-default-features`) reads
-no key at all and does not even load a `.env`: `dotenvy` sits behind the
-`mercury` and `mistral` features. Every log-mining tool works in that build.
+A **vendor-free build** (`cargo build --release`, or explicitly with
+`--no-default-features`) reads no key at all and does not even load a `.env`:
+`dotenvy` sits behind the opt-in `mercury` and `mistral` features. Every
+lossless log-mining tool works in that build; the three lossy tools stay out of
+MCP discovery. Enable a vendor explicitly with `--features mercury`,
+`--features mistral`, or both.
 
 ## What leaves your machine
 
@@ -91,7 +101,7 @@ snip rather than after, so a key cannot be cut in half and have its surviving
 prefix shipped; the log-mining tools
 (`list_sessions`, `profile_session`, `extract_messages`,
 `extract_user_messages`, `extract_by_type`, `he_said_she_said_they_did`,
-`index_sessions`, `do_android_dream_of_electric_sheep`) make no outbound call
+`index_sessions`, `tantivy_ranked_search`) make no outbound call
 at all and never transmit content.
 
 Two limits worth stating plainly. A credential in prose with no separator —
@@ -117,7 +127,7 @@ The binary writes only derived data outside the store:
 | profile cache (on by default) | `<shadow root>/tr_<session_id>_meta.json` |
 | summary-cache ledger | `<shadow root>/tr_<session_id>_summary.csv` |
 | summary-cache parts | `<shadow root>/tr_<session_id>_summary_parts/` |
-| response overflow files | `$TMPDIR/total-recall/` |
+| response overflow files | `$TMPDIR/total-recall/` (mode-600 JSONL on Unix, pruned after 24 hours) |
 
 | Harness | Shadow root |
 |---------|-------------|

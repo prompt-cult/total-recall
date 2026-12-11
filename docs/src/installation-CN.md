@@ -51,6 +51,15 @@ cargo build --release
 ./target/release/total-recall --help
 ```
 
+默认构建不含提供商，并保留所有无损日志挖掘工具。要编译可选的有损摘要 LLM 工具，请选择提供商：
+
+```sh
+cargo build --release --features mercury
+cargo build --release --features mistral
+```
+
+即使编译了提供商，MCP 仍会在其密钥配置好之前隐藏这三个工具；参见[配置](configuration-CN.md#可选-llm-摘要)。
+
 将构建产物安装到 `PATH`：
 
 ```sh

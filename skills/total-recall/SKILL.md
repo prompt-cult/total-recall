@@ -1,6 +1,6 @@
 ---
 name: total-recall
-description: Total-recall MCP tool and CLI for mining agent session rollouts across OpenCode, Vibe/Mistral Vibe, Codex, and Pi. Use it to list, profile, extract, index, and search session history, inspect summary caches, and optionally call Mercury 3 for summaries.
+description: Total-recall MCP tool and CLI for mining agent session rollouts across OpenCode, Vibe/Mistral Vibe, Codex, and Pi. Use it for lossless in-the-now reading and retrospective Tantivy retrieval, or explicitly opt into lossy summary-LLM context booting.
 ---
 
 # Total Recall
@@ -49,23 +49,74 @@ MCP publishes bare tool names. A client may display them with a
 | `extract_messages` | — | MCP-only normalized message extraction; returns meta plus `type=message` records. There is no CLI `extract` command. |
 | `extract_user_messages` | `user-messages` | Extract verbatim user messages; injected records are skipped by default. |
 | `extract_by_type` | `extract-by-type` | Select `user\|assistant\|tool\|thinking\|todo\|compaction\|questions\|model_change\|all`. MCP returns meta plus `type=entry` records; the CLI emits raw `type,timestamp,json` lines. |
-| `index_sessions` | `index` | Build or refresh per-session tantivy shadow indexes. |
-| `do_android_dream_of_electric_sheep` | `do-android-dream-of-electric-sheep` | Ranked full-text search over indexed content and thinking. |
+| `index_sessions` | `index` | Build per-session tantivy shadow indexes. This is an explicit write to the disposable shadow root. |
+| `rebuild_tantivy_index` | `rebuild-tantivy-index` | Explicitly replace per-session tantivy indexes after missing, stale, or corrupt states. |
+| `tantivy_ranked_search` | `tantivy-ranked-search` | Lossless retrospective retrieval: read-only Tantivy search over existing fresh indexes, then extract the source record. |
 | `summary_cache` | `summary-cache` | Inspect summary-cache blocks and the unsummarised tail without calling an LLM. |
-| `summarise_from` | `summarise-from` | Summarise from the first unsummarised 1-based message id. LLM-backed. |
-| `chat_with_mercury` | `chat` | One-call Mercury 3 key check and chat completion. LLM-backed. |
+| `summarise_from` | `summarise-from` | Lossy context booting: summarise from the first unsummarised 1-based message id. Opt-in LLM tool. |
+| `chat_with_summary_llm` | `chat-with-summary-llm` | Lossy context booting: one-call summary-LLM key check and chat completion. Opt-in LLM tool. |
 | `cache_delete_latest` | `cache-delete-latest` | Roll the summary cache back one block. |
-| `he_said_she_said_they_did` | `he-said-she-said-they-did` | Full per-session reading report: user text, assistant text, actions, and compaction boundaries. |
-| `prior_period_summary` | `prior-period-summary` | Orientation summary of a prior period. LLM-backed. |
+| `he_said_she_said_they_did` | `he-said-she-said-they-did` | Lossless in-the-now report: user text, assistant text, actions, and compaction boundaries. |
+| `prior_period_summary` | `prior-period-summary` | Lossy context booting: orientation summary of a prior period. Opt-in LLM tool. |
 | `line_histogram` | — | MCP-only file profiler: line-size distribution or a bounded line range. There is no CLI `line-histogram` command. |
 
-## Choosing the pass
+## Three read modes
 
-- For a verbatim question, use `extract_by_type` — the exact record, not a
-  ranked search. Use `do_android_dream_of_electric_sheep` to find where
-  something was said, then extract it.
-- Reading and indexing tools do not call an LLM. Use `summarise_from` or
-  `prior_period_summary` only when the user asks for a summary or orientation.
+Choose by fidelity, not convenience:
+
+| Mode | Use | Fidelity |
+|---|---|---|
+| **In the now** | `he_said_she_said_they_did` for the full current-conversation report; `extract_messages` or `extract_by_type` for verbatim source records. | **Lossless.** User text, assistant text, actions, and compaction boundaries. No LLM. |
+| **Retrospective** | `tantivy_ranked_search` to locate where something was said, then extraction to read the source. | **Lossless.** Tantivy ranking selects records; it does not summarise them. No LLM. |
+| **Context booting** | `summarise_from`, `prior_period_summary`, or `chat_with_summary_llm` when the user asks for orientation. | **Lossy.** LLM summaries compress history and can omit detail. Never substitute them for exact wording or evidence. |
+
+Start with the two lossless modes. Summary-LLM tools are opt-in: the default
+build has no LLM vendor, and MCP hides all three lossy tools until the
+compiled-in provider's key is configured. `summary_cache` and
+`cache_delete_latest` are local cache operations, not LLM calls.
+
+The CLI equivalents are `he-said-she-said-they-did`,
+`tantivy-ranked-search`, `summarise-from`, `prior-period-summary`, and
+`chat-with-summary-llm`.
+
+### Per-call cost and which mode to choose
+
+| Path | Actual per-call work | Use it when |
+|---|---|---|
+| `he_said_she_said_they_did` | Resolves the session, rereads and parses the **whole session**, computes compaction markers, and reads the summary ledger/status. The response cap limits output, not this source work. | You need the full ordered account of one known session: participant text, actions, and compaction boundaries. |
+| `tantivy_ranked_search` | Lists the selected scope, checks index metadata against the current source stamp, opens each **fresh** index, and retrieves at most 10 hits per session with a 200-character matched fragment. No payload parse for a fresh indexed session and no index writes. | You need targeted retrieval across indexed history, then source extraction for exact evidence. |
+
+`he_said_she_said_they_did` has **no report-cache fast path**. It calls
+`read_session_mmap` on every invocation: legacy Vibe/Codex/Pi mmap and fully
+parse JSONL; OpenCode queries indexed SQLite message/part rows and parses and
+normalises the JSON; unified Vibe reads and parses/replays all chunk files (or
+journal segments). It never consults the separate `profile_session` cache, and
+existing summary-cache blocks do not satisfy or shorten the source read. Its
+meta record does include cache-block ranges and the watermark, but those are
+context, not cached report content. Prefer extraction for an exact record or a
+bounded slice rather than building the full report.
+
+Tantivy's cost depends on the selected scope and listing adapter. OpenCode
+listing uses SQLite aggregates; Codex, Pi, and legacy Vibe `list_sessions_scoped`
+build summaries with whole-file reads/parses, and a broad search can pay that
+cost before checking any index. A session-scoped search still resolves through
+the adapter's session listing. The expensive full read and index build happen
+only at explicit `index_sessions` / `rebuild_tantivy_index` time, not during
+search.
+
+Search never repairs its inputs. `not_indexed`, `stale`, and `corrupt` sessions
+are reported and skipped; `unmatched` IDs are reported separately. Rebuild
+explicitly, then search again:
+
+```bash
+total-recall --harness <name> rebuild-tantivy-index --sessions <id>
+total-recall --harness <name> tantivy-ranked-search --query '<query>' --sessions <id>
+```
+
+MCP uses `rebuild_tantivy_index` with `session_id` (or its normal window/all
+scope) before calling `tantivy_ranked_search`. `index` and
+`rebuild-tantivy-index` are the write operations; `tantivy-ranked-search` is
+read-only.
 
 ## Indexing and search
 
@@ -83,11 +134,11 @@ optional `directory`, or `all: true` for the whole store.
 Search from the CLI:
 
 ```bash
-total-recall --harness opencode do-android-dream-of-electric-sheep \
+total-recall --harness opencode tantivy-ranked-search \
   --query "tantivy index" --hours 48
 ```
 
-MCP `do_android_dream_of_electric_sheep` takes `query`, one optional
+MCP `tantivy_ranked_search` takes `query`, one optional
 `session_id`, `hours_back` (default 48; `0` means that default), optional
 `directory`, `all`, and `max_bytes`. It does not take a `sessions` array.
 Hits are `type=hit` records ordered by relevance; `thinking: true` marks a
@@ -99,19 +150,30 @@ MCP transport is JSON-RPC 2.0 over stdio. `help`, `skill`, and
 `line_histogram` return text. Record-shaped tools return a bare compact JSON
 array: element 0 is `{"type":"meta","tool":"…",…}`, followed by data records.
 
-When a record array would exceed `max_bytes`, the never-torn fitting prefix is
-followed by an `--- [EOF-TRUNCATED] ---` marker. The marker names a mode-600
-pure-JSONL overflow file under `$TMPDIR/total-recall/`, pruned after 24 hours.
-The file contains every selected record, one compact object per line, meta
-first. Advance `offset` by the marker's `records_returned` (or by the number
-of returned data records).
+| Control | Contract |
+|---|---|
+| `max_bytes` | Default 16384 bytes for report tools and 8 MiB for extraction; accepted from 1 through the hard ceiling of 8 MiB (8,388,608 bytes). Extraction also accepts 0 for its default; larger values are rejected. |
+| `max_record_bytes` | Per-record clamp for extraction; `0` disables clamping and preserves exact inputs/results. Positive values accept 1..=8388608 bytes. |
+| `offset` | Page with this, advancing by the marker's `records_returned` or by the number of returned data records. There is no `next_offset` field. |
+| Overflow file | Mode-600 JSONL under `$TMPDIR/total-recall/`, containing the complete selected stream with meta first. Pruned by later capped calls after 24 hours. |
 
-`max_record_bytes: 0` disables per-record clamping and preserves exact tool
-inputs/results; otherwise it accepts `1..=8388608` bytes. `extract_messages`
-clamps `content`/`thinking`; `extract_by_type` emits valid JSON, using an
-`_truncated: true` object preview when the cap can hold the marker and a smaller
-valid preview otherwise. Byte-cap overflow alone does not clamp records: the
-JSONL file carries every selected record after any explicit per-record clamp.
+When a record array would exceed `max_bytes`, the never-torn fitting prefix is
+followed by the `--- [EOF-TRUNCATED] ---` marker naming the complete JSONL file,
+one compact object per line with meta first. Byte-budget overflow alone does not
+clamp records: the file carries every selected record after any explicit
+per-record clamp. A positive clamp truncates `content`/`thinking`;
+`extract_by_type` emits valid JSON, using an `_truncated: true` object preview
+when the cap can hold the marker and a smaller valid preview otherwise.
+
+### Never shrink output with `head`, `tail`, or a filter
+
+Never pipe a response through `head`, `tail`, or a filter such as `grep`/`jq`
+to shrink it. Those can silently discard the `--- [EOF-TRUNCATED] ---` marker
+and hide overflow, so records beyond the first page are lost. Bound the
+response with `max_bytes`, page with `offset`, and use the overflow file for
+the complete stream: `rg`/`jq`/`line_histogram` operate on the file, not on a
+truncated pipe. CLI output is unbounded by default; when `--max-bytes` is set,
+notices go to stderr so stdout stays a data stream.
 
 Session rows and profile metadata expose the session-level
 `model: {id, providerID, variant}` when recorded. Assistant message/entry
@@ -150,13 +212,38 @@ line_histogram({"file_path": "file.jsonl"})
 For a local sweep, invoke the MCP `line_histogram` tool for each candidate
 path; do not run `total-recall line-histogram`, which is not a CLI command.
 
-## The key-check recipe
+## Opt-in summary-LLM contract
+
+The default build has no LLM vendor. Build with `--features mercury`,
+`--features mistral`, or both to enable summary-LLM tools. MCP hides
+`summarise_from`, `prior_period_summary`, and `chat_with_summary_llm` from
+`tools/list` until the compiled-in default provider's key is valid:
+`INCEPTION_API_KEY` for a Mercury-first build, `MISTRAL_API_KEY` for a
+Mistral-only build. A vendor-free build exposes none of them. The lossless
+tool inventory is unchanged.
+
+The CLI keeps `chat-with-summary-llm`, `summarise-from`, and
+`prior-period-summary` available, but guards them before any request: an
+unknown provider, a provider missing from the build, or a missing/empty key
+produces a setup error. Put keys in the process environment, the MCP
+registration's environment block, or a `.env` at or above the working directory.
+No key and no configured provider means no outbound request.
+
+On the CLI, `--provider mercury|mistral` selects the vendor for all three
+commands. `chat_with_summary_llm` accepts the same MCP `provider` parameter;
+`summarise_from` and `prior_period_summary` use the compiled-in default provider.
+Only call these lossy tools when the user wants a summary or orientation and the
+selected session text may be sent to that provider. See `SECURITY.md` for the
+redaction and privacy limits.
+
+Key check:
 
 ```bash
-total-recall --harness opencode chat "hello"
+total-recall chat-with-summary-llm "hello"
+# Or select a compiled vendor explicitly:
+total-recall --provider mistral chat-with-summary-llm "hello"
 ```
 
-Or call MCP `chat_with_mercury` with `{"message":"hello"}`.
-`chat_with_mercury`, `summarise_from`, and `prior_period_summary` are
-LLM-backed. `skill`, `help`, `line_histogram`, and all log-mining tools need
-no API key.
+Or call MCP `chat_with_summary_llm` with `{"message":"hello"}` (optionally
+`"provider":"mistral"`). This command is harness-free. `skill`, `help`,
+`line_histogram`, and all lossless log-mining tools need no API key.
