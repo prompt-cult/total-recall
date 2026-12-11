@@ -1,8 +1,9 @@
-//! `chat_with_mercury` + CLI `chat` — THE one-call key check. The key
-//! guard runs FIRST: `INCEPTION_API_KEY` missing or EMPTY and the call is
-//! refused with the house error naming the three setup places, and the
-//! request is never attempted (there is no network in the test env; the
-//! guard's error must not depend on one). Written RED, before the
+//! `chat_with_summary_llm` + CLI `chat-with-summary-llm` — THE one-call key
+//! check. The key guard runs FIRST: the selected provider's key (`INCEPTION_API_KEY`
+//! for the compiled-in default Mercury, `MISTRAL_API_KEY` for Mistral) missing or
+//! EMPTY and the call is refused with the house error naming the three setup
+//! places, and the request is never attempted (there is no network in the test
+//! env; the guard's error must not depend on one). Written RED, before the
 //! implementation existed. The success path is live-verified once — vendor-free
 //! tests pin the guard and the shapes.
 
@@ -90,7 +91,7 @@ impl Mcp {
 /// with no `.env` above it (the child does not need the harness store: the
 /// guard fires before any adapter work).
 fn spawn_mcp() -> Mcp {
-    let cwd = child_cwd("chat_mercury_mcp");
+    let cwd = child_cwd("chat_summary_llm_mcp");
     let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_total-recall"))
         .args(["--harness", "opencode", "mcp"])
         .current_dir(&cwd)
@@ -113,7 +114,7 @@ fn spawn_mcp() -> Mcp {
     mcp.send(&json!({
         "jsonrpc": "2.0", "id": 0, "method": "initialize",
         "params": {"protocolVersion": "2024-11-05", "capabilities": {},
-                   "clientInfo": {"name": "chat-mercury-test", "version": "0"}}
+                   "clientInfo": {"name": "chat-llm-test", "version": "0"}}
     }));
     let _ = mcp.read_until_id(0);
     mcp.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
@@ -130,7 +131,7 @@ fn reap(mcp: &mut Mcp) {
 fn missing_key_refuses_at_the_front_door_naming_the_setup_places() {
     let mut mcp = spawn_mcp();
     let started = std::time::Instant::now();
-    let (is_error, text) = mcp.call("chat_with_mercury", json!({"message": "hello"}));
+    let (is_error, text) = mcp.call("chat_with_summary_llm", json!({"message": "hello"}));
     reap(&mut mcp);
     assert!(is_error, "missing key must be a tool error");
     assert!(
@@ -146,7 +147,7 @@ fn missing_key_refuses_at_the_front_door_naming_the_setup_places() {
         "the error must name the shell export: {text}"
     );
     assert!(
-        text.contains("chat_with_mercury") || text.contains("`chat`"),
+        text.contains("chat_with_summary_llm") && text.contains("chat-with-summary-llm"),
         "the error must name the verifying endpoint: {text}"
     );
     // The guard runs before anything network-shaped: a denial is instant.
@@ -159,7 +160,7 @@ fn missing_key_refuses_at_the_front_door_naming_the_setup_places() {
 
 #[test]
 fn empty_key_is_the_same_as_missing() {
-    let cwd = child_cwd("chat_mercury_empty");
+    let cwd = child_cwd("chat_summary_llm_empty");
     let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_total-recall"))
         .args(["--harness", "opencode", "mcp"])
         .current_dir(&cwd)
@@ -182,11 +183,11 @@ fn empty_key_is_the_same_as_missing() {
     mcp.send(&json!({
         "jsonrpc": "2.0", "id": 0, "method": "initialize",
         "params": {"protocolVersion": "2024-11-05", "capabilities": {},
-                   "clientInfo": {"name": "chat-mercury-test", "version": "0"}}
+                   "clientInfo": {"name": "chat-llm-test", "version": "0"}}
     }));
     let _ = mcp.read_until_id(0);
     mcp.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
-    let (is_error, text) = mcp.call("chat_with_mercury", json!({"message": "hello"}));
+    let (is_error, text) = mcp.call("chat_with_summary_llm", json!({"message": "hello"}));
     reap(&mut mcp);
     assert!(is_error, "a whitespace-only key must be refused");
     assert!(
@@ -195,11 +196,56 @@ fn empty_key_is_the_same_as_missing() {
     );
 }
 
+#[cfg(feature = "mistral")]
 #[test]
-fn tool_is_registered_and_describes_the_key_check() {
+fn mistral_selection_without_a_key_names_the_mistral_key() {
     let mut mcp = spawn_mcp();
-    let tool = mcp.tool("chat_with_mercury");
-    let schema = mcp.schema("chat_with_mercury");
+    let (is_error, text) = mcp.call(
+        "chat_with_summary_llm",
+        json!({"message": "hello", "provider": "mistral"}),
+    );
+    reap(&mut mcp);
+    assert!(is_error, "a missing Mistral key must be a tool error");
+    assert!(
+        text.contains("MISTRAL_API_KEY"),
+        "the error must name the selected provider's key: {text}"
+    );
+    assert!(
+        text.contains("export MISTRAL_API_KEY"),
+        "the error must name the shell export for the selected provider: {text}"
+    );
+}
+
+#[test]
+fn unknown_provider_is_refused_naming_the_known_providers() {
+    let mut mcp = spawn_mcp();
+    let started = std::time::Instant::now();
+    let (is_error, text) = mcp.call(
+        "chat_with_summary_llm",
+        json!({"message": "hello", "provider": "bogus"}),
+    );
+    reap(&mut mcp);
+    assert!(is_error, "an unknown provider must be a tool error");
+    assert!(
+        text.contains("unknown LLM provider") && text.contains("bogus"),
+        "the error must name the failure and the bad value: {text}"
+    );
+    assert!(
+        text.contains("mercury") && text.contains("mistral"),
+        "the error must name the known providers: {text}"
+    );
+    assert!(
+        started.elapsed().as_secs() < 5,
+        "the provider check must fail before any request is attempted, took {:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn tool_is_registered_describes_the_key_check_and_serves_the_provider_selector() {
+    let mut mcp = spawn_mcp();
+    let tool = mcp.tool("chat_with_summary_llm");
+    let schema = mcp.schema("chat_with_summary_llm");
     reap(&mut mcp);
     let description = tool["description"].as_str().unwrap_or_default();
     assert!(
@@ -207,8 +253,25 @@ fn tool_is_registered_and_describes_the_key_check() {
         "the tool description must name the key check: {description}"
     );
     assert!(
+        description.contains("MISTRAL_API_KEY"),
+        "the tool description must name every provider key: {description}"
+    );
+    assert!(
+        !description.contains("chat_with_mercury"),
+        "the Mercury-only tool name is retired: {description}"
+    );
+    assert!(
+        !description.contains("--provider"),
+        "the description must not advertise the CLI flag the MCP server cannot read: {description}"
+    );
+    assert!(
         schema.contains_key("message") && schema.contains_key("max_tokens"),
         "the schema must serve message and max_tokens: {:?}",
+        schema.keys().collect::<Vec<_>>()
+    );
+    assert!(
+        schema.contains_key("provider"),
+        "the schema must serve the provider selector: {:?}",
         schema.keys().collect::<Vec<_>>()
     );
 }
@@ -218,31 +281,86 @@ mod cli {
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/main.rs"));
 }
 
-/// The CLI subcommand parses: `chat <message> [--max-tokens N] [--system …]`.
+/// The CLI subcommand parses:
+/// `chat-with-summary-llm <message> [--max-tokens N] [--system …]`.
 #[test]
-fn cli_chat_subcommand_parses() {
+fn cli_chat_with_summary_llm_subcommand_parses() {
     use clap::Parser;
     match cli::Cli::try_parse_from([
         "bin",
-        "chat",
+        "chat-with-summary-llm",
         "hello",
         "--max-tokens",
         "128",
         "--system",
         "s",
     ]) {
-        Ok(parsed) => match parsed.command {
-            cli::Command::Chat {
-                message,
-                max_tokens,
-                system,
-            } => {
-                assert_eq!(message, "hello");
-                assert_eq!(max_tokens, Some(128));
-                assert_eq!(system.as_deref(), Some("s"));
+        Ok(parsed) => {
+            assert_eq!(
+                parsed.provider, None,
+                "no provider means the compiled-in default"
+            );
+            match parsed.command {
+                cli::Command::ChatWithSummaryLlm {
+                    message,
+                    max_tokens,
+                    system,
+                } => {
+                    assert_eq!(message, "hello");
+                    assert_eq!(max_tokens, Some(128));
+                    assert_eq!(system.as_deref(), Some("s"));
+                }
+                other => panic!("expected ChatWithSummaryLlm, got {other:?}"),
             }
-            other => panic!("expected Chat, got {other:?}"),
-        },
-        Err(e) => panic!("chat subcommand must parse: {e}"),
+        }
+        Err(e) => panic!("chat-with-summary-llm subcommand must parse: {e}"),
     }
+}
+
+/// The provider selector is the global `--provider` flag, before or after the
+/// subcommand, and it reaches the chat command.
+#[test]
+fn cli_chat_with_summary_llm_takes_the_provider_selector() {
+    use clap::Parser;
+    let parsed = cli::Cli::try_parse_from([
+        "bin",
+        "chat-with-summary-llm",
+        "hello",
+        "--provider",
+        "mistral",
+    ])
+    .expect("global --provider parses after the subcommand");
+    assert_eq!(parsed.provider.as_deref(), Some("mistral"));
+    assert!(matches!(
+        parsed.command,
+        cli::Command::ChatWithSummaryLlm { .. }
+    ));
+
+    let parsed = cli::Cli::try_parse_from([
+        "bin",
+        "--provider",
+        "mistral",
+        "chat-with-summary-llm",
+        "hello",
+    ])
+    .expect("global --provider parses before the subcommand");
+    assert_eq!(parsed.provider.as_deref(), Some("mistral"));
+}
+
+/// The retired names are gone: neither the CLI word nor the MCP tool name
+/// parses/serves any more.
+#[test]
+fn the_mercury_only_names_are_retired() {
+    use clap::Parser;
+    let err = match cli::Cli::try_parse_from(["bin", "chat", "hello"]) {
+        Ok(_) => panic!("the retired `chat` alias must not parse"),
+        Err(e) => e,
+    };
+    assert!(
+        matches!(
+            err.kind(),
+            clap::error::ErrorKind::InvalidSubcommand | clap::error::ErrorKind::UnknownArgument
+        ),
+        "`chat` must be an invalid subcommand, got: {err}"
+    );
 }
