@@ -1125,15 +1125,6 @@ async fn main() -> Result<()> {
             )
         }
         Command::HeSaidSheSaidTheyDid => {
-            let session_id =
-                total_recall::harness::canonical_session_id(adapter.as_ref(), &session_id);
-            let messages = unwrap_read(adapter.read_session_mmap(&session_id));
-            let markers = adapter.compaction_markers(&messages);
-            let status = total_recall::summary_cache::status(
-                &adapter.shadow_index_root(),
-                &session_id,
-                &messages,
-            );
             // 0 = the tool's default cap; the CLI stream is capped the same
             // way the MCP envelope is.
             let max_bytes = if cli.max_bytes == 0 {
@@ -1141,14 +1132,14 @@ async fn main() -> Result<()> {
             } else {
                 cli.max_bytes
             };
-            let report = total_recall::mcp::he_said_she_said_they_did_report(
+            // Routed through the read pipeline end-to-end (laws 1-3, 6-7):
+            // live session map, clock-checked per-harness columnar
+            // read-through, then the report off the store.
+            let report = unwrap_read(total_recall::mcp::he_said_she_said_they_did_via_pipeline(
+                adapter.as_ref(),
                 &session_id,
-                adapter.name(),
-                &messages,
-                &markers,
-                &status,
                 max_bytes,
-            );
+            ));
             println!("{report}");
         }
 

@@ -1489,29 +1489,14 @@ impl TotalRecallServer {
             Err(e) => return Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
         };
         let adapter = self.adapter()?;
-        let session_id = canonical_session_id(adapter.as_ref(), &params.session_id);
-        if session_id.is_empty() {
-            return Ok(CallToolResult::error(vec![ContentBlock::text(
-                "No sessions found".to_string(),
-            )]));
+        match he_said_she_said_they_did_via_pipeline(
+            adapter.as_ref(),
+            &params.session_id,
+            max_bytes,
+        ) {
+            Ok(report) => Ok(CallToolResult::success(vec![ContentBlock::text(report)])),
+            Err(e) => Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
         }
-        let messages = match adapter.read_session_mmap(&session_id) {
-            Ok(m) => m,
-            Err(e) => return Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
-        };
-        let markers = adapter.compaction_markers(&messages);
-        let status =
-            crate::summary_cache::status(&adapter.shadow_index_root(), &session_id, &messages);
-        Ok(CallToolResult::success(vec![ContentBlock::text(
-            he_said_she_said_they_did_report(
-                &session_id,
-                self.harness(),
-                &messages,
-                &markers,
-                &status,
-                max_bytes,
-            ),
-        )]))
     }
 
     #[tool(
@@ -2249,6 +2234,33 @@ struct EntryRecord<'a> {
     entry_type: &'a str,
     ts: String,
     record: serde_json::Value,
+}
+
+/// The `he_said_she_said_they_did` command routed through the read pipeline
+/// end-to-end (GH #89 laws 1-3, 6-7): the session is resolved against the
+/// live session map and its per-harness columnar intermediate is
+/// clock-checked, rebuilt whole when absent/stale and read back off the
+/// parquet; the report text then renders off the store as before. Public:
+/// the CLI subcommand of the same name serves the identical stream.
+pub fn he_said_she_said_they_did_via_pipeline(
+    adapter: &dyn crate::rollout::RolloutAdapter,
+    session_id: &str,
+    max_bytes: usize,
+) -> Result<String, String> {
+    let pipeline = crate::read_pipeline::ReadPipeline::new(adapter);
+    let through = pipeline.read_through(session_id)?;
+    let session_id = through.session_id;
+    let messages = adapter.read_session_mmap(&session_id)?;
+    let markers = adapter.compaction_markers(&messages);
+    let status = crate::summary_cache::status(&adapter.shadow_index_root(), &session_id, &messages);
+    Ok(he_said_she_said_they_did_report(
+        &session_id,
+        adapter.name(),
+        &messages,
+        &markers,
+        &status,
+        max_bytes,
+    ))
 }
 
 /// Assemble the `he_said_she_said_they_did` report. Public: the CLI

@@ -5,11 +5,11 @@ use std::path::{Path, PathBuf};
 use rusqlite::{Connection, OpenFlags};
 
 use super::{
-    BackendKind, EventType, InterestingEvent, LISTING_ROW_CAP, ModelChange, ModelIdentity,
-    OPENCODE_ROOT_ENV_VAR, QaPair, ReadResult, ResolvedRecord, RolloutAdapter, RolloutMessage,
-    SessionListing, SessionProfile, SessionSummary, ToolCallDetail, no_session_error,
-    pair_tool_results, parse_questions_payload, parse_quoted_string, resolve_root,
-    summarize_tool_call,
+    BackendKind, EventType, InterestingEvent, LISTING_ROW_CAP, MapEntry, ModelChange,
+    ModelIdentity, OPENCODE_ROOT_ENV_VAR, QaPair, ReadResult, ResolvedRecord, RolloutAdapter,
+    RolloutMessage, SessionListing, SessionMapScope, SessionProfile, SessionSummary,
+    ToolCallDetail, no_session_error, pair_tool_results, parse_questions_payload,
+    parse_quoted_string, resolve_root, summarize_tool_call,
 };
 use crate::todo_history::{TodoItemState, TodoWrite};
 
@@ -687,6 +687,70 @@ impl RolloutAdapter for OpenCodeAdapter {
         let conn = self.connect().ok()?;
         let full_id = self.resolve_session_id(&conn, session_id)?;
         session_time_updated(&conn, &full_id).map(|ms| ms.div_euclid(1000))
+    }
+
+    /// Law 1, native: the live session map straight off the store — one
+    /// uncapped SQL scan per layout, most-recent-first, honoring the scope's
+    /// recency window and directory filter. Computed at call time on every
+    /// call; never cached.
+    fn session_map(&self, scope: &SessionMapScope) -> Vec<MapEntry> {
+        let conn = match self.connect() {
+            Ok(c) => c,
+            Err(e) => {
+                tracing::warn!("{e}");
+                return Vec::new();
+            }
+        };
+        let table = if store_layout(&conn) == StoreLayout::V2 {
+            "session_v2"
+        } else {
+            "session"
+        };
+        let now = now_ms();
+        let cutoff = scope
+            .hours_back
+            .map(|h| now - (h as i64).saturating_mul(3_600_000));
+        let directory = scope.directory.as_deref().filter(|d| !d.is_empty());
+        let mut sql =
+            format!("SELECT id, directory, time_created, time_updated FROM {table} WHERE 1=1");
+        let mut params: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
+        if let Some(cutoff) = cutoff {
+            params.push(Box::new(cutoff));
+            sql.push_str(&format!(" AND time_updated >= ?{}", params.len()));
+        }
+        if let Some(directory) = directory {
+            params.push(Box::new(directory.to_string()));
+            sql.push_str(&format!(
+                " AND (directory IS NULL OR instr(lower(directory), lower(?{})) > 0)",
+                params.len()
+            ));
+        }
+        sql.push_str(" ORDER BY time_updated DESC");
+        let mut entries = Vec::new();
+        if let Ok(mut stmt) = conn.prepare(&sql)
+            && let Ok(rows) = stmt.query_map(rusqlite::params_from_iter(params.iter()), |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, i64>(3)?,
+                ))
+            })
+        {
+            for row in rows.flatten() {
+                let (id, directory, created, updated) = row;
+                entries.push(MapEntry {
+                    canonical_id: id,
+                    folder: directory.map(PathBuf::from),
+                    repo: None,
+                    start: Some(created.div_euclid(1000)),
+                    end: Some(updated.div_euclid(1000)),
+                    last_modified: Some(updated.div_euclid(1000)),
+                    backend_kind: BackendKind::Database,
+                });
+            }
+        }
+        entries
     }
 
     fn resolve_location(&self, session_id: &str) -> ReadResult<(String, PathBuf)> {

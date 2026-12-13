@@ -7,10 +7,11 @@ use super::{
     slice_from_compaction,
 };
 
-/// Parse a pre-extracted JSONL of RolloutMessage objects. A line that is not
-/// valid JSON, or is not a message object, is skipped with a warning carrying
-/// its line number: a malformed line must be diagnosable, never silently lost.
-fn parse_jsonl(data: &[u8]) -> Vec<RolloutMessage> {
+/// Parse a pre-extracted JSONL of RolloutMessage objects, keeping each
+/// message's 1-based file line number. A line that is not valid JSON, or is
+/// not a message object, is skipped with a warning carrying its line number:
+/// a malformed line must be diagnosable, never silently lost.
+fn parse_jsonl_indexed(data: &[u8]) -> Vec<(usize, RolloutMessage)> {
     let text = String::from_utf8_lossy(data);
     let mut messages = Vec::new();
 
@@ -19,11 +20,19 @@ fn parse_jsonl(data: &[u8]) -> Vec<RolloutMessage> {
             continue;
         }
         match serde_json::from_str::<RolloutMessage>(line) {
-            Ok(msg) => messages.push(msg),
+            Ok(msg) => messages.push((i + 1, msg)),
             Err(e) => tracing::warn!("mock rollout: skipping unparseable line {}: {e}", i + 1),
         }
     }
     messages
+}
+
+/// Parse a pre-extracted JSONL of RolloutMessage objects.
+fn parse_jsonl(data: &[u8]) -> Vec<RolloutMessage> {
+    parse_jsonl_indexed(data)
+        .into_iter()
+        .map(|(_, msg)| msg)
+        .collect()
 }
 
 /// The mock store's single payload summarized. Damage is surfaced: an
@@ -290,5 +299,67 @@ impl RolloutAdapter for MockAdapter {
             .filter(|m| m.role == "user" && !m.injected)
             .map(|m| m.content)
             .collect())
+    }
+
+    /// The mock store is append-only JSONL, so its `sid://` record key is the
+    /// 1-based line number (the JSONL key of the pointer grammar).
+    fn record_stream(&self, session_id: &str) -> ReadResult<Vec<super::RecordRef>> {
+        self.resolve_canonical_id(session_id).ok_or_else(|| {
+            format!(
+                "no session matching '{}' under {}",
+                session_id,
+                self.data_path.display()
+            )
+        })?;
+        let data = std::fs::read(&self.data_path).map_err(|e| read_error(&self.data_path, &e))?;
+        Ok(parse_jsonl_indexed(&data)
+            .into_iter()
+            .enumerate()
+            .map(|(i, (line, msg))| super::RecordRef {
+                seq: i as u64,
+                record_key: line.to_string(),
+                role: msg.role.clone(),
+                ts: msg
+                    .timestamp
+                    .as_deref()
+                    .and_then(super::timestamp_to_epoch_secs),
+                kind: msg.role.clone(),
+            })
+            .collect())
+    }
+
+    /// Resolve `sid://mock?record=<line>` to the exact JSONL line named —
+    /// the line number on the append-only rollout.
+    fn resolve_pointer(
+        &self,
+        pointer: &crate::sid_uri::SidUri,
+    ) -> ReadResult<super::ResolvedRecord> {
+        let record_id = pointer
+            .record()
+            .ok_or_else(|| "sid pointer must name a record for mock resolution".to_string())?;
+        let line_no: usize = record_id
+            .parse()
+            .map_err(|_| format!("mock record key {record_id:?} is not a line number"))?;
+        let data = std::fs::read(&self.data_path).map_err(|e| read_error(&self.data_path, &e))?;
+        let text = String::from_utf8_lossy(&data);
+        let line = text
+            .lines()
+            .nth(line_no.checked_sub(1).ok_or_else(|| {
+                format!("mock record {record_id:?} is not a positive line number")
+            })?)
+            .ok_or_else(|| {
+                format!(
+                    "no mock record {record_id:?} (line {line_no}) in {}",
+                    self.data_path.display()
+                )
+            })?;
+        let value = serde_json::from_str(line).map_err(|e| {
+            format!("mock record {record_id:?} (line {line_no}) is not a JSON record: {e}")
+        })?;
+        Ok(super::ResolvedRecord {
+            session_id: pointer.session().to_string(),
+            record_id: record_id.to_string(),
+            data: value,
+        })
     }
 }

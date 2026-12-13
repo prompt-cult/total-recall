@@ -240,10 +240,12 @@ fn resolve_location_resolves_known_and_errors_unknown() {
 /// `record_stream` keys are stable: the same input always yields the same
 /// records, with `record_key` = the index string and `seq` dense from 0. The
 /// default derives one record per normalized message, kind mirroring role,
-/// and parses ISO8601 timestamps to epoch seconds.
+/// and parses ISO8601 timestamps to epoch seconds. Exercised on the wrapper
+/// (which keeps the default); the mock harness specializes the key to the
+/// JSONL line number — see tests/read_pipeline.rs.
 #[test]
 fn record_stream_record_keys_are_stable() {
-    let adapter = MockAdapter::new(test_data_path());
+    let adapter = StampAndLocationAdapter::new(test_data_path());
     let messages = adapter.read_session("test").unwrap();
 
     let first = adapter.record_stream("test").unwrap();

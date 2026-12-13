@@ -6,3 +6,4 @@ target/
 _book/
 # Private deployment notes (see agent.txt)
 .notes
+.tr_intermediates/
