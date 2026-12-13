@@ -8,7 +8,6 @@ use tracing_subscriber::EnvFilter;
 use total_recall::{
     LISTING_ROW_CAP, ListingRow, RolloutAdapter, RolloutMessage,
     harness::{make_adapter, resolve_harness, resolve_session},
-    index,
     mercury::provider_for,
     recall::{
         CHURN_STEER_COUNT, GOALS_SYSTEM_PROMPT, STATE_SYSTEM_PROMPT, build_commits_section,
@@ -99,13 +98,6 @@ pub struct Cli {
     #[arg(long, global = true, default_value_t = false)]
     pub include_injected: bool,
 
-    /// On-disk profile cache for `profile`, on by default: serve from
-    /// <shadow_root>/tr_<session-id>_meta.json when fresh (15 s staleness
-    /// tolerance); recompute and rewrite otherwise. --no-cache forces a
-    /// recompute without touching the cache.
-    #[arg(long = "no-cache", global = true)]
-    pub no_cache: bool,
-
     #[command(subcommand)]
     pub command: Command,
 }
@@ -187,22 +179,11 @@ pub enum Command {
         #[arg(long)]
         system: Option<String>,
     },
-    /// Build/refresh per-session tantivy shadow indexes
-    Index {
-        /// Session ID (partial match, repeatable). Empty = all rollouts within --hours.
-        #[arg(long, value_name = "id", conflicts_with = "session")]
-        sessions: Vec<String>,
-        /// Hours back when no sessions are given (default 0 = no bound)
-        #[arg(long, default_value_t = 0)]
-        hours: u64,
-        /// Directory substring filter (empty-session-list mode)
-        #[arg(long)]
-        directory: Option<String>,
-    },
-    /// Full-text search across per-session tantivy shadow indexes
-    #[command(name = "tantivy-ranked-search")]
-    RankedSearch {
-        /// Tantivy query syntax (required)
+    /// Full-text search across sessions, read through the columnar pipeline
+    #[command(name = "search")]
+    Search {
+        /// Search query: whitespace/punctuation-separated tokens, matched
+        /// case-insensitively against message content and thinking (required)
         #[arg(long, required = true)]
         query: String,
         /// Session ID (partial match, repeatable). Empty = all rollouts within --hours.
@@ -210,21 +191,6 @@ pub enum Command {
         sessions: Vec<String>,
         /// Hours back when no sessions are given (default 48; 0 = no bound)
         #[arg(long, default_value_t = 48)]
-        hours: u64,
-        /// Directory substring filter (empty-session-list mode)
-        #[arg(long)]
-        directory: Option<String>,
-    },
-    /// Explicitly rebuild per-session tantivy shadow indexes. This (and
-    /// `index`) is the only writer; `tantivy-ranked-search` is read-only and
-    /// reports not-indexed/stale/corrupt instead of rebuilding.
-    #[command(name = "rebuild-tantivy-index")]
-    RebuildTantivyIndex {
-        /// Session ID (partial match, repeatable). Empty = all rollouts within --hours.
-        #[arg(long, value_name = "id", conflicts_with = "session")]
-        sessions: Vec<String>,
-        /// Hours back when no sessions are given (default 0 = no bound)
-        #[arg(long, default_value_t = 0)]
         hours: u64,
         /// Directory substring filter (empty-session-list mode)
         #[arg(long)]
@@ -564,10 +530,7 @@ async fn main() -> Result<()> {
         eprintln!("error: {}", e);
         std::process::exit(2);
     });
-    let session_id = if matches!(
-        cli.command,
-        Command::Index { .. } | Command::RebuildTantivyIndex { .. } | Command::RankedSearch { .. }
-    ) {
+    let session_id = if matches!(cli.command, Command::Search { .. }) {
         String::new()
     } else {
         resolve_session(adapter.as_ref(), cli.session.as_deref().unwrap_or("")).unwrap_or_else(
@@ -585,14 +548,13 @@ async fn main() -> Result<()> {
             // the scoped listing: the window and the row cap are applied
             // where the data lives, and the held-back count goes to stderr
             // so stdout stays machine-parseable.
-            let (mut sessions, window_count) = match hours {
+            let (sessions, window_count) = match hours {
                 0 => (adapter.list_sessions(), None),
                 n => {
                     let listing = adapter.list_sessions_scoped(n, None);
                     (listing.sessions, Some(listing.window_count))
                 }
             };
-            index::annotate_sessions(&mut sessions, adapter.as_ref());
             if let Some(window) = window_count
                 && window > sessions.len()
             {
@@ -620,19 +582,7 @@ async fn main() -> Result<()> {
                     );
                 }
             } else if cli.json {
-                // The JSON rows are rendered ListingRows with the
-                // summary_cache marker set by this render pass (reading each
-                // session's ledger's last row — the adapters stay untouched).
-                let root = adapter.shadow_index_root();
-                let rows: Vec<ListingRow> = sessions
-                    .iter()
-                    .map(|s| {
-                        let mut row = ListingRow::new(s);
-                        row.summary_cache =
-                            total_recall::summary_cache::through_marker(&root, &s.session_id);
-                        row
-                    })
-                    .collect();
+                let rows: Vec<ListingRow> = sessions.iter().map(ListingRow::new).collect();
                 let json = match window_count {
                     Some(window) => serde_json::to_string_pretty(&serde_json::json!({
                         "sessions": rows,
@@ -658,14 +608,14 @@ async fn main() -> Result<()> {
         }
 
         Command::Profile => {
-            let mut profile = match adapter.profile_session_opts(&session_id, !cli.no_cache) {
-                Ok(p) => p,
-                Err(e) => {
-                    eprintln!("error: {}", e);
-                    std::process::exit(2);
-                }
-            };
-            profile.has_tantivy_index = index::index_exists(adapter.as_ref(), &session_id);
+            // Routed through the read pipeline end-to-end (laws 1-3, 6-7):
+            // live session map, clock-checked per-harness columnar
+            // read-through, then the fresh profile off the store — the
+            // on-disk profile cache is gone.
+            let profile = unwrap_read(total_recall::mcp::profile_session_via_pipeline(
+                adapter.as_ref(),
+                &session_id,
+            ));
             if cli.json {
                 let json = serde_json::to_string_pretty(&profile)?;
                 println!("{}", json);
@@ -694,6 +644,10 @@ async fn main() -> Result<()> {
         }
 
         Command::UserMessages => {
+            // Read through the columnar pipeline (laws 1-3, 6-7) before the
+            // store read.
+            let pipeline = total_recall::read_pipeline::ReadPipeline::new(adapter.as_ref());
+            let session_id = unwrap_read(pipeline.read_through(&session_id)).session_id;
             let messages = unwrap_read(adapter.extract_user_messages(&session_id));
             let messages = bound_cli_strings(
                 messages,
@@ -728,6 +682,10 @@ async fn main() -> Result<()> {
                     }
                 }
             }
+            // Read through the columnar pipeline (laws 1-3, 6-7) before the
+            // store read.
+            let pipeline = total_recall::read_pipeline::ReadPipeline::new(adapter.as_ref());
+            let session_id = unwrap_read(pipeline.read_through(&session_id)).session_id;
             let mut entries =
                 match adapter.read_session_entries(&session_id, cli.full, cli.include_injected) {
                     Ok(e) => e,
@@ -834,11 +792,8 @@ async fn main() -> Result<()> {
             let session_id =
                 total_recall::harness::canonical_session_id(adapter.as_ref(), &session_id);
             let messages = read_messages(adapter.as_ref(), &session_id, true);
-            let status = total_recall::summary_cache::status(
-                &adapter.shadow_index_root(),
-                &session_id,
-                &messages,
-            );
+            let status =
+                total_recall::summary_cache::status(&adapter.cache_root(), &session_id, &messages);
             println!("{}", serde_json::to_string_pretty(&status)?);
         }
 
@@ -860,7 +815,7 @@ async fn main() -> Result<()> {
         Command::CacheDeleteLatest => {
             let session_id =
                 total_recall::harness::canonical_session_id(adapter.as_ref(), &session_id);
-            let root = adapter.shadow_index_root();
+            let root = adapter.cache_root();
             let blocks = total_recall::summary_cache::read_ledger(
                 &total_recall::summary_cache::ledger_path(&root, &session_id),
             );
@@ -967,87 +922,7 @@ async fn main() -> Result<()> {
             let _ = std::io::stdout().flush();
         }
 
-        Command::Index {
-            sessions,
-            hours,
-            directory,
-        } => {
-            if let Some(session) = cli.session.as_deref() {
-                match index::index_session(adapter.as_ref(), session) {
-                    Ok(stats) => {
-                        println!("indexed {} docs={}", stats.session_id, stats.doc_count)
-                    }
-                    Err(e) => {
-                        eprintln!("error: {}", e);
-                        std::process::exit(1);
-                    }
-                }
-            } else {
-                let (selected, unmatched) = index::select_sessions(
-                    adapter.as_ref(),
-                    &sessions,
-                    hours,
-                    directory.as_deref(),
-                );
-                if !unmatched.is_empty() {
-                    eprintln!("error: unmatched session ids: {}", unmatched.join(", "));
-                    std::process::exit(1);
-                }
-                for summary in &selected {
-                    match index::index_session(adapter.as_ref(), &summary.session_id) {
-                        Ok(stats) => {
-                            println!("indexed {} docs={}", stats.session_id, stats.doc_count)
-                        }
-                        Err(e) => {
-                            eprintln!("error: {}", e);
-                            std::process::exit(1);
-                        }
-                    }
-                }
-            }
-        }
-
-        Command::RebuildTantivyIndex {
-            sessions,
-            hours,
-            directory,
-        } => {
-            if let Some(session) = cli.session.as_deref() {
-                match index::index_session(adapter.as_ref(), session) {
-                    Ok(stats) => {
-                        println!("rebuilt {} docs={}", stats.session_id, stats.doc_count)
-                    }
-                    Err(e) => {
-                        eprintln!("error: {}", e);
-                        std::process::exit(1);
-                    }
-                }
-            } else {
-                let (selected, unmatched) = index::select_sessions(
-                    adapter.as_ref(),
-                    &sessions,
-                    hours,
-                    directory.as_deref(),
-                );
-                if !unmatched.is_empty() {
-                    eprintln!("error: unmatched session ids: {}", unmatched.join(", "));
-                    std::process::exit(1);
-                }
-                for summary in &selected {
-                    match index::index_session(adapter.as_ref(), &summary.session_id) {
-                        Ok(stats) => {
-                            println!("rebuilt {} docs={}", stats.session_id, stats.doc_count)
-                        }
-                        Err(e) => {
-                            eprintln!("error: {}", e);
-                            std::process::exit(1);
-                        }
-                    }
-                }
-            }
-        }
-
-        Command::RankedSearch {
+        Command::Search {
             query,
             sessions,
             hours,
@@ -1058,7 +933,10 @@ async fn main() -> Result<()> {
             } else {
                 sessions
             };
-            match index::search(
+            // Re-homed onto the read pipeline: live session selection, then a
+            // clock-checked columnar read-through per session before the
+            // store scan — no shadow index exists to build or go stale.
+            match total_recall::search::search(
                 adapter.as_ref(),
                 &sessions,
                 &query,
@@ -1066,20 +944,11 @@ async fn main() -> Result<()> {
                 directory.as_deref(),
             ) {
                 Ok(outcome) => {
-                    let mut out = format!("# tantivy-ranked-search — query: {}\n", outcome.query);
+                    let mut out = format!("# search — query: {}\n", outcome.query);
                     let mut header = format!(
-                        "{} sessions searched, {} with hits, {} not indexed (run rebuild-tantivy-index first)",
-                        outcome.sessions_searched,
-                        outcome.sessions_with_hits,
-                        outcome.not_indexed.len()
+                        "{} sessions searched, {} with hits",
+                        outcome.sessions_searched, outcome.sessions_with_hits
                     );
-                    if !outcome.stale.is_empty() {
-                        header += &format!(
-                            ", {} stale (run rebuild-tantivy-index): {}",
-                            outcome.stale.len(),
-                            outcome.stale.join(", ")
-                        );
-                    }
                     if !outcome.unmatched.is_empty() {
                         header += &format!(
                             ", {} unmatched session ids: {}",
@@ -1087,8 +956,12 @@ async fn main() -> Result<()> {
                             outcome.unmatched.join(", ")
                         );
                     }
-                    for line in &outcome.corrupt {
-                        header += &format!("\ncorrupt index: {line}");
+                    if !outcome.unreadable.is_empty() {
+                        header += &format!(
+                            ", {} unreadable: {}",
+                            outcome.unreadable.len(),
+                            outcome.unreadable.join(", ")
+                        );
                     }
                     out += &header;
                     out.push('\n');

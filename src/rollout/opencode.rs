@@ -761,11 +761,11 @@ impl RolloutAdapter for OpenCodeAdapter {
         Ok((full_id, self.db_path.clone()))
     }
 
-    fn shadow_index_root(&self) -> PathBuf {
+    fn cache_root(&self) -> PathBuf {
         self.db_path
             .parent()
             .unwrap_or(Path::new("."))
-            .join(".tantivy")
+            .join(".tr_cache")
     }
 
     fn list_sessions(&self) -> Vec<SessionSummary> {
@@ -913,7 +913,6 @@ impl RolloutAdapter for OpenCodeAdapter {
                 directory,
                 parent_session_id: parent_id,
                 child_sessions: children.remove(&id).unwrap_or_default(),
-                has_tantivy_index: false,
                 backend_kind: Some(BackendKind::Database),
                 ctime: None,
                 mtime: None,
@@ -983,25 +982,12 @@ impl RolloutAdapter for OpenCodeAdapter {
             .collect()
     }
 
-    fn profile_session_opts(&self, session_id: &str, cache: bool) -> ReadResult<SessionProfile> {
+    fn profile_session(&self, session_id: &str) -> ReadResult<SessionProfile> {
         let conn = self.connect()?;
         let full_id = self
             .resolve_session_id(&conn, session_id)
             .ok_or_else(|| no_session_error(&self.db_path, session_id))?;
-
-        let cache_path = crate::profile_cache::cache_path(&self.shadow_index_root(), &full_id);
-        if cache
-            && let Some(time_updated) = session_time_updated(&conn, &full_id)
-            && let Some(cached) = crate::profile_cache::read_fresh(&cache_path, time_updated)
-        {
-            return Ok(cached);
-        }
-
-        let profile = profile_session_sqlite(&conn, &full_id)?;
-        if cache {
-            crate::profile_cache::write(&cache_path, &profile);
-        }
-        Ok(profile)
+        profile_session_sqlite(&conn, &full_id)
     }
 
     fn extract_user_messages(&self, session_id: &str) -> ReadResult<Vec<String>> {
@@ -1279,7 +1265,6 @@ fn scoped_listing_sqlite(
             directory,
             parent_session_id: parent_id,
             child_sessions: Vec::new(),
-            has_tantivy_index: false,
             backend_kind: Some(BackendKind::Database),
             ctime: None,
             mtime: None,
@@ -1377,7 +1362,6 @@ fn v2_summary_from_row(row: V2Row) -> SessionSummary {
         directory,
         parent_session_id: parent_id,
         child_sessions: Vec::new(),
-        has_tantivy_index: false,
         backend_kind: Some(BackendKind::Database),
         ctime: None,
         mtime: None,
@@ -2082,7 +2066,6 @@ fn profile_session_sqlite(conn: &Connection, full_id: &str) -> ReadResult<Sessio
         first_ts,
         last_ts,
         role_counts,
-        has_tantivy_index: false,
         model: session_model(conn, full_id),
         interesting_events,
     })

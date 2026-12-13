@@ -7,7 +7,6 @@ use rusqlite::Connection;
 use serde_json::{Value, json};
 use total_recall::RolloutAdapter;
 use total_recall::harness;
-use total_recall::index;
 use total_recall::rollout::{SessionMapScope, SessionProfile, SessionSummary, derived_entries};
 use total_recall::summary_cache;
 use total_recall::todo_history::diff_todo_states;
@@ -855,7 +854,7 @@ async fn cache_identity_is_canonical() {
         let canonical = harness::canonical_session_id(adapter, &fixture.partial);
         assert_eq!(canonical, fixture.id, "{name}");
         let messages = adapter.read_session_mmap(&canonical).unwrap();
-        let root = adapter.shadow_index_root();
+        let root = adapter.cache_root();
         summary_cache::append_block(&root, &canonical, 1, &messages, "CACHED shared summary")
             .unwrap();
         let outcome = summary_cache::summarise_from_sections(
@@ -889,7 +888,7 @@ fn untimestamped_summary_blocks_are_allowed() {
     let fixture = vibe_fixture();
     let adapter = fixture.adapter.as_ref();
     let messages = untimestamped_messages(&fixture);
-    let root = adapter.shadow_index_root();
+    let root = adapter.cache_root();
     let block =
         summary_cache::append_block(&root, &fixture.id, 1, &messages, "untimestamped").unwrap();
     assert_eq!(block.from_ts, "");
@@ -898,28 +897,34 @@ fn untimestamped_summary_blocks_are_allowed() {
     assert!(status.tail.is_none(), "{status:?}");
 }
 
+/// Black-box search contract per harness: search needs no index — it reads
+/// through the columnar pipeline (live map + law-2 clock check) and finds the
+/// probe term; after new content lands with a moved source clock, the next
+/// search finds it too, with no explicit rebuild command and no
+/// not_indexed/stale/corrupt vocabulary in the outcome.
 #[test]
-fn search_freshness_uses_payload_stamp() {
+fn search_reads_through_the_pipeline_with_no_shadow_index() {
     for (name, factory) in factories() {
         let fixture = factory();
         let adapter = fixture.adapter.as_ref();
         assert!(adapter.payload_stamp(&fixture.partial).is_some(), "{name}");
-        let stats = index::index_session(adapter, &fixture.partial).unwrap();
-        assert_eq!(stats.session_id, fixture.id, "{name}");
-        assert_eq!(
-            index::index_session_fresh(adapter, &fixture.id).unwrap(),
-            index::ReindexDecision::Fresh,
-            "{name}"
+        let outcome = total_recall::search::search(
+            adapter,
+            std::slice::from_ref(&fixture.partial),
+            "freshsearchprobe",
+            0,
+            None,
+        )
+        .unwrap();
+        assert_eq!(outcome.sessions_searched, 1, "{name}: {:?}", outcome);
+        assert!(
+            outcome.unreadable.is_empty(),
+            "{name}: {:?}",
+            outcome.unreadable
         );
+
         fixture.touch_with_new_content();
-        assert_eq!(
-            index::index_session_fresh(adapter, &fixture.id).unwrap(),
-            index::ReindexDecision::Stale,
-            "{name}"
-        );
-        // Search never rebuilds: a stale index is reported, and the untouched
-        // index must not answer for content indexed after the build.
-        let outcome = index::search(
+        let outcome = total_recall::search::search(
             adapter,
             std::slice::from_ref(&fixture.partial),
             "freshsearchprobe",
@@ -928,29 +933,13 @@ fn search_freshness_uses_payload_stamp() {
         )
         .unwrap();
         assert!(
-            outcome.stale.iter().any(|id| id == &fixture.id),
+            outcome.unreadable.is_empty(),
             "{name}: {:?}",
-            outcome.stale
+            outcome.unreadable
         );
-        assert!(
-            !outcome.hits.iter().any(|h| h.session_id == fixture.id),
-            "{name}: {:?}",
-            outcome.hits
-        );
-        // The explicit indexing path is the only writer; after it the new
-        // content is searchable.
-        index::index_session(adapter, &fixture.partial).unwrap();
-        let outcome = index::search(
-            adapter,
-            std::slice::from_ref(&fixture.partial),
-            "freshsearchprobe",
-            0,
-            None,
-        )
-        .unwrap();
         assert!(
             outcome.hits.iter().any(|h| h.session_id == fixture.id),
-            "{name}: {:?}",
+            "content added after the first search is found with no rebuild: {name}: {:?}",
             outcome.hits
         );
     }
@@ -975,7 +964,7 @@ fn directory_filter_is_literal_and_null_passes() {
             _ => unreachable!(),
         };
         assert_eq!(ids, [fixture.id.as_str(), null_id], "{name}: {listing:?}");
-        let selected = index::select_sessions(adapter, &[], 0, Some("100%_"));
+        let selected = total_recall::search::select_sessions(adapter, &[], 0, Some("100%_"));
         assert_eq!(selected.0.len(), 2, "{name}: {:?}", selected.0);
         assert_eq!(selected.0[0].session_id, fixture.id, "{name}");
         let decoy = adapter.list_sessions_scoped(0, Some("100XX"));
@@ -1003,7 +992,8 @@ fn scoped_window_selection_uses_payload_recency() {
     for (name, factory) in factories() {
         let fixture = factory();
         fixture.age_target();
-        let (selected, unmatched) = index::select_sessions(fixture.adapter.as_ref(), &[], 24, None);
+        let (selected, unmatched) =
+            total_recall::search::select_sessions(fixture.adapter.as_ref(), &[], 24, None);
         assert!(unmatched.is_empty(), "{name}: {unmatched:?}");
         assert_eq!(selected.len(), 2, "{name}: {selected:?}");
         assert!(
@@ -1255,15 +1245,22 @@ fn unified_vibe_preserves_thinking_qa_todos_and_chunk_freshness() {
     let writes = adapter.read_todo_writes(id, true).unwrap();
     assert_eq!(writes.len(), 1, "{writes:?}");
     assert_eq!(writes[0].todos[0].content, "item00: unified task");
-    index::index_session(&adapter, id).unwrap();
-    assert_eq!(
-        index::index_session_fresh(&adapter, id).unwrap(),
-        index::ReindexDecision::Fresh
+    // Law 2 on the unified store: the first read-through materializes the
+    // per-harness intermediate, a second one reuses it (one stat call), and
+    // moving the source clock past the write time forces a whole rebuild.
+    let pipeline = total_recall::read_pipeline::ReadPipeline::new(&adapter);
+    assert!(
+        pipeline.read_through(id).unwrap().rebuilt,
+        "first pass builds"
     );
-    set_mtime(&new_chunk, now);
-    assert_eq!(
-        index::index_session_fresh(&adapter, id).unwrap(),
-        index::ReindexDecision::Stale
+    assert!(
+        !pipeline.read_through(id).unwrap().rebuilt,
+        "a fresh intermediate is reused untouched"
+    );
+    set_mtime(&new_chunk, now + Duration::from_secs(3600));
+    assert!(
+        pipeline.read_through(id).unwrap().rebuilt,
+        "a source clock past written_at invalidates: whole rebuild, no doubles"
     );
 }
 
@@ -1303,7 +1300,7 @@ async fn untimestamped_covered_cache_is_served_without_an_llm_call() {
     let fixture = vibe_fixture();
     let adapter = fixture.adapter.as_ref();
     let messages = untimestamped_messages(&fixture);
-    let root = adapter.shadow_index_root();
+    let root = adapter.cache_root();
     summary_cache::append_block(&root, &fixture.id, 1, &messages, "untimestamped cached").unwrap();
     let outcome = summary_cache::summarise_from_sections(
         adapter,

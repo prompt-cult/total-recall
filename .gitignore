@@ -2,7 +2,7 @@
 .env
 .tmp/
 target/
-.tantivy/
+.tr_cache/
 _book/
 # Private deployment notes (see agent.txt)
 .notes

@@ -19,7 +19,7 @@ categories = [
 # holds the opencode store-vacuum runbook (docs/opencode-store-vacuum.md) and
 # the mdBook sources for the documentation site (docs/src); `book.toml` is that
 # site's build config; `rollouts/` holds sanitised sample sessions used by the
-# tests. `.tmp/`, `target/` and `.tantivy/` are gitignored and therefore already
+# tests. `.tmp/`, `target/`, `.tr_cache/` and `.tr_intermediates/` are gitignored and therefore already
 # absent, and the `test_borrow*` scratch was removed from the tree.
 exclude = [
     ".github/",
@@ -58,7 +58,6 @@ dotenvy = { version = "0.15", optional = true }
 rmcp = { version = "3.3", features = ["server", "transport-io"] }
 schemars = "0.8"
 rusqlite = { version = "0.32", features = ["bundled", "functions"] }
-tantivy = "0.26.2"
 
 [dev-dependencies]
 criterion = "0.5"

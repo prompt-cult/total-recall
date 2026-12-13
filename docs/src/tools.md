@@ -15,12 +15,11 @@ prefix derived from the server registration name.
 | `help` | Return the version and generated CLI help. | `--help`, `help` |
 | `skill` | Return the bundled usage guide. | `skill` |
 | `list_sessions` | List session summaries, including the session-level model when recorded. | `list` |
-| `profile_session` | Counts, timestamps, events, index status, and session-level model. | `profile` |
+| `profile_session` | Counts, timestamps, events, and session-level model. | `profile` |
 | `extract_messages` | Extract normalized messages. | — |
 | `extract_user_messages` | Extract verbatim user messages. | `user-messages` |
 | `extract_by_type` | Extract selected message and derived entry types. | `extract-by-type` |
-| `index_sessions` | Build or refresh search indexes. | `index` |
-| `tantivy_ranked_search` | Lossless retrospective retrieval: search indexed content and thinking, then extract source records. | `tantivy-ranked-search` |
+| `search` | Lossless retrospective retrieval: search session content and thinking through the columnar read pipeline, then extract source records. | `search` |
 | `summary_cache` | Inspect cached summary blocks and the unsummarised tail without calling an LLM. | `summary-cache` |
 | `summarise_from` | Lossy context booting: summarise from the first unsummarised message ID. Opt-in LLM tool. | `summarise-from` |
 | `chat_with_summary_llm` | Lossy context booting: one-call summary-LLM key check and chat completion. Opt-in LLM tool. | `chat-with-summary-llm` |
@@ -39,10 +38,10 @@ Choose the mode by fidelity:
 | Mode | Tools | Fidelity and use |
 |---|---|---|
 | **In the now** | `he_said_she_said_they_did`; `extract_messages` or `extract_by_type` for verbatim records | **Lossless.** Read the current conversation: user text, assistant text, actions, and compaction boundaries. No LLM. |
-| **Retrospective** | `tantivy_ranked_search`, then extraction | **Lossless.** Locate where something was said across indexed history, then read the source record. Tantivy ranking selects records; it does not rewrite them. No LLM. |
+| **Retrospective** | `search`, then extraction | **Lossless.** Locate where something was said across session history, then read the source record. Search ranking selects records; it does not rewrite them. No LLM. |
 | **Context booting** | `summarise_from`, `prior_period_summary`, `chat_with_summary_llm` | **Lossy.** Optional LLM summaries compress history for orientation and can omit detail. Use a lossless tool when exact wording, evidence, or completeness matters. |
 
-CLI equivalents are `he-said-she-said-they-did`, `tantivy-ranked-search`,
+CLI equivalents are `he-said-she-said-they-did`, `search`,
 `summarise-from`, `prior-period-summary`, and `chat-with-summary-llm`. Start with
 the two lossless modes; summary-LLM tools are opt-in. `summary_cache` and
 `cache_delete_latest` remain available without an LLM because they only inspect
@@ -52,9 +51,9 @@ or modify cached summaries locally.
 
 A partial `session_id` selects the most recent matching session. An omitted or
 empty ID selects the most recent session for session-scoped MCP tools. The CLI
-accepts `--session <id>`; `index` and search accept repeatable `--sessions <id>`.
+accepts `--session <id>`; search also accepts repeatable `--sessions <id>`.
 
-MCP listing always uses its window. Indexing and search use their window when
+MCP listing always uses its window. Search uses its window when
 `session_id` is omitted or empty. `hours_back: 0` means that tool's default
 window, not the whole store. Use `all: true` for the whole MCP store; it cannot
 be combined with a non-zero `hours_back`. `directory` filters by a
@@ -63,7 +62,6 @@ case-insensitive literal substring of the session directory.
 | Operation | MCP default | CLI default | Whole store |
 |---|---|---|---|
 | List | 240 hours | `--hours 0`: unbounded | MCP `all: true`; CLI `--hours 0` |
-| Index | 24 hours | `--hours 0`: unbounded | MCP `all: true`; CLI `--hours 0` |
 | Search | 48 hours | `--hours 48` | MCP `all: true`; CLI `--hours 0` |
 | Prior-period rollouts table | 24 hours | 24 hours | Not configurable |
 
@@ -151,32 +149,32 @@ CLI presentation is command-specific:
 | Command | Default | Options |
 |---|---|---|
 | `list` | Text rows | `--markdown`, `--json` |
-| `profile` | Text | `--json`, `--no-cache` |
+| `profile` | Text | `--json` |
 | `user-messages` | JSON array | `--markdown`, `--json` |
 | `extract-by-type` | Raw `type,timestamp,json` lines | Presentation flags are ignored |
 | `he-said-she-said-they-did` | Bounded JSON record array | `--max-bytes` |
 
-Profile caching is on by default. `--no-cache` or MCP `cache: false` forces a
-recompute without updating the cache.
+The profile is computed fresh on every call, routed through the columnar read
+pipeline (live session map + clock-checked per-harness intermediate).
 
-## Indexing and search
+## Search
 
-Indexes cover message content and readable thinking. Codex encrypts reasoning at
-rest, so that content is unavailable. Search uses Tantivy query syntax over the
-`content` and `thinking` fields and returns up to 10 hits per searched session,
-merged by relevance.
+Search covers message content and readable thinking. Codex encrypts reasoning at
+rest, so that content is unavailable. The query is tokenized on
+whitespace/punctuation and matched case-insensitively; up to 10 hits per
+searched session are returned, merged by token-occurrence score.
 
-Search freshness-checks each index against the adapter's payload stamp and
-never rebuilds it. Missing, stale, and corrupt indexes are reported in the
-search metadata rather than treated as empty history. Run
-`rebuild_tantivy_index` (MCP) or `total-recall --harness <name>
-rebuild-tantivy-index` explicitly to replace them.
+There is no index to build or refresh: each selected session is read through
+its per-harness columnar intermediate — the clock check reuses the parquet
+when it is fresh and rebuilds it whole when the source has moved — and a
+session that cannot be read is named in the `unreadable` list of the search
+metadata, never treated as empty history.
 
-For retrospective reading, use `tantivy_ranked_search` to find candidate
-source records, then `extract_messages` or `extract_by_type` to read them
-verbatim. Search is a lossless selection step, not a lossy summary.
+For retrospective reading, use `search` to find candidate source records,
+then `extract_messages` or `extract_by_type` to read them verbatim. Search is
+a lossless selection step, not a lossy summary.
 
-Indexes and caches are disposable. Their locations are listed in
+Intermediates and caches are disposable. Their locations are listed in
 [Configuration](configuration.md#generated-files).
 
 ## Optional summaries

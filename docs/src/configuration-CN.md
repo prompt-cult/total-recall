@@ -28,7 +28,7 @@ total-recall --root /path/to/opencode-copy mcp --harness opencode
 
 ## 可选 LLM 摘要
 
-核心日志挖掘在本地完成且不需要密钥：列举、剖析、提取、索引、搜索、摘要缓存检查、阅读报告、`help`、`skill` 和 `line_histogram` 都不需要 API 密钥。
+核心日志挖掘在本地完成且不需要密钥：列举、剖析、提取、搜索、摘要缓存检查、阅读报告、`help`、`skill` 和 `line_histogram` 都不需要 API 密钥。
 
 三个有损 MCP 工具可以调用外部 LLM：
 
@@ -64,16 +64,16 @@ cargo build --release --features mercury,mistral
 
 ## 生成的文件
 
-会话存储绝不会被写入。可丢弃的索引和缓存分开存放：
+会话存储绝不会被写入。可丢弃的中间产物和缓存分开存放：
 
-| Harness | 影子根目录 | 内容 |
-|---|---|---|
-| `opencode` | `~/.local/share/opencode/.tantivy/` | 搜索索引、剖析缓存、摘要账本与分块 |
-| `vibe` | `~/.vibe/logs/.tantivy/` | 同上 |
-| `codex` | `~/.codex/.tantivy/` | 同上 |
-| `pi` | `~/.pi/agent/.tantivy/` | 同上 |
+| Harness | 缓存根目录 | 中间产物根目录 | 内容 |
+|---|---|---|---|
+| `opencode` | `~/.local/share/opencode/.tr_cache/` | `~/.local/share/opencode/.tr_intermediates/` | 摘要账本与分块；每会话的 parquet |
+| `vibe` | `~/.vibe/logs/.tr_cache/` | `~/.vibe/logs/.tr_intermediates/` | 同上 |
+| `codex` | `~/.codex/.tr_cache/` | `~/.codex/.tr_intermediates/` | 同上 |
+| `pi` | `~/.pi/agent/.tr_cache/` | `~/.pi/agent/.tr_intermediates/` | 同上 |
 
-临时索引暂存文件位于影子根目录旁。溢出文件以 JSONL 形式位于 `$TMPDIR/total-recall/`，在 Unix 上权限为 mode-600，超过 24 小时后由后续受限调用清除。所有这些文件都是可丢弃的；不要提交位于 Git 仓库内部的影子根目录。分页和标记规则参见[输出与溢出](tools-CN.md#输出与溢出)。
+中间产物先写入产物旁的唯一临时文件，再通过原子重命名发布。溢出文件以 JSONL 形式位于 `$TMPDIR/total-recall/`，在 Unix 上权限为 mode-600，超过 24 小时后由后续受限调用清除。所有这些文件都是可丢弃的；不要提交位于 Git 仓库内部的缓存或中间产物根目录。分页和标记规则参见[输出与溢出](tools-CN.md#输出与溢出)。
 
 `TOTAL_RECALL_SKILL_PATH` 将 `skill` 命令和 MCP 工具指向特定的 `SKILL.md`。否则它们会先在 `~/.config/opencode/skills/total-recall/SKILL.md` 查找，然后从可执行文件向上查找 `skills/total-recall/SKILL.md`。
 

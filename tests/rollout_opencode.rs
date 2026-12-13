@@ -441,9 +441,7 @@ fn a_compaction_inside_one_source_message_splits_dialogue_and_counts() {
 }
 
 #[test]
-fn test_opencode_reasoning_e2e_indexed_and_searchable_as_thinking() {
-    use total_recall::index;
-
+fn test_opencode_reasoning_e2e_searchable_as_thinking_via_pipeline() {
     let dir = scratch("opencode_reasoning_search");
     let path = dir.join("fixture.db");
     create_fixture(&path);
@@ -468,13 +466,15 @@ fn test_opencode_reasoning_e2e_indexed_and_searchable_as_thinking() {
         rusqlite::params![r#"{"type":"text","text":"normal assistant text without the term"}"#],
     )
     .unwrap();
+    drop(conn);
 
+    // Black-box contract: search works with NO pre-built index — it reads
+    // through the columnar pipeline (live map + clock check + whole rebuild
+    // of the per-harness parquet) and then scans the store's messages.
     let adapter = OpenCodeAdapter::with_root(&path);
-    let stats = index::index_session(&adapter, "ses_fixture").unwrap();
-    assert_eq!(stats.session_id, "ses_fixture0001aaaa");
-    assert!(stats.doc_count > 0);
-
-    let outcome = index::search(&adapter, &[], "electriczebra", 0, None).unwrap();
+    let outcome = total_recall::search::search(&adapter, &[], "electriczebra", 0, None).unwrap();
+    assert_eq!(outcome.sessions_searched, 1);
+    assert!(outcome.unreadable.is_empty(), "{:?}", outcome.unreadable);
     assert!(
         outcome
             .hits
@@ -486,6 +486,60 @@ fn test_opencode_reasoning_e2e_indexed_and_searchable_as_thinking() {
     assert!(
         outcome.hits.iter().any(|h| h.in_thinking),
         "reasoning hit must be marked as thinking:\n{:?}",
+        outcome.hits
+    );
+    // The read-through materialized the per-harness columnar intermediate at
+    // its deterministic address, co-located beside the store.
+    let artifact = adapter
+        .intermediate_root()
+        .join("opencode")
+        .join("ses_fixture0001aaaa.parquet");
+    assert!(artifact.is_file(), "read-through artifact: {artifact:?}");
+
+    // The clock check is the only freshness regime: moving the source clock
+    // past the intermediate's written time invalidates it, and the next
+    // read-through rebuilds it whole — no explicit rebuild command exists.
+    // Content added after the first search is then found by search.
+    let conn = Connection::open(&path).unwrap();
+    let future_ms = 4_000_000_000_000i64; // 2096 in ms — past any written_at
+    conn.execute(
+        "INSERT INTO message (id, session_id, time_created, time_updated, data)
+         VALUES ('msg6', 'ses_fixture0001aaaa', ?1, ?1, ?2)",
+        rusqlite::params![future_ms, r#"{"role":"user","time":{"created":6000}}"#],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO part (id, message_id, session_id, time_created, time_updated, data)
+         VALUES ('part8', 'msg6', 'ses_fixture0001aaaa', ?1, ?1, ?2)",
+        rusqlite::params![
+            future_ms,
+            r#"{"type":"text","text":"the latezebra arrives after the first search"}"#
+        ],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE session SET time_updated = ?1 WHERE id = 'ses_fixture0001aaaa'",
+        rusqlite::params![future_ms],
+    )
+    .unwrap();
+    drop(conn);
+    let pipeline = total_recall::read_pipeline::ReadPipeline::new(&adapter);
+    let through = pipeline.read_through("ses_fixture0001aaaa").unwrap();
+    assert!(
+        through.rebuilt,
+        "a source clock past written_at must invalidate and rebuild whole"
+    );
+    assert!(
+        !through.records.is_empty(),
+        "the rebuilt intermediate carries the session's records"
+    );
+    let outcome = total_recall::search::search(&adapter, &[], "latezebra", 0, None).unwrap();
+    assert!(
+        outcome
+            .hits
+            .iter()
+            .any(|h| h.fragment.contains("latezebra")),
+        "search after the clock-check rebuild must find the new content:\n{:?}",
         outcome.hits
     );
 }

@@ -608,9 +608,7 @@ fn lossless_tools_are_registered_in_every_build() {
         "extract_messages",
         "extract_user_messages",
         "extract_by_type",
-        "index_sessions",
-        "rebuild_tantivy_index",
-        "tantivy_ranked_search",
+        "search",
         "he_said_she_said_they_did",
     ] {
         assert!(

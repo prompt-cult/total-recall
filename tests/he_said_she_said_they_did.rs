@@ -122,7 +122,7 @@ fn build_fixture(root: &std::path::Path) {
              "input":{"command":"git status"},"output":"status output the build was clean"}}).to_string()),
         // an MCP-ish tool call: anything tool-like is an action
         ("apart6", "amsg2", sid, now - 470_000,
-         serde_json::json!({"type":"tool","tool":"tantivy_ranked_search",
+         serde_json::json!({"type":"tool","tool":"search",
              "state":{"status":"completed","input":{"query":"branch"},"output":"hits"}}).to_string()),
         // a todo action: also just a tool-like part
         ("apart7", "amsg2", sid, now - 460_000,
@@ -159,15 +159,15 @@ fn build_fixture(root: &std::path::Path) {
 /// A pre-seeded summary-cache ledger for alpha: blocks 1..=2 summarised, so
 /// the context section reports the ranges and the high watermark (id 3).
 fn seed_ledger(root: &std::path::Path) {
-    let shadow = root.join(".tantivy");
-    std::fs::create_dir_all(&shadow).unwrap();
-    let ledger = shadow.join("tr_ses_alpha0000000000000000000000aa_summary.csv");
+    let cache = root.join(".tr_cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    let ledger = cache.join("tr_ses_alpha0000000000000000000000aa_summary.csv");
     std::fs::write(
         ledger,
         format!(
             "1,{ts},2,{ts},1,0,0,0,40,10,{part}\n",
             ts = "2020-01-01T00:00:00Z",
-            part = root.join(".tantivy").join("parts_p0.bin").display()
+            part = root.join(".tr_cache").join("parts_p0.bin").display()
         ),
     )
     .unwrap();
@@ -410,7 +410,7 @@ fn they_did_is_every_action_without_results() {
         "built-in call by name+args: {calls:?}"
     );
     assert!(
-        calls.iter().any(|c| c.contains("tantivy_ranked_search(")),
+        calls.iter().any(|c| c.contains("search(")),
         "MCP-style call: {calls:?}"
     );
     assert!(

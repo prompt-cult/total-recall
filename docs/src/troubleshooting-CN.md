@@ -20,7 +20,7 @@ harness 未设置或未知。在服务器环境中设置 `HARNESS`，或运行 `
 
 会话载荷无法解析或读取。检查权限和会话 ID。不可读的载荷是错误，绝不是空会话。格式错误的 JSONL 行会被跳过，并给出指明行号的警告。
 
-`list_sessions` 是例外：不可读的会话仍会列出，并带 `read_error` 字段以及能够读取到的计数。索引会传播读取错误，而不是创建误导性的空索引。
+`list_sessions` 是例外：不可读的会话仍会列出，并带 `read_error` 字段以及能够读取到的计数。搜索会传播读取错误（列入 `unreadable`），而不是把损坏的会话当作空历史。
 
 ## LLM 工具被隐藏或拒绝缺少密钥
 
@@ -42,11 +42,9 @@ CLI 的 `--provider mercury|mistral` 为三个命令选择提供商。MCP 的 `c
 
 把发布版的 `SKILL.md` 安装到 `~/.config/opencode/skills/total-recall/SKILL.md`，或将 `TOTAL_RECALL_SKILL_PATH` 设置为其绝对路径。参见[安装](installation-CN.md)。
 
-## 搜索报告 "not indexed"（未索引）、"stale"（过期）或 "corrupt"（损坏）
+## 搜索在 "unreadable" 中报告了某个会话
 
-搜索绝不会重建索引。请对受影响的会话或范围运行 `total-recall --harness <name> rebuild-tantivy-index` 或 MCP 的 `rebuild_tantivy_index`，然后重新搜索。`index` 和 `index_sessions` 仍是显式索引入口。
-
-损坏或过期的索引会在搜索元数据中报告并被跳过。显式重建会替换它；如果重建报错，请检查所指的[影子根目录](configuration-CN.md#生成的文件)，不要假定旧索引仍然保留。
+搜索会通过列式读取管道读取每个所选会话。存储无法读取、或中间产物无法重建的会话，会在搜索元数据的 `unreadable` 列表中指名——绝不会被静默跳过。下一次搜索会重试它：只要源已更新，时钟检查就会整体重建中间产物，因此没有单独的重建命令。如果某个会话持续 unreadable，请检查存储本身和所指的[中间产物根目录](configuration-CN.md#生成的文件)。
 
 ## 提取被截断
 
@@ -64,7 +62,7 @@ MCP 提取返回有界 JSON 数组。溢出时，EOF 标记指明一个包含完
 
 ## Todo、提问或思考条目缺失
 
-空结果可能意味着 harness 没有记录该数据。Todo 历史需要记录的 todo 更新；提问条目需要记录的问答交互。Codex 的推理在静态状态下加密，无法提取或索引。
+空结果可能意味着 harness 没有记录该数据。Todo 历史需要记录的 todo 更新；提问条目需要记录的问答交互。Codex 的推理在静态状态下加密，无法提取或搜索。
 
 ## 限定范围的列举遗漏行
 

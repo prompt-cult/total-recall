@@ -12,12 +12,11 @@ MCP 发布下面这些裸名称。客户端可能显示一个由服务器注册�
 | `help` | 返回版本和生成的 CLI 帮助。 | `--help`、`help` |
 | `skill` | 返回内置用法指南。 | `skill` |
 | `list_sessions` | 列出会话摘要，包括记录下来的会话级模型。 | `list` |
-| `profile_session` | 计数、时间戳、事件、索引状态和会话级模型。 | `profile` |
+| `profile_session` | 计数、时间戳、事件和会话级模型。 | `profile` |
 | `extract_messages` | 提取规范化消息。 | — |
 | `extract_user_messages` | 逐字提取用户消息。 | `user-messages` |
 | `extract_by_type` | 提取选定的消息与派生条目类型。 | `extract-by-type` |
-| `index_sessions` | 构建或刷新搜索索引。 | `index` |
-| `tantivy_ranked_search` | 无损回溯检索：搜索已索引的内容与思考，再提取源记录。 | `tantivy-ranked-search` |
+| `search` | 无损回溯检索：通过列式读取管道搜索会话的内容与思考，再提取源记录。 | `search` |
 | `summary_cache` | 检查缓存的摘要块与未摘要的尾部，不调用 LLM。 | `summary-cache` |
 | `summarise_from` | 有损上下文启动：从第一个未摘要的消息 ID 开始摘要。需显式启用的 LLM 工具。 | `summarise-from` |
 | `chat_with_summary_llm` | 有损上下文启动：调用一次摘要 LLM 来检查密钥并聊天。需显式启用的 LLM 工具。 | `chat-with-summary-llm` |
@@ -35,22 +34,21 @@ MCP 发布下面这些裸名称。客户端可能显示一个由服务器注册�
 | 模式 | 工具 | 保真度与用途 |
 |---|---|---|
 | **当下读取** | `he_said_she_said_they_did`；逐字记录使用 `extract_messages` 或 `extract_by_type` | **无损。** 读取当前对话：用户文本、助手文本、动作和压缩边界。不调用 LLM。 |
-| **回溯检索** | `tantivy_ranked_search`，然后提取 | **无损。** 在已索引的历史中定位某段话，再读取源记录。Tantivy 排序只选择记录，不改写内容。不调用 LLM。 |
+| **回溯检索** | `search`，然后提取 | **无损。** 在会话历史中定位某段话，再读取源记录。搜索排序只选择记录，不改写内容。不调用 LLM。 |
 | **上下文启动** | `summarise_from`、`prior_period_summary`、`chat_with_summary_llm` | **有损。** 可选的 LLM 摘要压缩历史以帮助定位，可能遗漏细节。需要准确措辞、证据或完整性时，请使用无损工具。 |
 
-CLI 等价命令为 `he-said-she-said-they-did`、`tantivy-ranked-search`、
+CLI 等价命令为 `he-said-she-said-they-did`、`search`、
 `summarise-from`、`prior-period-summary` 和 `chat-with-summary-llm`。默认从两种无损模式开始；摘要 LLM 工具需要显式启用。`summary_cache` 和 `cache_delete_latest` 无需 LLM 也可使用，因为它们只在本地检查或修改缓存摘要。
 
 ## 选择会话与时间窗口
 
-部分 `session_id` 会选择最近匹配的会话。省略或留空 ID 时，会话级 MCP 工具会选择最近的会话。CLI 接受 `--session <id>`；`index` 和搜索接受可重复的 `--sessions <id>`。
+部分 `session_id` 会选择最近匹配的会话。省略或留空 ID 时，会话级 MCP 工具会选择最近的会话。CLI 接受 `--session <id>`；搜索也接受可重复的 `--sessions <id>`。
 
-MCP 列举总是使用自身的窗口。索引和搜索在 `session_id` 省略或为空时使用自身的窗口。`hours_back: 0` 表示该工具的默认窗口，而不是整个存储。要覆盖整个 MCP 存储，使用 `all: true`；它不能与非零的 `hours_back` 组合。`directory` 按会话目录的不区分大小写的字面子串过滤。
+MCP 列举总是使用自身的窗口。搜索在 `session_id` 省略或为空时使用自身的窗口。`hours_back: 0` 表示该工具的默认窗口，而不是整个存储。要覆盖整个 MCP 存储，使用 `all: true`；它不能与非零的 `hours_back` 组合。`directory` 按会话目录的不区分大小写的字面子串过滤。
 
 | 操作 | MCP 默认 | CLI 默认 | 整个存储 |
 |---|---|---|
 | 列举 | 240 小时 | `--hours 0`：无界 | MCP `all: true`；CLI `--hours 0` |
-| 索引 | 24 小时 | `--hours 0`：无界 | MCP `all: true`；CLI `--hours 0` |
 | 搜索 | 48 小时 | `--hours 48` | MCP `all: true`；CLI `--hours 0` |
 | 上一周期卷表 | 24 小时 | 24 小时 | 不可配置 |
 
@@ -96,22 +94,22 @@ CLI 的呈现方式随命令而异：
 | 命令 | 默认 | 选项 |
 |---|---|---|
 | `list` | 文本行 | `--markdown`、`--json` |
-| `profile` | 文本 | `--json`、`--no-cache` |
+| `profile` | 文本 | `--json` |
 | `user-messages` | JSON 数组 | `--markdown`、`--json` |
 | `extract-by-type` | 原始 `type,timestamp,json` 行 | 忽略呈现选项 |
 | `he-said-she-said-they-did` | 有界 JSON 记录数组 | `--max-bytes` |
 
-剖析缓存默认开启。`--no-cache` 或 MCP 的 `cache: false` 会强制重新计算且不更新缓存。
+剖析在每次调用时都重新计算，并经过列式读取管道（实时会话映射 + 带时钟检查的各 harness 中间产物）。
 
-## 索引与搜索
+## 搜索
 
-索引覆盖消息内容和可读思考。Codex 对推理进行静态加密，因此这些内容不可用。搜索使用 Tantivy 查询语法，针对 `content` 和 `thinking` 字段，每个被搜索的会话最多返回 10 个命中，按相关性合并。
+搜索覆盖消息内容和可读思考。Codex 对推理进行静态加密，因此这些内容不可用。查询按空白和标点切词，并不区分大小写地匹配；每个被搜索的会话最多返回 10 个命中，按词频得分合并。
 
-搜索会对照适配器的载荷戳检查每个索引的新鲜度，但绝不会重建索引。缺失、过期或损坏的索引会在搜索元数据中报告，而不是当作空历史处理。请显式运行 `rebuild_tantivy_index`（MCP）或 `total-recall --harness <name> rebuild-tantivy-index` 来替换它们。
+没有需要构建或刷新的索引：每个所选会话都会经过其各 harness 的列式中间产物读取——时钟检查在 parquet 新鲜时复用它，在源已更新时整体重建——无法读取的会话会在搜索元数据的 `unreadable` 列表中指名，绝不会当作空历史处理。
 
-回溯读取时，用 `tantivy_ranked_search` 找到候选源记录，再用 `extract_messages` 或 `extract_by_type` 逐字读取。搜索是无损的选择步骤，不是有损摘要。
+回溯读取时，用 `search` 找到候选源记录，再用 `extract_messages` 或 `extract_by_type` 逐字读取。搜索是无损的选择步骤，不是有损摘要。
 
-索引和缓存是可丢弃的。它们的位置列在[配置](configuration-CN.md#生成的文件)。
+中间产物和缓存是可丢弃的。它们的位置列在[配置](configuration-CN.md#生成的文件)。
 
 ## 可选摘要
 

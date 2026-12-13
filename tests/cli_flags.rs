@@ -98,7 +98,7 @@ fn root_flag_is_global_and_parses_as_a_path() {
 fn search_without_query_exits_nonzero_with_useful_stderr() {
     let cwd = child_cwd("search_flag");
     let output = bin(&cwd)
-        .arg("tantivy-ranked-search")
+        .arg("search")
         .output()
         .expect("failed to spawn total-recall binary");
     assert!(
@@ -156,7 +156,7 @@ fn user_messages_applies_record_clamp_without_other_bounds() {
 }
 
 #[test]
-fn index_and_search_appear_in_help() {
+fn search_appears_in_help_and_index_commands_do_not() {
     let cwd = child_cwd("help_flag");
     let output = bin(&cwd)
         .arg("--help")
@@ -165,13 +165,15 @@ fn index_and_search_appear_in_help() {
     assert!(output.status.success(), "--help must succeed");
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        stdout.contains("index"),
-        "--help must mention the index subcommand, got: {stdout}"
+        stdout.contains("search"),
+        "--help must mention the search subcommand, got: {stdout}"
     );
-    assert!(
-        stdout.contains("tantivy-ranked-search"),
-        "--help must mention the tantivy-ranked-search subcommand, got: {stdout}"
-    );
+    for retired in ["tantivy-ranked-search", "rebuild-tantivy-index"] {
+        assert!(
+            !stdout.contains(retired),
+            "--help must not mention the removed {retired} subcommand, got: {stdout}"
+        );
+    }
     let _ = std::fs::remove_dir_all(&cwd);
 }
 
@@ -187,28 +189,34 @@ fn legacy_summary_aliases_are_not_cli_commands() {
 }
 
 #[test]
-fn harness_global_flag_works_after_index_and_search() {
-    let index = Cli::try_parse_from(["bin", "index", "--harness", "vibe"])
-        .unwrap_or_else(|e| panic!("clap rejected --harness after index: {e}"));
-    assert!(matches!(index.command, cli::Command::Index { .. }));
-    assert_eq!(index.harness.as_deref(), Some("vibe"));
+fn harness_global_flag_works_after_list_and_search() {
+    let list = Cli::try_parse_from(["bin", "list", "--harness", "vibe"])
+        .unwrap_or_else(|e| panic!("clap rejected --harness after list: {e}"));
+    assert!(matches!(list.command, cli::Command::List { .. }));
+    assert_eq!(list.harness.as_deref(), Some("vibe"));
 
-    let search = Cli::try_parse_from([
-        "bin",
-        "tantivy-ranked-search",
-        "--harness",
-        "vibe",
-        "--query",
-        "test",
-    ])
-    .unwrap_or_else(|e| panic!("clap rejected --harness after search: {e}"));
-    assert!(matches!(search.command, cli::Command::RankedSearch { .. }));
+    let search = Cli::try_parse_from(["bin", "search", "--harness", "vibe", "--query", "test"])
+        .unwrap_or_else(|e| panic!("clap rejected --harness after search: {e}"));
+    assert!(matches!(search.command, cli::Command::Search { .. }));
     assert_eq!(search.harness.as_deref(), Some("vibe"));
+
+    // The removed index subcommands must not parse at all.
+    for retired in ["index", "rebuild-tantivy-index", "tantivy-ranked-search"] {
+        let err = match Cli::try_parse_from(["bin", retired]) {
+            Ok(_) => panic!("the removed {retired} subcommand must not parse"),
+            Err(e) => e,
+        };
+        assert_eq!(err.kind(), ErrorKind::InvalidSubcommand);
+    }
 }
 
 #[test]
-fn index_global_session_selects_only_that_session() {
-    let root = scratch("index_global_session");
+fn search_global_session_selects_only_that_session() {
+    let root = scratch("search_global_session");
+    // The store lives one level down so the caches the read-through writes
+    // beside it (`.tr_intermediates`, `.tr_cache`) land inside this test's
+    // own scratch dir, not the shared tmpdir.
+    let store = root.join("store");
     let unique = std::process::id();
     let selected = format!("session_20261206_000000_{unique}_alpha");
     let other = format!("session_20261206_000000_{unique}_beta");
@@ -216,7 +224,7 @@ fn index_global_session_selects_only_that_session() {
         (&selected, "selected synthetic message"),
         (&other, "other synthetic message"),
     ] {
-        let dir = root.join(name);
+        let dir = store.join(name);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             dir.join("messages.jsonl"),
@@ -233,28 +241,30 @@ fn index_global_session_selects_only_that_session() {
         std::fs::write(dir.join("meta.json"), r#"{"title":"synthetic"}"#).unwrap();
     }
 
-    // An unrelated unreadable unified store. A selected-session index must not
-    // enumerate or read it, so its warning must never reach stderr.
-    let broken = root.join("unified").join(format!("broken-{unique}"));
+    // An unrelated unreadable unified store. A selected-session search must
+    // not enumerate or read it, so its warning must never reach stderr.
+    let broken = store.join("unified").join(format!("broken-{unique}"));
     std::fs::create_dir_all(&broken).unwrap();
     std::fs::write(broken.join("meta.json"), r#"{"title":"broken synthetic"}"#).unwrap();
 
-    let cwd = child_cwd("index_global_session");
+    let cwd = child_cwd("search_global_session");
     let output = bin(&cwd)
         .args([
             "--harness",
             "vibe",
             "--root",
-            root.to_str().unwrap(),
+            store.to_str().unwrap(),
             "--session",
             "alpha",
-            "index",
+            "search",
+            "--query",
+            "synthetic",
         ])
         .output()
-        .expect("run index with global --session");
+        .expect("run search with global --session");
     assert!(
         output.status.success(),
-        "index failed: stdout={} stderr={}",
+        "search failed: stdout={} stderr={}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
@@ -262,40 +272,65 @@ fn index_global_session_selects_only_that_session() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         stdout.contains(&selected),
-        "selected session not indexed: {stdout}"
+        "selected session not searched: {stdout}"
     );
     assert!(
         !stdout.contains(&other),
-        "unrelated session was indexed: {stdout}"
+        "unrelated session was searched: {stdout}"
     );
     assert!(
         !stderr.contains("broken synthetic"),
         "unrelated broken store was read: {stderr}"
     );
 
-    let index_root = root.parent().unwrap().join(".tantivy");
-    assert!(index_root.join(&selected).is_dir());
-    assert!(!index_root.join(&other).exists());
-    let _ = std::fs::remove_dir_all(index_root.join(&selected));
+    // The read-through materialized only the selected session's
+    // per-harness intermediate; the shadow index root never appears.
+    let intermediate_root = root.join(".tr_intermediates");
+    assert!(
+        intermediate_root
+            .join("vibe")
+            .join(format!("{selected}.parquet"))
+            .is_file()
+    );
+    assert!(
+        !intermediate_root
+            .join("vibe")
+            .join(format!("{other}.parquet"))
+            .exists()
+    );
+    assert!(
+        !root.join(".tantivy").exists(),
+        "no shadow index root may be created"
+    );
     let _ = std::fs::remove_dir_all(&cwd);
 }
 
 #[test]
-fn index_rejects_global_session_and_repeatable_sessions_together() {
-    let err =
-        match Cli::try_parse_from(["bin", "index", "--session", "alpha", "--sessions", "beta"]) {
-            Ok(_) => panic!("--session and --sessions must not be combined"),
-            Err(e) => e,
-        };
+fn search_rejects_global_session_and_repeatable_sessions_together() {
+    let err = match Cli::try_parse_from([
+        "bin",
+        "search",
+        "--query",
+        "q",
+        "--session",
+        "alpha",
+        "--sessions",
+        "beta",
+    ]) {
+        Ok(_) => panic!("--session and --sessions must not be combined"),
+        Err(e) => e,
+    };
     assert_eq!(err.kind(), ErrorKind::ArgumentConflict);
 }
 
 #[test]
-fn index_hours_accepts_numbers_and_rejects_garbage() {
-    Cli::try_parse_from(["bin", "index", "--hours", "0"]).expect("--hours 0 must parse");
-    Cli::try_parse_from(["bin", "index", "--hours", "999"]).expect("--hours 999 must parse");
+fn search_hours_accepts_numbers_and_rejects_garbage() {
+    Cli::try_parse_from(["bin", "search", "--query", "q", "--hours", "0"])
+        .expect("--hours 0 must parse");
+    Cli::try_parse_from(["bin", "search", "--query", "q", "--hours", "999"])
+        .expect("--hours 999 must parse");
 
-    let err = match Cli::try_parse_from(["bin", "index", "--hours", "abc"]) {
+    let err = match Cli::try_parse_from(["bin", "search", "--query", "q", "--hours", "abc"]) {
         Ok(_) => panic!("--hours abc must be rejected"),
         Err(e) => e,
     };

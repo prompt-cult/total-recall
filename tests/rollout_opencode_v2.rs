@@ -293,7 +293,7 @@ fn v2_legacy_session_still_resolves() {
 #[test]
 fn v2_profile_and_extract() {
     let (_r, ad) = v2_fixture("ocv2_profile");
-    let profile = ad.profile_session_opts(V2_SESSION, false).expect("profile");
+    let profile = ad.profile_session(V2_SESSION).expect("profile");
     assert_eq!(profile.session_id, V2_SESSION);
     assert_eq!(profile.role_counts.get("user"), Some(&2)); // injected marker excluded
     assert_eq!(profile.role_counts.get("assistant"), Some(&3));
@@ -372,7 +372,7 @@ fn v2_listing_excludes_empty_and_synthetic_dialogue() {
     }
     drop(conn);
 
-    let profile = ad.profile_session_opts(V2_SESSION, false).unwrap();
+    let profile = ad.profile_session(V2_SESSION).unwrap();
     assert_eq!(profile.role_counts.get("user"), Some(&2));
     assert_eq!(profile.role_counts.get("assistant"), Some(&3));
     assert_eq!(profile.role_counts.get("tool"), Some(&3));

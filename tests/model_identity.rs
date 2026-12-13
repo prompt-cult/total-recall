@@ -33,7 +33,7 @@ fn opencode_session_and_message_models_are_distinct_and_sparse() {
     ] {
         assert_session_model(&summary);
     }
-    let profile = adapter.profile_session_opts(SESSION, false).unwrap();
+    let profile = adapter.profile_session(SESSION).unwrap();
     let session_model = profile.model.as_ref().expect("profile session model");
     assert_eq!(session_model.id.as_deref(), Some("session-model"));
     assert_eq!(
@@ -225,7 +225,7 @@ fn mcp_surfaces_expose_session_message_and_model_change_identity() {
         &mut stdin,
         3,
         "profile_session",
-        serde_json::json!({"session_id": SESSION, "cache": false}),
+        serde_json::json!({"session_id": SESSION}),
     ));
     assert_eq!(profile[0]["model"]["id"], "session-model");
     assert_eq!(profile[0]["model"]["providerID"], "session-provider");

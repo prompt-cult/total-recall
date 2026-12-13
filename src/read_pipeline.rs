@@ -41,6 +41,10 @@ use serde::{Deserialize, Serialize};
 use crate::rollout::{RecordRef, RolloutAdapter, SessionMapScope};
 use crate::sid_uri::{SidUri, SidUriError};
 
+/// Per-process uniqueness for intermediate temp files, so concurrent rebuilds
+/// of one session never share a temp path.
+static TMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// One row of the live session map (law 1): the session's canonical id and its
 /// source clock — the session's last-modification time in seconds since the
 /// Unix epoch (file mtime, or the max timestamp in the database).
@@ -250,10 +254,18 @@ impl ColumnarStore {
         fs::create_dir_all(&dir).context("create intermediate directory")?;
         let path = self.artifact_path(session_id);
         let meta_path = self.meta_path(session_id);
-        let tmp_path = path.with_extension("parquet.tmp");
-        let tmp_meta = meta_path.with_extension("json.tmp");
-        let _ = fs::remove_file(&path);
-        let _ = fs::remove_file(&meta_path);
+        // A rebuild lands exactly on its predecessor via rename, which
+        // atomically replaces — so the old artifact is NEVER deleted first:
+        // a concurrent reader always sees one whole build, never a missing
+        // file. The temp names are unique per writer, so two concurrent
+        // rebuilds cannot corrupt each other's temp file.
+        let unique = format!(
+            "{}.{}",
+            std::process::id(),
+            TMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
+        let tmp_path = path.with_extension(format!("parquet.{unique}.tmp"));
+        let tmp_meta = meta_path.with_extension(format!("json.{unique}.tmp"));
 
         let schema = Arc::new(intermediate_schema());
         let keys = StringArray::from_iter_values(records.iter().map(|r| r.record_key.as_str()));

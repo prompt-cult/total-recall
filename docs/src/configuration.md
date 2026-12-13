@@ -95,17 +95,18 @@ provider construction and any network request.
 Session stores are never written. Disposable indexes and caches are stored
 separately:
 
-| Harness | Shadow root | Contents |
-|---|---|---|
-| `opencode` | `~/.local/share/opencode/.tantivy/` | Search indexes, profile caches, summary ledgers and parts |
-| `vibe` | `~/.vibe/logs/.tantivy/` | Same |
-| `codex` | `~/.codex/.tantivy/` | Same |
-| `pi` | `~/.pi/agent/.tantivy/` | Same |
+| Harness | Cache root | Intermediate root | Contents |
+|---|---|---|---|
+| `opencode` | `~/.local/share/opencode/.tr_cache/` | `~/.local/share/opencode/.tr_intermediates/` | Summary ledgers and parts; per-session parquet |
+| `vibe` | `~/.vibe/logs/.tr_cache/` | `~/.vibe/logs/.tr_intermediates/` | Same |
+| `codex` | `~/.codex/.tr_cache/` | `~/.codex/.tr_intermediates/` | Same |
+| `pi` | `~/.pi/agent/.tr_cache/` | `~/.pi/agent/.tr_intermediates/` | Same |
 
-Temporary index-staging files sit beside the shadow root. Overflow files live
+Intermediates are written to a unique temporary file beside the artifact and
+published by atomic rename. Overflow files live
 under `$TMPDIR/total-recall/` as mode-600 JSONL on Unix and are pruned after 24
 hours by later capped calls. All of these files are disposable; do not commit a
-shadow root that falls inside a Git repository. See
+cache or intermediate root that falls inside a Git repository. See
 [Output and overflow](tools.md#output-and-overflow) for paging and marker rules.
 
 `TOTAL_RECALL_SKILL_PATH` points the `skill` command and MCP tool at a specific

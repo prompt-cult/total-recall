@@ -71,8 +71,8 @@ impl RolloutAdapter for StampAndLocationAdapter {
         self.inner.read_session_from_compaction(session_id)
     }
 
-    fn profile_session_opts(&self, session_id: &str, cache: bool) -> ReadResult<SessionProfile> {
-        self.inner.profile_session_opts(session_id, cache)
+    fn profile_session(&self, session_id: &str) -> ReadResult<SessionProfile> {
+        self.inner.profile_session(session_id)
     }
 
     fn extract_user_messages(&self, session_id: &str) -> ReadResult<Vec<String>> {
@@ -83,8 +83,8 @@ impl RolloutAdapter for StampAndLocationAdapter {
         self.inner.resolve_canonical_id(session_id)
     }
 
-    fn shadow_index_root(&self) -> PathBuf {
-        self.inner.shadow_index_root()
+    fn cache_root(&self) -> PathBuf {
+        self.inner.cache_root()
     }
 
     fn payload_stamp(&self, session_id: &str) -> Option<i64> {
@@ -270,23 +270,23 @@ fn record_stream_record_keys_are_stable() {
     assert_eq!(first[0].ts, Some(FIRST_MSG_EPOCH_SECS));
 }
 
-/// `intermediate_root` mirrors the `shadow_index_root` pattern: a sibling of
-/// the store root's parent — same parent directory as the shadow root, a
-/// distinct name, never the payload itself.
+/// `intermediate_root` mirrors the `cache_root` pattern: a sibling of the
+/// store root's parent — same parent directory as the cache root, a distinct
+/// name, never the payload itself.
 #[test]
 fn intermediate_root_sibling_placement() {
     let adapter = MockAdapter::new(test_data_path());
-    let shadow = adapter.shadow_index_root();
+    let cache = adapter.cache_root();
     let intermediate = adapter.intermediate_root();
 
     assert_ne!(
-        intermediate, shadow,
-        "distinct from the tantivy shadow root"
+        intermediate, cache,
+        "distinct from the disposable cache root"
     );
     assert_eq!(
         intermediate.parent(),
-        shadow.parent(),
-        "siblings under the same parent (mirrors shadow_index_root)"
+        cache.parent(),
+        "siblings under the same parent (mirrors cache_root)"
     );
     assert_eq!(
         intermediate.file_name().and_then(|s| s.to_str()),

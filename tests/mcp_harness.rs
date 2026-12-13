@@ -374,31 +374,23 @@ fn mcp_tools_list_includes_index_and_search() {
         .filter_map(|t| t.get("name").and_then(|n| n.as_str()).map(String::from))
         .collect();
     assert!(
-        names.iter().any(|n| n == "index_sessions"),
-        "tools/list must include index_sessions, got: {names:?}"
+        names.iter().any(|n| n == "search"),
+        "tools/list must include search, got: {names:?}"
     );
-    assert!(
-        names.iter().any(|n| n == "tantivy_ranked_search"),
-        "tools/list must include tantivy_ranked_search, got: {names:?}"
-    );
-
-    let index_tool = tools
-        .iter()
-        .find(|t| t.get("name").and_then(|n| n.as_str()) == Some("index_sessions"))
-        .expect("index_sessions metadata");
-    let index_desc = index_tool
-        .get("description")
-        .and_then(|d| d.as_str())
-        .unwrap_or("")
-        .to_lowercase();
-    assert!(
-        index_desc.contains("index"),
-        "index_sessions description must mention indexing, got: {index_desc}"
-    );
+    for retired in [
+        "index_sessions",
+        "rebuild_tantivy_index",
+        "tantivy_ranked_search",
+    ] {
+        assert!(
+            !names.iter().any(|n| n == retired),
+            "tools/list must not include the removed {retired}, got: {names:?}"
+        );
+    }
 
     let search_tool = tools
         .iter()
-        .find(|t| t.get("name").and_then(|n| n.as_str()) == Some("tantivy_ranked_search"))
+        .find(|t| t.get("name").and_then(|n| n.as_str()) == Some("search"))
         .expect("search tool metadata");
     let search_desc = search_tool
         .get("description")
@@ -406,8 +398,8 @@ fn mcp_tools_list_includes_index_and_search() {
         .unwrap_or("")
         .to_lowercase();
     assert!(
-        search_desc.contains("search") || search_desc.contains("full-text"),
-        "search tool description must mention search, got: {search_desc}"
+        search_desc.contains("search") && search_desc.contains("columnar"),
+        "search description must describe the pipeline search, got: {search_desc}"
     );
 
     reap_mcp(&mut child, &cwd);
@@ -451,10 +443,10 @@ fn mcp_search_errors_on_empty_query() {
             "id": 2,
             "method": "tools/call",
             "params": {
-                "name": "tantivy_ranked_search",
+                "name": "search",
                 "arguments": {
                     "query": "",
-                    "sessions": [],
+                    "session_id": "",
                     "hours_back": 48,
                     "directory": null
                 }

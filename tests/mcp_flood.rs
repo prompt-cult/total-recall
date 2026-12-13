@@ -327,23 +327,22 @@ fn every_session_scoped_tool_takes_session_id_and_the_list_is_cut_off() {
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    for expected in ["index_sessions", "tantivy_ranked_search"] {
-        let tool = tools
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|t| t["name"].as_str() == Some(expected))
-            .unwrap_or_else(|| panic!("{expected} registered"));
-        let props = tool["inputSchema"]["properties"].as_object().unwrap();
-        assert!(
-            props.contains_key("session_id"),
-            "{expected} takes session_id"
-        );
-        assert!(
-            !props.contains_key("sessions"),
-            "{expected} no sessions array"
-        );
-    }
+    let expected = "search";
+    let tool = tools
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"].as_str() == Some(expected))
+        .unwrap_or_else(|| panic!("{expected} registered"));
+    let props = tool["inputSchema"]["properties"].as_object().unwrap();
+    assert!(
+        props.contains_key("session_id"),
+        "{expected} takes session_id"
+    );
+    assert!(
+        !props.contains_key("sessions"),
+        "{expected} no sessions array"
+    );
     assert!(
         names.contains(&"line_histogram"),
         "line_histogram is registered"

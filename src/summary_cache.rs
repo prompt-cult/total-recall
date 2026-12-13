@@ -13,8 +13,8 @@
 //! as empty and the file is dropped, and any orphaned part files may remain
 //! and may be clobbered later.
 //!
-//! Files live in the adapter's shadow root beside the store, under the same
-//! rules as the profile cache and the tantivy indexes: disposable, never
+//! Files live in the adapter's cache root beside the store
+//! ([`crate::rollout::RolloutAdapter::cache_root`]): disposable, never
 //! inside the session store, MUST NOT be committed.
 
 use std::path::{Path, PathBuf};
@@ -34,14 +34,6 @@ pub struct Block {
     pub chars: u64,
     pub tokens_est: u64,
     pub part_file: PathBuf,
-}
-
-/// The listing marker for one session's cache: the id and timestamp the
-/// blocks cover through. `None` when nothing is cached.
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
-pub struct CacheThrough {
-    pub through_id: u64,
-    pub through_ts: String,
 }
 
 /// The not-yet-summarised tail: the first uncovered id and the shape of the
@@ -89,12 +81,12 @@ pub fn delta(messages: &[crate::RolloutMessage], to_ts: &str) -> Vec<crate::Roll
         .collect()
 }
 
-pub fn ledger_path(shadow_root: &Path, session_id: &str) -> PathBuf {
-    shadow_root.join(format!("tr_{session_id}_summary.csv"))
+pub fn ledger_path(cache_root: &Path, session_id: &str) -> PathBuf {
+    cache_root.join(format!("tr_{session_id}_summary.csv"))
 }
 
-fn parts_dir(shadow_root: &Path, session_id: &str) -> PathBuf {
-    shadow_root.join(format!("tr_{session_id}_summary_parts"))
+fn parts_dir(cache_root: &Path, session_id: &str) -> PathBuf {
+    cache_root.join(format!("tr_{session_id}_summary_parts"))
 }
 
 /// The first id a summarise may start at: one past the last block's `to_id`,
@@ -207,13 +199,13 @@ pub fn read_ledger(path: &Path) -> Vec<Block> {
 /// happens last so a crash mid-way leaves a part file without a ledger row —
 /// an orphan, never a lie.
 pub fn append_block(
-    shadow_root: &Path,
+    cache_root: &Path,
     session_id: &str,
     from_id: u64,
     slice: &[crate::RolloutMessage],
     summary: &str,
 ) -> std::io::Result<Block> {
-    let dir = parts_dir(shadow_root, session_id);
+    let dir = parts_dir(cache_root, session_id);
     std::fs::create_dir_all(&dir)?;
     if slice.is_empty() {
         return Err(std::io::Error::new(
@@ -246,7 +238,7 @@ pub fn append_block(
     let mut ledger = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(ledger_path(shadow_root, session_id))?;
+        .open(ledger_path(cache_root, session_id))?;
     writeln!(ledger, "{}", row_line(&block))?;
     Ok(block)
 }
@@ -254,8 +246,8 @@ pub fn append_block(
 /// Delete the newest block: rewrite the ledger without its last row (dropping
 /// the file when no rows remain) and remove that row's part file. A part file
 /// that is already gone is gone as far as rollback cares.
-pub fn delete_latest(shadow_root: &Path, session_id: &str) -> std::io::Result<()> {
-    let path = ledger_path(shadow_root, session_id);
+pub fn delete_latest(cache_root: &Path, session_id: &str) -> std::io::Result<()> {
+    let path = ledger_path(cache_root, session_id);
     let blocks = read_ledger(&path);
     let Some(last) = blocks.last() else {
         return Err(std::io::Error::new(
@@ -308,11 +300,11 @@ pub fn compose(blocks: &[Block]) -> String {
 /// not-yet-summarised tail, or `tail: None` when every message is covered.
 /// Read-only — no LLM provider, no writes.
 pub fn status(
-    shadow_root: &Path,
+    cache_root: &Path,
     session_id: &str,
     messages: &[crate::RolloutMessage],
 ) -> CacheStatus {
-    let blocks = read_ledger(&ledger_path(shadow_root, session_id));
+    let blocks = read_ledger(&ledger_path(cache_root, session_id));
     let expected = expected_from_id(&blocks);
     let tail = if expected <= messages.len() as u64 {
         let slice = &messages[(expected - 1) as usize..];
@@ -336,16 +328,6 @@ pub fn status(
         blocks,
         tail,
     }
-}
-
-/// The listing marker: what the session's cache covers through, or none.
-pub fn through_marker(shadow_root: &Path, session_id: &str) -> Option<CacheThrough> {
-    read_ledger(&ledger_path(shadow_root, session_id))
-        .last()
-        .map(|b| CacheThrough {
-            through_id: b.to_id,
-            through_ts: b.to_ts.clone(),
-        })
 }
 
 /// One composed section of a summarise: the part's name (its ordinal and
@@ -446,8 +428,8 @@ pub async fn summarise_from_sections(
         return Err("No messages found in session".to_string());
     }
 
-    let shadow_root = adapter.shadow_index_root();
-    let ledger = read_ledger(&ledger_path(&shadow_root, &session_id));
+    let cache_root = adapter.cache_root();
+    let ledger = read_ledger(&ledger_path(&cache_root, &session_id));
     let expected = expected_from_id(&ledger);
     if from_id != expected {
         return Err(format!(
@@ -456,7 +438,7 @@ pub async fn summarise_from_sections(
         ));
     }
     summarise_delta_sections(
-        &shadow_root,
+        &cache_root,
         &session_id,
         &messages,
         expected,
@@ -469,7 +451,7 @@ pub async fn summarise_from_sections(
 /// `from_id..=max id`, store the block, and return the composed sections plus
 /// the footer. Message ids key the ledger; timestamps only describe the block.
 async fn summarise_delta_sections(
-    shadow_root: &Path,
+    cache_root: &Path,
     session_id: &str,
     messages: &[crate::RolloutMessage],
     from_id: u64,
@@ -480,7 +462,7 @@ async fn summarise_delta_sections(
     if slice.is_empty() {
         // The caller asked to start past the session's end: everything is
         // covered, so the composition is the answer and no provider runs.
-        let ledger = read_ledger(&ledger_path(shadow_root, session_id));
+        let ledger = read_ledger(&ledger_path(cache_root, session_id));
         let mut sections = sections_from_ledger(&ledger);
         sections.push(Section {
             name: "summary_cache".to_string(),
@@ -490,10 +472,10 @@ async fn summarise_delta_sections(
     }
 
     let text = llm_summary(requested_provider, slice).await?;
-    append_block(shadow_root, session_id, from_id, slice, &text)
+    append_block(cache_root, session_id, from_id, slice, &text)
         .map_err(|e| format!("summary cache write failed: {e}"))?;
 
-    let ledger = read_ledger(&ledger_path(shadow_root, session_id));
+    let ledger = read_ledger(&ledger_path(cache_root, session_id));
     let mut sections = sections_from_ledger(&ledger);
     sections.push(Section {
         name: "summary_cache".to_string(),

@@ -83,7 +83,6 @@ fn summarize_payload(data_path: &std::path::Path) -> SessionSummary {
         directory: None,
         parent_session_id: None,
         child_sessions: Vec::new(),
-        has_tantivy_index: false,
         backend_kind: None,
         ctime: None,
         mtime: None,
@@ -152,11 +151,11 @@ impl RolloutAdapter for MockAdapter {
         }
     }
 
-    fn shadow_index_root(&self) -> PathBuf {
+    fn cache_root(&self) -> PathBuf {
         self.data_path
             .parent()
             .unwrap_or_else(|| std::path::Path::new("."))
-            .join(".tantivy")
+            .join(".tr_cache")
     }
 
     fn list_sessions(&self) -> Vec<SessionSummary> {
@@ -190,17 +189,7 @@ impl RolloutAdapter for MockAdapter {
         Ok(slice_from_compaction(self.read_jsonl_mmap()?))
     }
 
-    fn profile_session_opts(&self, _session_id: &str, cache: bool) -> ReadResult<SessionProfile> {
-        let cache_path = crate::profile_cache::cache_path(&self.shadow_index_root(), "mock");
-        if cache
-            && let Some(cached) = crate::profile_cache::read_fresh(
-                &cache_path,
-                crate::profile_cache::mtime_ms(&self.data_path).unwrap_or(0),
-            )
-        {
-            return Ok(cached);
-        }
-
+    fn profile_session(&self, _session_id: &str) -> ReadResult<SessionProfile> {
         let messages = self.read_jsonl()?;
         let file_size = std::fs::metadata(&self.data_path)
             .map(|m| m.len())
@@ -282,13 +271,9 @@ impl RolloutAdapter for MockAdapter {
             first_ts,
             last_ts,
             role_counts,
-            has_tantivy_index: false,
             model: None,
             interesting_events,
         };
-        if cache {
-            crate::profile_cache::write(&cache_path, &profile);
-        }
         Ok(profile)
     }
 

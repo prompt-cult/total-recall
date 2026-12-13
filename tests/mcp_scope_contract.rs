@@ -3,7 +3,7 @@
 //! whole-store opt-in and contradicts a real window, an unscoped request
 //! takes the tool's default window (the rule for an explicit `hours_back: 0`
 //! — read as "omitted", never as "no bound" — is proven in
-//! `mcp_input_validation.rs`), `index_sessions` defaults to the last day,
+//! `mcp_input_validation.rs`), `search` defaults to the last two days,
 //! and the schema descriptions speak in one voice. Written RED.
 
 mod common;
@@ -203,12 +203,7 @@ fn whole_listing(text: &str) -> String {
     }
 }
 
-const WINDOW_TOOLS: [&str; 4] = [
-    "list_sessions",
-    "index_sessions",
-    "rebuild_tantivy_index",
-    "tantivy_ranked_search",
-];
+const WINDOW_TOOLS: [&str; 2] = ["list_sessions", "search"];
 
 const CONTRADICTION: &str =
     "all: true is the whole store; hours_back is a window — pass one, not both";
@@ -220,8 +215,7 @@ fn all_true_with_hours_back_is_rejected_on_every_window_tool() {
         let (err, text) = mcp.call(
             tool,
             match tool {
-                "list_sessions" => serde_json::json!({"all": true, "hours_back": 48}),
-                "tantivy_ranked_search" => {
+                "search" => {
                     serde_json::json!({"query": "release", "all": true, "hours_back": 48})
                 }
                 _ => serde_json::json!({"all": true, "hours_back": 48}),
@@ -256,22 +250,16 @@ fn all_true_reaches_the_whole_store_and_the_default_window_does_not() {
     reap(&mut mcp);
 }
 
-/// index_sessions' new-world record-stream contract: the response is a bare
+/// The `search` tool's record-stream contract: the response is a bare
 /// compact JSON array — element 0 is the meta record naming the tool, the
-/// scope and the selected count, every later element is an `indexed` record
-/// carrying `session_id` and `doc_count`, and the old
-/// "indexed <id> docs=<n>" prose line is dead. The default window still is
-/// the last day — the epoch-old session is outside it, and whole-store
-/// indexing remains the explicit `all: true` opt-in. Written RED.
+/// scope and the search counts, every later element is a `hit` record. The
+/// default window is 48 hours — the epoch-old session is outside it, and
+/// whole-store search remains the explicit `all: true` opt-in. Written RED.
 #[test]
-fn index_sessions_returns_the_bare_indexed_record_array() {
+fn search_returns_the_bare_hit_record_array() {
     let (mut mcp, _dir) = spawn();
-    let (err, text) = mcp.call("index_sessions", serde_json::json!({}));
-    assert!(!err, "the natural index call succeeds: {text}");
-    assert!(
-        !text.contains("docs="),
-        "the 'indexed <id> docs=<n>' prose line is gone: {text}"
-    );
+    let (err, text) = mcp.call("search", serde_json::json!({"query": "release"}));
+    assert!(!err, "the natural search call succeeds: {text}");
     let value: Value = serde_json::from_str(&text)
         .expect("the response parses as a bare compact JSON array, no prose");
     let array = value
@@ -282,47 +270,48 @@ fn index_sessions_returns_the_bare_indexed_record_array() {
         meta["type"], "meta",
         "element 0 carries the type discriminator: {meta}"
     );
+    assert_eq!(meta["tool"], "search", "element 0 names the tool: {meta}");
     assert_eq!(
-        meta["tool"], "index_sessions",
-        "element 0 names the tool: {meta}"
-    );
-    assert_eq!(
-        meta["scope"], "all",
-        "an empty session_id is the unscoped 'all' scope: {meta}"
+        meta["scope"], "window",
+        "an empty session_id is the window scope (hours_back / all): {meta}"
     );
     assert!(
-        meta["selected"].is_u64(),
-        "the meta record carries the selected count: {meta}"
+        meta["sessions_searched"].is_u64(),
+        "the meta carries the searched count: {meta}"
+    );
+    assert!(
+        meta["sessions_with_hits"].is_u64(),
+        "the meta carries the with-hits count: {meta}"
     );
     for record in array[1..].iter() {
         assert_eq!(
-            record["type"], "indexed",
-            "every data record is an indexed event: {record}"
+            record["type"], "hit",
+            "every later record is a hit: {record}"
         );
-        assert!(
-            record["session_id"].is_string(),
-            "an indexed record names its session: {record}"
-        );
-        assert!(
-            record["doc_count"].is_u64(),
-            "an indexed record carries its document count: {record}"
-        );
+        assert!(record["session_id"].is_string());
+        assert!(record["score"].is_number());
     }
-    assert_eq!(
-        meta["selected"].as_u64().unwrap_or(0) as usize,
-        array.len() - 1,
-        "the meta record's selected count matches the data records"
-    );
     let ids: Vec<&str> = array[1..]
         .iter()
         .filter_map(|r| r["session_id"].as_str())
         .collect();
     assert!(
         !ids.iter().any(|id| id.contains("ses_old")),
-        "the default window is 24 hours, not the whole store: {text}"
+        "the default window is 48 hours, not the whole store: {text}"
     );
-    let (err, text) = mcp.call("index_sessions", serde_json::json!({"all": true}));
-    assert!(!err, "all: true indexing succeeds: {text}");
+    // The epoch-old session's text has no "release", so prove the whole-store
+    // reach with a term only ses_old carries.
+    let (err, text) = mcp.call("search", serde_json::json!({"query": "memory"}));
+    assert!(!err, "the default window hides the old session: {text}");
+    assert!(
+        !text.contains("ses_old"),
+        "the default window is 48 hours, not the whole store: {text}"
+    );
+    let (err, text) = mcp.call(
+        "search",
+        serde_json::json!({"query": "memory", "all": true}),
+    );
+    assert!(!err, "all: true search succeeds: {text}");
     let value: Value = serde_json::from_str(&text).expect("all: true returns the array too");
     let ids: Vec<&str> = value
         .as_array()
@@ -333,13 +322,13 @@ fn index_sessions_returns_the_bare_indexed_record_array() {
         .collect();
     assert!(
         ids.iter().any(|id| id.contains("ses_old")),
-        "whole-store indexing is the explicit opt-in: {text}"
+        "whole-store search is the explicit opt-in: {text}"
     );
     let (err, text) = mcp.call(
-        "index_sessions",
-        serde_json::json!({"session_id": "ses_alpha"}),
+        "search",
+        serde_json::json!({"query": "release", "session_id": "ses_alpha"}),
     );
-    assert!(!err, "a scoped index call succeeds: {text}");
+    assert!(!err, "a scoped search call succeeds: {text}");
     let value: Value = serde_json::from_str(&text).expect("a scoped call returns the array too");
     let array = value.as_array().expect("the array shape holds when scoped");
     assert_eq!(
@@ -393,16 +382,26 @@ fn schema_descriptions_speak_in_one_voice() {
             );
         }
     }
-    let index = tools
+    let search = tools
         .iter()
-        .find(|t| t["name"] == "index_sessions")
-        .expect("index_sessions registered");
-    let hours_desc = index["inputSchema"]["properties"]["hours_back"]["description"]
+        .find(|t| t["name"] == "search")
+        .expect("search registered");
+    let hours_desc = search["inputSchema"]["properties"]["hours_back"]["description"]
         .as_str()
         .unwrap_or_default();
     assert!(
-        hours_desc.contains("Default: 24"),
-        "index_sessions defaults to the last day: {hours_desc}"
+        hours_desc.contains("Default: 48"),
+        "search defaults to the last two days: {hours_desc}"
     );
+    for retired in [
+        "index_sessions",
+        "rebuild_tantivy_index",
+        "tantivy_ranked_search",
+    ] {
+        assert!(
+            tools.iter().all(|t| t["name"].as_str() != Some(retired)),
+            "the removed tool {retired} is not registered"
+        );
+    }
     reap(&mut mcp);
 }

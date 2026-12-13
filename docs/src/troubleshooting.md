@@ -77,17 +77,15 @@ Install the release's `SKILL.md` at
 `TOTAL_RECALL_SKILL_PATH` to its absolute path. See
 [Installation](installation.md).
 
-## Search reports "not indexed", "stale", or "corrupt"
+## Search reports a session in "unreadable"
 
-Search never rebuilds an index. Run `total-recall --harness <name>
-rebuild-tantivy-index` or MCP `rebuild_tantivy_index` for the affected session or
-scope, then search again. `index` and `index_sessions` remain explicit indexing
-entry points.
-
-A corrupt or stale index is reported in the search metadata and skipped. An
-explicit rebuild replaces it; if the rebuild reports an error, inspect the
-named [shadow root](configuration.md#generated-files) rather than assuming the
-old index was preserved.
+Search reads every selected session through the columnar read pipeline. A
+session whose store cannot be read, or whose intermediate cannot be rebuilt,
+is named in the `unreadable` list of the search metadata — never silently
+skipped. The next search retries it: the clock check rebuilds the
+intermediate whole whenever the source has moved, so there is no separate
+rebuild command. If a session stays unreadable, inspect the store itself and
+the named [intermediate root](configuration.md#generated-files).
 
 ## Extraction is truncated
 

@@ -64,11 +64,6 @@ pub struct ProfileParams {
     #[schemars(description = "Session ID (partial match). Empty = most recent.")]
     #[serde(default)]
     pub session_id: String,
-    #[schemars(
-        description = "On-disk profile cache, on by default: serve from <shadow_root>/tr_<session-id>_meta.json when fresh (15 s staleness tolerance); recompute and rewrite otherwise. Pass false to force a recompute without touching the cache."
-    )]
-    #[serde(default = "default_true")]
-    pub cache: bool,
 }
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
@@ -286,16 +281,8 @@ fn default_hours() -> i64 {
     24
 }
 
-fn default_true() -> bool {
-    true
-}
-
-/// The natural call indexes the last day, not the whole store; whole-store
-/// indexing is `all: true`, explicit.
-fn default_index_hours() -> u64 {
-    24
-}
-
+/// The natural search call covers the last two days, not the whole store;
+/// whole-store search is `all: true`, explicit.
 fn default_search_hours() -> u64 {
     48
 }
@@ -358,54 +345,10 @@ pub fn resolve_skill_path(
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct IndexSessionsParams {
+pub struct SearchParams {
     #[schemars(
-        description = "Session ID (partial match). Empty = the window (hours_back / directory / all)."
+        description = "Search query: whitespace/punctuation-separated tokens, matched case-insensitively against message content and thinking. Required."
     )]
-    #[serde(default)]
-    pub session_id: String,
-    #[schemars(
-        description = "Hours back when session_id is empty. A window in hours, 1 or more; omitted or 0 = the default window (Default: 24 = the last day).",
-        range(min = 1)
-    )]
-    #[serde(default)]
-    pub hours_back: Option<i64>,
-    #[schemars(
-        description = "The whole store, explicitly: every session of every project. Default false; with hours_back set it is rejected — pass one, not both."
-    )]
-    #[serde(default)]
-    pub all: bool,
-    #[schemars(description = "Optional directory substring filter (empty-session-id mode).")]
-    pub directory: Option<String>,
-}
-
-#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct RebuildTantivyIndexParams {
-    #[schemars(
-        description = "Session ID (partial match). Empty = the window (hours_back / directory / all)."
-    )]
-    #[serde(default)]
-    pub session_id: String,
-    #[schemars(
-        description = "Hours back when session_id is empty. A window in hours, 1 or more; omitted or 0 = the default window (Default: 24 = the last day).",
-        range(min = 1)
-    )]
-    #[serde(default)]
-    pub hours_back: Option<i64>,
-    #[schemars(
-        description = "The whole store, explicitly: every session of every project. Default false; with hours_back set it is rejected — pass one, not both."
-    )]
-    #[serde(default)]
-    pub all: bool,
-    #[schemars(description = "Optional directory substring filter (empty-session-id mode).")]
-    pub directory: Option<String>,
-}
-
-#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct RankedSearchParams {
-    #[schemars(description = "Tantivy query syntax. Required.")]
     pub query: String,
     #[schemars(
         description = "Session ID (partial match). Empty = the window (hours_back / directory / all)."
@@ -480,8 +423,7 @@ Total-recall: log mining of agent session rollouts as a long-term memory store.
 
 Run as an MCP server in a harness (the `mcp` subcommand). MCP publishes \
 harness, skill, help, list_sessions, profile_session, extract_messages, \
-extract_user_messages, extract_by_type, index_sessions, \
-rebuild_tantivy_index, tantivy_ranked_search, he_said_she_said_they_did, \
+extract_user_messages, extract_by_type, search, he_said_she_said_they_did, \
 summary_cache, \
 summarise_from, cache_delete_latest, prior_period_summary, line_histogram, \
 and chat_with_summary_llm.
@@ -786,9 +728,7 @@ impl TotalRecallServer {
         // print are derivable from the meta's window_count against the
         // records the budget returned (stated by the marker on overflow).
         let listing = adapter.list_sessions_scoped(hours, params.directory.as_deref());
-        let mut sessions = listing.sessions;
-        crate::index::annotate_sessions(&mut sessions, adapter.as_ref());
-        let shadow_root = adapter.shadow_index_root();
+        let sessions = listing.sessions;
         let mut sink = crate::jsonl_sink::JsonlSink::new("list_sessions", "list", max_bytes);
         sink.push_meta(&serde_json::json!({
             "type": "meta",
@@ -797,8 +737,7 @@ impl TotalRecallServer {
             "max_bytes": max_bytes,
         }));
         for s in &sessions {
-            let mut row = crate::ListingRow::new(s);
-            row.summary_cache = crate::summary_cache::through_marker(&shadow_root, &s.session_id);
+            let row = crate::ListingRow::new(s);
             sink.push(&RowRecord {
                 record_type: "row",
                 row: &row,
@@ -810,155 +749,15 @@ impl TotalRecallServer {
     }
 
     #[tool(
-        description = "Total-recall MCP tool: build or refresh per-session tantivy full-text shadow indexes for the selected scope, returning a compact JSON record array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"index_sessions\",\"scope\":\"…\",\"selected\":N} and each later element is a record {\"type\":\"indexed\",\"session_id\":\"…\",\"doc_count\":N}; unresolved session ids and a failed index return a tool error and never enter the stream. The session_id (partial match) selects one session, or, when empty, the window (hours_back, default 24 = the last day; directory; or all: true)."
+        name = "search",
+        description = "Total-recall MCP tool: full-text search across sessions, re-homed onto the columnar read pipeline — live session selection, then a clock-checked per-harness columnar read-through per session before the store scan; no shadow index exists to build or go stale. Returns a compact JSON record array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"search\",\"query\":\"…\",\"scope\":\"…\",\"sessions_searched\":N,\"sessions_with_hits\":N,\"unmatched\":[…],\"unreadable\": […]}, followed by one {\"type\":\"hit\",\"session_id\":\"…\",\"score\":F,\"ts\":\"…\",\"role\":\"…\",\"thinking\":bool,\"fragment\":\"…\"} record per hit, relevance-ordered by token-occurrence score (top 10 per session merged). The session_id (partial match) selects one session, or, when empty, the window (hours_back, default 48; directory; or all: true)."
     )]
-    async fn index_sessions(
+    async fn search(
         &self,
-        Parameters(params): Parameters<IndexSessionsParams>,
-    ) -> Result<CallToolResult, McpError> {
-        let adapter = self.adapter()?;
-        let hours = match window_hours(
-            "index_sessions",
-            params.hours_back,
-            params.all,
-            default_index_hours(),
-        ) {
-            Ok(h) => h,
-            Err(e) => return Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
-        };
-        let sessions: Vec<String> = if params.session_id.is_empty() {
-            Vec::new()
-        } else {
-            vec![params.session_id.clone()]
-        };
-        let (selected, unmatched) = crate::index::select_sessions(
-            adapter.as_ref(),
-            &sessions,
-            hours,
-            params.directory.as_deref(),
-        );
-        if !unmatched.is_empty() {
-            return Ok(CallToolResult::error(vec![ContentBlock::text(format!(
-                "index_sessions: unmatched session ids: {}",
-                unmatched.join(", ")
-            ))]));
-        }
-        // The record stream: the meta record carries the tool, the scope
-        // (the requested session id, or `all` when unscoped) and the
-        // selected count, each data record reports one indexed session —
-        // errors never touch the sink. On overflow the array prefix is
-        // followed by the EOF marker naming the streamed `.jsonl` file.
-        let scope = if params.session_id.is_empty() {
-            "all"
-        } else {
-            params.session_id.as_str()
-        };
-        let mut sink = crate::jsonl_sink::JsonlSink::new(
-            "index_sessions",
-            scope,
-            crate::report_cap::DEFAULT_MAX_BYTES,
-        );
-        sink.push_meta(&serde_json::json!({
-            "type": "meta",
-            "tool": "index_sessions",
-            "scope": scope,
-            "selected": selected.len(),
-        }));
-        for summary in &selected {
-            match crate::index::index_session(adapter.as_ref(), &summary.session_id) {
-                Ok(stats) => sink.push(&serde_json::json!({
-                    "type": "indexed",
-                    "session_id": stats.session_id,
-                    "doc_count": stats.doc_count,
-                })),
-                Err(e) => {
-                    return Ok(CallToolResult::error(vec![ContentBlock::text(e)]));
-                }
-            }
-        }
-        Ok(CallToolResult::success(vec![ContentBlock::text(
-            sink.finish(),
-        )]))
-    }
-
-    #[tool(
-        name = "rebuild_tantivy_index",
-        description = "Total-recall MCP tool: explicitly rebuild per-session tantivy full-text shadow indexes for the selected scope; tantivy_ranked_search is read-only and reports not_indexed/stale/corrupt instead of rebuilding. Returns a compact JSON record array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"rebuild_tantivy_index\",\"scope\":\"…\",\"rebuilt\":N} and each later element is a record {\"type\":\"rebuilt\",\"session_id\":\"…\",\"doc_count\":N}; unresolved session ids and a failed rebuild return a tool error and never enter the stream. The session_id (partial match) selects one session, or, when empty, the window (hours_back, default 24 = the last day; directory; or all: true)."
-    )]
-    async fn rebuild_tantivy_index(
-        &self,
-        Parameters(params): Parameters<RebuildTantivyIndexParams>,
-    ) -> Result<CallToolResult, McpError> {
-        let adapter = self.adapter()?;
-        let hours = match window_hours(
-            "rebuild_tantivy_index",
-            params.hours_back,
-            params.all,
-            default_index_hours(),
-        ) {
-            Ok(h) => h,
-            Err(e) => return Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
-        };
-        let sessions: Vec<String> = if params.session_id.is_empty() {
-            Vec::new()
-        } else {
-            vec![params.session_id.clone()]
-        };
-        let (selected, unmatched) = crate::index::select_sessions(
-            adapter.as_ref(),
-            &sessions,
-            hours,
-            params.directory.as_deref(),
-        );
-        if !unmatched.is_empty() {
-            return Ok(CallToolResult::error(vec![ContentBlock::text(format!(
-                "rebuild_tantivy_index: unmatched session ids: {}",
-                unmatched.join(", ")
-            ))]));
-        }
-        let scope = if params.session_id.is_empty() {
-            "all"
-        } else {
-            params.session_id.as_str()
-        };
-        let mut sink = crate::jsonl_sink::JsonlSink::new(
-            "rebuild_tantivy_index",
-            scope,
-            crate::report_cap::DEFAULT_MAX_BYTES,
-        );
-        sink.push_meta(&serde_json::json!({
-            "type": "meta",
-            "tool": "rebuild_tantivy_index",
-            "scope": scope,
-            "rebuilt": selected.len(),
-        }));
-        for summary in &selected {
-            match crate::index::index_session(adapter.as_ref(), &summary.session_id) {
-                Ok(stats) => sink.push(&serde_json::json!({
-                    "type": "rebuilt",
-                    "session_id": stats.session_id,
-                    "doc_count": stats.doc_count,
-                })),
-                Err(e) => {
-                    return Ok(CallToolResult::error(vec![ContentBlock::text(e)]));
-                }
-            }
-        }
-        Ok(CallToolResult::success(vec![ContentBlock::text(
-            sink.finish(),
-        )]))
-    }
-
-    #[tool(
-        name = "tantivy_ranked_search",
-        description = "Total-recall MCP tool: read-only full-text search (tantivy) across per-session shadow indexes as a compact JSON record array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"tantivy_ranked_search\",\"query\":\"…\",\"scope\":\"…\",\"sessions_searched\":N,\"sessions_with_hits\":N,\"not_indexed\":[…],\"stale\":[…],\"unmatched\":[…],\"corrupt\":[…]}, followed by one {\"type\":\"hit\",\"session_id\":\"…\",\"score\":F,\"ts\":\"…\",\"role\":\"…\",\"thinking\":bool,\"fragment\":\"…\"} record per hit, relevance-ordered (top hits per session merged by score). The session_id (partial match) selects one session, or, when empty, the window (hours_back, default 48; directory; or all: true). Search never builds or rebuilds an index: sessions without an index are named in not_indexed, indexes whose payload changed since the build in stale, and unreadable indexes in corrupt — none is fatal, and all three are fixed only by an explicit rebuild_tantivy_index call."
-    )]
-    async fn tantivy_ranked_search(
-        &self,
-        Parameters(params): Parameters<RankedSearchParams>,
+        Parameters(params): Parameters<SearchParams>,
     ) -> Result<CallToolResult, McpError> {
         let max_bytes = match number(
-            "tantivy_ranked_search",
+            "search",
             "max_bytes",
             params.max_bytes,
             1,
@@ -971,11 +770,11 @@ impl TotalRecallServer {
         let adapter = self.adapter()?;
         if params.query.trim().is_empty() {
             return Ok(CallToolResult::error(vec![ContentBlock::text(
-                "tantivy_ranked_search requires a tantivy query in `query`".to_string(),
+                "search requires a non-empty `query`".to_string(),
             )]));
         }
         let hours = match window_hours(
-            "tantivy_ranked_search",
+            "search",
             params.hours_back,
             params.all,
             default_search_hours(),
@@ -993,7 +792,7 @@ impl TotalRecallServer {
         } else {
             params.session_id.as_str()
         };
-        match crate::index::search(
+        match crate::search::search(
             adapter.as_ref(),
             &sessions,
             &params.query,
@@ -1001,19 +800,16 @@ impl TotalRecallServer {
             params.directory.as_deref(),
         ) {
             Ok(outcome) => {
-                let mut sink =
-                    crate::jsonl_sink::JsonlSink::new("tantivy_ranked_search", scope, max_bytes);
+                let mut sink = crate::jsonl_sink::JsonlSink::new("search", scope, max_bytes);
                 sink.push_meta(&serde_json::json!({
                     "type": "meta",
-                    "tool": "tantivy_ranked_search",
+                    "tool": "search",
                     "query": outcome.query,
                     "scope": scope,
                     "sessions_searched": outcome.sessions_searched,
                     "sessions_with_hits": outcome.sessions_with_hits,
-                    "not_indexed": outcome.not_indexed,
-                    "stale": outcome.stale,
                     "unmatched": outcome.unmatched,
-                    "corrupt": outcome.corrupt,
+                    "unreadable": outcome.unreadable,
                 }));
                 for hit in &outcome.hits {
                     sink.push(&HitRecord {
@@ -1035,28 +831,19 @@ impl TotalRecallServer {
     }
 
     #[tool(
-        description = "Total-recall MCP tool: profile a session as a compact JSON record array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"profile_session\",\"session_id\":\"…\",\"harness\":\"…\",\"file_size\":N,\"line_count\":N,\"first_ts\":\"…\",\"last_ts\":\"…\",\"role_counts\":{…},\"has_tantivy_index\":bool}, followed by one {\"type\":\"event\",\"line_number\":N,\"event_type\":\"…\",\"summary\":\"…\",\"gap_lines\":N} record per interesting event (Compaction, TodoCreate, TodoUpdate, TodoDelete, GitCommit, GitPush, GitTag, UserMessage). The meta record carries the session-level model when the harness records one."
+        description = "Total-recall MCP tool: profile a session as a compact JSON record array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"profile_session\",\"session_id\":\"…\",\"harness\":\"…\",\"file_size\":N,\"line_count\":N,\"first_ts\":\"…\",\"last_ts\":\"…\",\"role_counts\":{…}}, followed by one {\"type\":\"event\",\"line_number\":N,\"event_type\":\"…\",\"summary\":\"…\",\"gap_lines\":N} record per interesting event (Compaction, TodoCreate, TodoUpdate, TodoDelete, GitCommit, GitPush, GitTag, UserMessage). The meta record carries the session-level model when the harness records one. The profile is computed fresh on every call, routed through the columnar read pipeline (live session map + clock-checked per-harness intermediate)."
     )]
     async fn profile_session(
         &self,
         Parameters(params): Parameters<ProfileParams>,
     ) -> Result<CallToolResult, McpError> {
         let adapter = self.adapter()?;
-        let session_id = crate::harness::resolve_session(adapter.as_ref(), &params.session_id)
-            .unwrap_or_default();
-        if session_id.is_empty() {
-            return Ok(CallToolResult::error(vec![ContentBlock::text(
-                "No sessions found".to_string(),
-            )]));
+        match profile_session_via_pipeline(adapter.as_ref(), &params.session_id) {
+            Ok(profile) => Ok(CallToolResult::success(vec![ContentBlock::text(
+                profile_report(self.harness(), &profile),
+            )])),
+            Err(e) => Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
         }
-        let mut profile = match adapter.profile_session_opts(&session_id, params.cache) {
-            Ok(p) => p,
-            Err(e) => return Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
-        };
-        profile.has_tantivy_index = crate::index::index_exists(adapter.as_ref(), &session_id);
-        Ok(CallToolResult::success(vec![ContentBlock::text(
-            profile_report(self.harness(), &profile),
-        )]))
     }
 
     #[tool(
@@ -1077,13 +864,13 @@ impl TotalRecallServer {
             Err(e) => return Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
         };
         let adapter = self.adapter()?;
-        let session_id = crate::harness::resolve_session(adapter.as_ref(), &params.session_id)
-            .unwrap_or_default();
-        if session_id.is_empty() {
-            return Ok(CallToolResult::error(vec![ContentBlock::text(
-                "No sessions found".to_string(),
-            )]));
-        }
+        // Routed through the read pipeline (laws 1-3, 6-7): live session map,
+        // clock-checked per-harness columnar read-through, then the store read.
+        let pipeline = crate::read_pipeline::ReadPipeline::new(adapter.as_ref());
+        let session_id = match pipeline.read_through(&params.session_id) {
+            Ok(through) => through.session_id,
+            Err(e) => return Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
+        };
 
         let messages = match read_window(adapter.as_ref(), &session_id, params.full) {
             Ok(m) => m,
@@ -1125,13 +912,13 @@ impl TotalRecallServer {
             Err(e) => return Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
         };
         let adapter = self.adapter()?;
-        let session_id = crate::harness::resolve_session(adapter.as_ref(), &params.session_id)
-            .unwrap_or_default();
-        if session_id.is_empty() {
-            return Ok(CallToolResult::error(vec![ContentBlock::text(
-                "No sessions found".to_string(),
-            )]));
-        }
+        // Routed through the read pipeline (laws 1-3, 6-7): live session map,
+        // clock-checked per-harness columnar read-through, then the store read.
+        let pipeline = crate::read_pipeline::ReadPipeline::new(adapter.as_ref());
+        let session_id = match pipeline.read_through(&params.session_id) {
+            Ok(through) => through.session_id,
+            Err(e) => return Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
+        };
 
         let user: Vec<crate::RolloutMessage> = match adapter.extract_user_messages(&session_id) {
             Ok(messages) => messages
@@ -1195,13 +982,13 @@ impl TotalRecallServer {
             Err(e) => return Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
         };
         let adapter = self.adapter()?;
-        let session_id = crate::harness::resolve_session(adapter.as_ref(), &params.session_id)
-            .unwrap_or_default();
-        if session_id.is_empty() {
-            return Ok(CallToolResult::error(vec![ContentBlock::text(
-                "No sessions found".to_string(),
-            )]));
-        }
+        // Routed through the read pipeline (laws 1-3, 6-7): live session map,
+        // clock-checked per-harness columnar read-through, then the store read.
+        let pipeline = crate::read_pipeline::ReadPipeline::new(adapter.as_ref());
+        let session_id = match pipeline.read_through(&params.session_id) {
+            Ok(through) => through.session_id,
+            Err(e) => return Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
+        };
 
         let mut entries =
             match adapter.read_session_entries(&session_id, params.full, params.include_injected) {
@@ -1285,8 +1072,7 @@ impl TotalRecallServer {
             Ok(m) => m,
             Err(e) => return Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
         };
-        let status =
-            crate::summary_cache::status(&adapter.shadow_index_root(), &session_id, &messages);
+        let status = crate::summary_cache::status(&adapter.cache_root(), &session_id, &messages);
         Ok(CallToolResult::success(vec![ContentBlock::text(
             cache_status_report("summary_cache", &status),
         )]))
@@ -1442,7 +1228,7 @@ impl TotalRecallServer {
                 "No sessions found".to_string(),
             )]));
         }
-        let root = adapter.shadow_index_root();
+        let root = adapter.cache_root();
         let blocks = crate::summary_cache::read_ledger(&crate::summary_cache::ledger_path(
             &root,
             &session_id,
@@ -2064,7 +1850,6 @@ fn profile_report(harness: &str, profile: &crate::rollout::SessionProfile) -> St
         "first_ts": profile.first_ts,
         "last_ts": profile.last_ts,
         "role_counts": profile.role_counts,
-        "has_tantivy_index": profile.has_tantivy_index,
     });
     if let Some(model) = &profile.model {
         meta["model"] = serde_json::to_value(model).unwrap_or(serde_json::Value::Null);
@@ -2236,6 +2021,22 @@ struct EntryRecord<'a> {
     record: serde_json::Value,
 }
 
+/// The `profile_session` command routed through the read pipeline end-to-end
+/// (GH #89 laws 1-3, 6-7): the session is resolved against the live session
+/// map and its per-harness columnar intermediate is clock-checked, rebuilt
+/// whole when absent/stale and read back off the parquet; the profile itself
+/// is then computed fresh off the store — the on-disk profile cache and its
+/// staleness heuristic are gone, the law-2 clock check is the freshness
+/// regime. Public: the CLI subcommand serves the same profile.
+pub fn profile_session_via_pipeline(
+    adapter: &dyn crate::rollout::RolloutAdapter,
+    session_id: &str,
+) -> Result<crate::rollout::SessionProfile, String> {
+    let pipeline = crate::read_pipeline::ReadPipeline::new(adapter);
+    let through = pipeline.read_through(session_id)?;
+    adapter.profile_session(&through.session_id)
+}
+
 /// The `he_said_she_said_they_did` command routed through the read pipeline
 /// end-to-end (GH #89 laws 1-3, 6-7): the session is resolved against the
 /// live session map and its per-harness columnar intermediate is
@@ -2252,7 +2053,7 @@ pub fn he_said_she_said_they_did_via_pipeline(
     let session_id = through.session_id;
     let messages = adapter.read_session_mmap(&session_id)?;
     let markers = adapter.compaction_markers(&messages);
-    let status = crate::summary_cache::status(&adapter.shadow_index_root(), &session_id, &messages);
+    let status = crate::summary_cache::status(&adapter.cache_root(), &session_id, &messages);
     Ok(he_said_she_said_they_did_report(
         &session_id,
         adapter.name(),
