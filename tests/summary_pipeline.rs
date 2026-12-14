@@ -99,7 +99,7 @@ fn seed_fresh_ledger(root: &Path) {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
-        .as_secs();
+        .as_millis() as u64;
     std::fs::write(
         cache_root(root).join(format!("tr_{SESSION_ID}_summary.meta.json")),
         json!({"written_at": now, "source_max": 0}).to_string(),
@@ -210,7 +210,10 @@ fn cli_summary_cache_drops_a_stale_ledger() {
         stdout.contains("tail: from_id=1"),
         "coverage restarts at id 1: {stdout}"
     );
-    assert!(!ledger(&root).exists(), "the stale ledger file is dropped");
+    assert!(
+        ledger(&root).exists(),
+        "the stale ledger file is KEPT on read (#154)"
+    );
     assert_intermediate(&root);
 }
 

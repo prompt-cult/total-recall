@@ -1246,10 +1246,15 @@ fn unified_vibe_preserves_thinking_qa_todos_and_chunk_freshness() {
     set_age(&old_chunk, 7200);
     set_age(&new_chunk, 3600);
     let adapter = total_recall::VibeAdapter::with_root(&*store);
-    let expected_stamp = (now - Duration::from_secs(3600))
+    // The stamp is the newest payload file's mtime in MILLIS (#142) — read
+    // it back off the file rather than recomputing from a captured `now`
+    // (a 1 ms drift between the two clocks is not a defect).
+    let expected_stamp = std::fs::metadata(&new_chunk)
+        .and_then(|m| m.modified())
+        .unwrap()
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap()
-        .as_secs() as i64;
+        .as_millis() as i64;
     assert_eq!(adapter.payload_stamp(id), Some(expected_stamp));
     let entries = adapter.read_session_entries(id, true, false).unwrap();
     assert!(

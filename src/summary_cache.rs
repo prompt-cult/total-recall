@@ -72,6 +72,10 @@ pub struct CacheStatus {
     pub session_id: String,
     pub blocks: Vec<Block>,
     pub tail: Option<TailInfo>,
+    /// True when the ledger file exists but a row failed to parse. Reads are
+    /// non-destructive (#154): the malformed file is KEPT and this flag
+    /// surfaces it; it is treated as empty, never silently rewritten.
+    pub ledger_corrupt: bool,
 }
 
 /// ISO-8601 timestamps sort lexicographically, so string comparison is a
@@ -110,12 +114,12 @@ struct LedgerMeta {
 /// the ledger's write clock. The write clock is the meta sidecar's
 /// `written_at` when present, else the ledger file's own mtime (the files
 /// carry timestamps, so this is one stat call). A ledger with no rows is
-/// trivially valid. Invalid means absent: the ledger and sidecar are
-/// dropped, not trusted.
+/// trivially valid. The check is PURE — it never deletes: invalid means
+/// absent to READERS; the write path ([`append_block`]) resets the file.
 pub fn ledger_valid(cache_root: &Path, session_id: &str, source_max: u64) -> bool {
     let ledger = ledger_path(cache_root, session_id);
     if !ledger.is_file() {
-        return true; // nothing cached: trivially valid, nothing to drop
+        return true; // nothing cached: trivially valid
     }
     let written_at = read_meta_written_at(cache_root, session_id)
         .or_else(|| {
@@ -123,15 +127,10 @@ pub fn ledger_valid(cache_root: &Path, session_id: &str, source_max: u64) -> boo
                 .and_then(|m| m.modified())
                 .ok()
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_secs())
+                .map(|d| d.as_millis() as u64)
         })
         .unwrap_or(0);
-    if source_max <= written_at {
-        return true;
-    }
-    let _ = std::fs::remove_file(&ledger);
-    let _ = std::fs::remove_file(meta_path(cache_root, session_id));
-    false
+    source_max <= written_at
 }
 
 fn read_meta_written_at(cache_root: &Path, session_id: &str) -> Option<u64> {
@@ -145,7 +144,7 @@ fn write_meta(cache_root: &Path, session_id: &str, source_max: u64) -> std::io::
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
-        .as_secs();
+        .as_millis() as u64;
     let meta = LedgerMeta {
         written_at: now,
         source_max,
@@ -158,13 +157,29 @@ fn write_meta(cache_root: &Path, session_id: &str, source_max: u64) -> std::io::
 }
 
 /// Read the ledger, law-2-checked against the session's source clock. An
-/// invalid (stale) ledger is dropped and reads as empty — coverage restarts
-/// at id 1.
+/// invalid (stale) ledger reads as empty — coverage restarts at id 1 — but
+/// the file is kept; only the write path resets it.
 pub fn read_valid_ledger(cache_root: &Path, session_id: &str, source_max: u64) -> Vec<Block> {
     if !ledger_valid(cache_root, session_id, source_max) {
         return Vec::new();
     }
     read_ledger(&ledger_path(cache_root, session_id))
+}
+
+/// The checked, law-2-gated read behind `status`: blocks plus the corruption
+/// flag.
+pub fn read_valid_ledger_checked(
+    cache_root: &Path,
+    session_id: &str,
+    source_max: u64,
+) -> LedgerRead {
+    if !ledger_valid(cache_root, session_id, source_max) {
+        return LedgerRead {
+            blocks: Vec::new(),
+            corrupt: false,
+        };
+    }
+    read_ledger_checked(&ledger_path(cache_root, session_id))
 }
 
 /// #133: size-bounded chunking of a slice — greedy message ranges whose
@@ -291,24 +306,47 @@ fn parse_row(line: &str) -> Option<Block> {
     })
 }
 
-/// Read the ledger. A missing file is "nothing summarised yet"; a malformed
-/// or short (v0.15.0-era) row invalidates the whole ledger — it is treated
-/// as empty and the file is dropped, because the cache is disposable by
-/// design and a half-understood ledger is a lie. Orphaned part files may
-/// remain and may be clobbered later.
+/// Read the ledger. A missing file is "nothing summarised yet". Reads are
+/// NON-DESTRUCTIVE (#154): a malformed or short (v0.15.0-era) row reads as
+/// empty but the file is KEPT — a read-only path (the he_said report, the
+/// summary_cache tool) must never destroy cache metadata; see
+/// [`read_ledger_checked`], which surfaces the corruption to the caller.
+/// Orphaned part files may remain and may be clobbered later.
 pub fn read_ledger(path: &Path) -> Vec<Block> {
+    read_ledger_checked(path).blocks
+}
+
+/// The checked read: the blocks plus whether the file was present but
+/// unparseable (corrupt). Never deletes anything.
+pub fn read_ledger_checked(path: &Path) -> LedgerRead {
     let Ok(body) = std::fs::read_to_string(path) else {
-        return Vec::new();
+        return LedgerRead {
+            blocks: Vec::new(),
+            corrupt: false,
+        };
     };
     let mut blocks = Vec::new();
     for line in body.lines().filter(|l| !l.trim().is_empty()) {
-        let Some(block) = parse_row(line) else {
-            let _ = std::fs::remove_file(path);
-            return Vec::new();
-        };
-        blocks.push(block);
+        match parse_row(line) {
+            Some(block) => blocks.push(block),
+            None => {
+                return LedgerRead {
+                    blocks: Vec::new(),
+                    corrupt: true,
+                };
+            }
+        }
     }
-    blocks
+    LedgerRead {
+        blocks,
+        corrupt: false,
+    }
+}
+
+/// The result of a checked ledger read.
+pub struct LedgerRead {
+    pub blocks: Vec<Block>,
+    pub corrupt: bool,
 }
 
 /// Append one summarised block covering `from_id..=to_id` (the slice's last
@@ -357,10 +395,20 @@ pub fn append_block(
         clip: crate::prompt::CLIP_POLICY.to_string(),
     };
     use std::io::Write;
+    // The WRITE path may reset an invalid cache: a stale (law-2) or malformed
+    // ledger is delete-then-write here — never on a read path (#154).
+    let ledger_file = ledger_path(cache_root, session_id);
+    if ledger_file.is_file()
+        && (!ledger_valid(cache_root, session_id, source_max)
+            || read_ledger_checked(&ledger_file).corrupt)
+    {
+        let _ = std::fs::remove_file(&ledger_file);
+        let _ = std::fs::remove_file(meta_path(cache_root, session_id));
+    }
     let mut ledger = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(ledger_path(cache_root, session_id))?;
+        .open(&ledger_file)?;
     writeln!(ledger, "{}", row_line(&block))?;
     // The ledger write happens last so a crash mid-way leaves a part file
     // without a ledger row — an orphan, never a lie. The sidecar carries the
@@ -409,7 +457,8 @@ pub fn status(
     messages: &[crate::RolloutMessage],
     source_max: u64,
 ) -> CacheStatus {
-    let blocks = read_valid_ledger(cache_root, session_id, source_max);
+    let checked = read_valid_ledger_checked(cache_root, session_id, source_max);
+    let blocks = checked.blocks;
     let expected = expected_from_id(&blocks);
     let tail = if expected <= messages.len() as u64 {
         let slice = &messages[(expected - 1) as usize..];
@@ -432,6 +481,7 @@ pub fn status(
         session_id: session_id.to_string(),
         blocks,
         tail,
+        ledger_corrupt: checked.corrupt,
     }
 }
 
@@ -601,6 +651,10 @@ async fn summarise_delta_sections(
         .collect();
     let ranges = chunk_ranges(&tokens, CHUNK_TARGET_TOKENS, CHUNK_OVERLAP_MESSAGES);
 
+    // #143: the centralized key guard runs BEFORE provider construction on
+    // every summary path — unknown name, uncompiled vendor, and
+    // missing/EMPTY key all fail here with the setup text, never mid-flow.
+    crate::mercury::check_provider_key(requested_provider)?;
     let provider = crate::provider_for(requested_provider).map_err(|e| format!("{e:#}"))?;
     let calls: Vec<(String, String)> = ranges
         .iter()
@@ -615,7 +669,7 @@ async fn summarise_delta_sections(
     let summaries = provider
         .compact_batch_pairs(calls)
         .await
-        .map_err(|e| format!("Mercury API error: {e:#}"))?;
+        .map_err(|e| format!("{} API error: {e:#}", provider.vendor()))?;
 
     // One part file + one append-only ledger row per chunk, each row carrying
     // the prompt figures actually sent for that chunk.
@@ -777,7 +831,8 @@ mod tests {
         assert_eq!(sections[1].text, "delta summary");
         assert_eq!(b2.part_file.file_name().unwrap(), "part_003_003.md");
 
-        // One malformed row poisons the file it sits in.
+        // One malformed row reads as empty, and the read is NON-DESTRUCTIVE
+        // (#154): the file is kept and the corruption is surfaced.
         use std::io::Write;
         let mut f = std::fs::OpenOptions::new()
             .append(true)
@@ -785,8 +840,26 @@ mod tests {
             .unwrap();
         writeln!(f, "old,format,row").unwrap();
         drop(f);
-        assert!(read_ledger(&path).is_empty(), "a malformed row empties it");
-        assert!(!path.exists(), "the invalid ledger file is dropped");
+        assert!(
+            read_ledger(&path).is_empty(),
+            "a malformed row reads as empty"
+        );
+        assert!(
+            path.exists(),
+            "the malformed ledger file is KEPT on read (#154)"
+        );
+        let checked = read_ledger_checked(&path);
+        assert!(checked.corrupt, "corruption is surfaced to the caller");
+        assert!(checked.blocks.is_empty());
+        // The write path resets it: a fresh append replaces the bad file.
+        let msgs3 = vec![msg(Some("2026-10-18T13:00:00Z"), "ccc")];
+        append_block(&dir, "ses_x", 100, 4, &msgs3, "after reset", None).unwrap();
+        let back = read_ledger_checked(&path);
+        assert!(
+            !back.corrupt && back.blocks.len() == 1,
+            "the write path resets a malformed ledger: {:?}",
+            back.blocks
+        );
     }
 
     /// #134: a block row carries the prompt actually sent (bytes + est
@@ -859,7 +932,7 @@ mod tests {
         assert!(st.tail.is_none());
 
         // Move the write clock behind the source clock: invalid means absent
-        // — the ledger and its meta are dropped, coverage restarts at 1.
+        // to READERS — files are kept (reads are non-destructive, #154).
         std::fs::write(
             meta_path(&dir, "ses_x"),
             serde_json::json!({"written_at": 50u64, "source_max": 100u64}).to_string(),
@@ -867,10 +940,9 @@ mod tests {
         .unwrap();
         assert!(!ledger_valid(&dir, "ses_x", 100), "stale ledger is invalid");
         assert!(
-            !ledger_path(&dir, "ses_x").exists(),
-            "stale ledger is dropped"
+            ledger_path(&dir, "ses_x").exists(),
+            "the stale ledger file is KEPT on read (#154)"
         );
-        assert!(!meta_path(&dir, "ses_x").exists(), "stale meta is dropped");
         let st = status(&dir, "ses_x", &msgs, 100);
         assert!(st.blocks.is_empty(), "{st:?}");
         assert_eq!(st.tail.unwrap().from_id, 1, "coverage restarts at 1");

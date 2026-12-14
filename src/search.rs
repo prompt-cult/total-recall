@@ -29,10 +29,14 @@ pub struct Hit {
 }
 
 /// The structured search outcome behind the `search` tool: relevance-ordered
-/// hits plus the counts the record stream's meta record carries.
+/// hits plus the counts the header carries. `sessions_selected` is how many
+/// the selector matched; `sessions_searched` counts only sessions actually
+/// read and scanned (#141) — the rest are named with their error in
+/// `unreadable`, never silently counted as searched.
 #[derive(Debug)]
 pub struct SearchOutcome {
     pub query: String,
+    pub sessions_selected: usize,
     pub sessions_searched: usize,
     pub sessions_with_hits: usize,
     pub unmatched: Vec<String>,
@@ -144,6 +148,7 @@ pub fn search(
     let mut hits: Vec<Hit> = Vec::new();
     let mut unreadable: Vec<String> = Vec::new();
     let mut sessions_with_hits = 0usize;
+    let mut sessions_searched = 0usize;
 
     for summary in &selected {
         // Laws 1/2/6-7: the read-through — live map, clock check, fresh
@@ -162,6 +167,8 @@ pub fn search(
                 continue;
             }
         };
+        // Counted only once the session actually read and scanned (#141).
+        sessions_searched += 1;
 
         let mut session_hits: Vec<Hit> = Vec::new();
         for m in &messages {
@@ -210,7 +217,8 @@ pub fn search(
 
     Ok(SearchOutcome {
         query: query.to_string(),
-        sessions_searched: selected.len(),
+        sessions_selected: selected.len(),
+        sessions_searched,
         sessions_with_hits,
         unmatched,
         unreadable,

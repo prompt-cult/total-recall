@@ -329,7 +329,13 @@ async fn main() -> Result<()> {
         } => Some((message.clone(), *max_tokens, system.clone())),
         _ => None,
     } {
+        // #138: the CLI bound matches the MCP bound exactly (1..=32000) —
+        // 0 must not reach the provider.
         let max_tokens = match max_tokens {
+            Some(0) => {
+                eprintln!("error: max_tokens 0 is out of range — pass 1 to 32000");
+                std::process::exit(2);
+            }
             Some(n) if n > 32000 => {
                 eprintln!("error: max_tokens {n} exceeds the 32000 ceiling");
                 std::process::exit(2);
@@ -859,8 +865,10 @@ async fn main() -> Result<()> {
                 Ok(outcome) => {
                     let mut out = format!("# search — query: {}\n", outcome.query);
                     let mut header = format!(
-                        "{} sessions searched, {} with hits",
-                        outcome.sessions_searched, outcome.sessions_with_hits
+                        "{} selected, {} searched, {} with hits",
+                        outcome.sessions_selected,
+                        outcome.sessions_searched,
+                        outcome.sessions_with_hits
                     );
                     if !outcome.unmatched.is_empty() {
                         header += &format!(

@@ -101,8 +101,11 @@ pub fn render_listing(
 /// `search`: bullet hits, relevance-ordered, with the scope summary on top.
 pub fn render_search(outcome: &SearchOutcome) -> String {
     let mut out = format!(
-        "# search — query: {:?} — {} sessions searched, {} with hits\n",
-        outcome.query, outcome.sessions_searched, outcome.sessions_with_hits
+        "# search — query: {:?} — {} selected, {} searched, {} with hits\n",
+        outcome.query,
+        outcome.sessions_selected,
+        outcome.sessions_searched,
+        outcome.sessions_with_hits
     );
     if !outcome.unmatched.is_empty() {
         out.push_str(&format!(
@@ -308,6 +311,9 @@ pub fn render_cache_status(tool: &str, status: &CacheStatus) -> String {
         status.session_id,
         crate::prompt::CLIP_POLICY_HUMAN
     );
+    if status.ledger_corrupt {
+        out.push_str("# note: the summary ledger is malformed and was read as empty; the file is kept for inspection (#154)\n");
+    }
     out.push_str("blocks:\n");
     for (i, b) in status.blocks.iter().enumerate() {
         let part_bytes = std::fs::metadata(&b.part_file)
@@ -409,6 +415,7 @@ pub fn render_harness(harness: &str) -> String {
 pub fn render_hit(hit: &Hit) -> String {
     render_search(&SearchOutcome {
         query: String::new(),
+        sessions_selected: 0,
         sessions_searched: 0,
         sessions_with_hits: 0,
         unmatched: vec![],

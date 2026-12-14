@@ -25,13 +25,7 @@ fn err(input: &str) -> SidUriError {
 /// the tool emits is the string the parser accepts, byte for byte.
 #[test]
 fn emit_produces_the_canonical_grammar() {
-    let whole = SidUri::new("ses_e250a3909ffekzYjYwDspRzqJn").unwrap();
-    assert_eq!(
-        whole.format(),
-        "sid://ses_e250a3909ffekzYjYwDspRzqJn",
-        "whole-session emit renders the bare authority form"
-    );
-
+    // The grammar has exactly one shape: sid://<session>?record=<record>.
     let record = SidUri::with_record("ses_fixture0001aaaa", "part2").unwrap();
     assert_eq!(
         record.format(),
@@ -40,20 +34,21 @@ fn emit_produces_the_canonical_grammar() {
     );
 
     // Every emitted pointer parses back to itself: emit -> parse is identity.
-    for uri in [whole, record] {
-        assert_eq!(
-            parse(&uri.format()),
-            Ok(uri),
-            "emitted pointer must round-trip"
-        );
-    }
+    assert_eq!(
+        parse(&record.format()),
+        Ok(record),
+        "emitted pointer must round-trip"
+    );
 }
 
 /// The emit side enforces the same rules as the parse side: one validator
 /// behind both, so an emitted pointer can never fail its own round-trip.
 #[test]
 fn emit_rejects_what_parse_rejects() {
-    assert_eq!(SidUri::new(""), Err(SidUriError::MissingSession));
+    assert_eq!(
+        SidUri::with_record("", "r1"),
+        Err(SidUriError::MissingSession)
+    );
     assert_eq!(
         SidUri::with_record("ses_x", ""),
         Err(SidUriError::EmptyRecord)
@@ -94,23 +89,21 @@ fn valid_pointers_parse() {
             "ses_e250a3909ffekzYjYwDspRzqJn",
             Some("7"),
         ),
-        (
-            "sid://ses_e250a3909ffekzYjYwDspRzqJn",
-            "ses_e250a3909ffekzYjYwDspRzqJn",
-            None,
-        ),
         ("sid://0?record=0", "0", Some("0")),
         ("sid://a-b_c.d?record=1", "a-b_c.d", Some("1")),
         ("sid://X?record=zz", "X", Some("zz")),
         ("sid://foo?record=001", "foo", Some("001")),
         ("sid://foo?record=1x", "foo", Some("1x")),
         ("sid://foo?record=1-2", "foo", Some("1-2")),
-        ("sid://foo", "foo", None),
     ];
     for (input, session, record) in cases {
         let uri = ok(input);
         assert_eq!(uri.session(), *session, "session mismatch for {input:?}");
-        assert_eq!(uri.record(), *record, "record mismatch for {input:?}");
+        assert_eq!(
+            uri.record(),
+            record.unwrap_or(""),
+            "record mismatch for {input:?}"
+        );
     }
 }
 
@@ -200,12 +193,14 @@ fn format_round_trips() {
     let valid: &[&str] = &[
         "sid://abc?record=42",
         "sid://ses_e250a3909ffekzYjYwDspRzqJn?record=7",
-        "sid://ses_e250a3909ffekzYjYwDspRzqJn",
         "sid://0?record=0",
         "sid://a-b_c.d?record=1",
         "sid://foo?record=1x",
-        "sid://foo",
     ];
+    // Session-only pointers are rejected: record= is mandatory.
+    for input in ["sid://foo", "sid://ses_e250a3909ffekzYjYwDspRzqJn"] {
+        assert_eq!(err(input), SidUriError::MissingRecord, "{input}");
+    }
     for input in valid {
         let uri = ok(input);
         assert_eq!(uri.format(), *input, "format mismatch for {input:?}");
@@ -229,11 +224,12 @@ fn input_length_is_bounded() {
     assert_eq!(over_cap.len(), MAX_SID_URI_BYTES + 1);
     assert_eq!(err(&over_cap), SidUriError::TooLong);
 
-    // Query-less form at the cap.
+    // A query-less form at the cap is rejected for the missing record, not
+    // for length — the length check fires first only past the cap.
     let session_only_len = MAX_SID_URI_BYTES - "sid://".len();
     let at_cap_no_query = format!("sid://{}", "a".repeat(session_only_len));
     assert_eq!(at_cap_no_query.len(), MAX_SID_URI_BYTES);
-    assert!(parse(&at_cap_no_query).is_ok());
+    assert_eq!(err(&at_cap_no_query), SidUriError::MissingRecord);
 
     let over_cap_no_query = format!("sid://{}", "a".repeat(session_only_len + 1));
     assert_eq!(err(&over_cap_no_query), SidUriError::TooLong);
@@ -287,11 +283,22 @@ fn pseudo_fuzz_composed_strings_is_total() {
                 s.push(FUZZ_POOL[idx]);
             }
             if rnd(&mut state).is_multiple_of(2) {
-                s.push('?');
-                let q_len = (rnd(&mut state) % 12) as usize;
-                for _ in 0..q_len {
-                    let idx = (rnd(&mut state) as usize) % FUZZ_POOL.len();
-                    s.push(FUZZ_POOL[idx]);
+                // Half the queries are a well-formed record parameter, half
+                // hostile noise from the pool.
+                if rnd(&mut state).is_multiple_of(2) {
+                    s.push_str("?record=");
+                    let r_len = 1 + (rnd(&mut state) % 8) as usize;
+                    for _ in 0..r_len {
+                        let idx = (rnd(&mut state) as usize) % 12; // alnum prefix of the pool
+                        s.push(FUZZ_POOL[idx]);
+                    }
+                } else {
+                    s.push('?');
+                    let q_len = (rnd(&mut state) % 12) as usize;
+                    for _ in 0..q_len {
+                        let idx = (rnd(&mut state) as usize) % FUZZ_POOL.len();
+                        s.push(FUZZ_POOL[idx]);
+                    }
                 }
             }
         } else {
@@ -326,7 +333,7 @@ fn pseudo_fuzz_template_mutations_is_total() {
     let seeds: &[&str] = &[
         "sid://abc?record=42",
         "sid://ses_e250a3909ffekzYjYwDspRzqJn?record=7",
-        "sid://foo",
+        "sid://foo?record=1",
         "sid://a-b_c.d?record=1",
         "sid://0?record=0",
     ];

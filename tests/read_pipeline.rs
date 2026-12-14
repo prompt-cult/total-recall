@@ -140,7 +140,7 @@ fn law1_the_session_map_is_read_live_on_every_call() {
         older
             .duration_since(SystemTime::UNIX_EPOCH)
             .unwrap()
-            .as_secs(),
+            .as_millis() as u64,
         "the live map reflects the store's new mtime on the very next call: {stamp_before} -> {}",
         second[0].source_mtime
     );
@@ -318,7 +318,7 @@ fn law3_a_clip_carries_a_sid_pointer_that_resolves_to_the_exact_record() {
     // the adapter to the EXACT record (identity, not just success).
     let parsed = parse_pointer(pointer).expect("emitted pointer parses");
     assert_eq!(parsed.session(), "mock");
-    assert_eq!(parsed.record(), Some("2"));
+    assert_eq!(parsed.record(), "2");
     let resolved = adapter
         .resolve_pointer(&parsed)
         .expect("pointer resolves against the fixture store");
@@ -404,5 +404,46 @@ fn proof_slice_he_said_runs_end_to_end_through_the_pipeline() {
     assert_eq!(
         did_total, expected_did,
         "they_did+boundary vs ground truth: {report}"
+    );
+}
+
+/// #142: the law-2 clock is millisecond-resolution — an edit landing in the
+/// SAME second as the intermediate's write but one millisecond later must
+/// still invalidate (second-resolution stamps read such edits as fresh).
+#[test]
+fn same_second_later_millisecond_edit_invalidates_the_intermediate() {
+    let (_dir, path, adapter) = fixture();
+    let pipeline = total_recall::read_pipeline::ReadPipeline::new(&adapter);
+    let first = pipeline
+        .read_through("")
+        .expect("first read-through builds");
+    assert!(first.rebuilt);
+    let second = pipeline.read_through("").expect("fresh reuse");
+    assert!(
+        !second.rebuilt,
+        "an untouched source reuses the intermediate"
+    );
+
+    // Rewrite the payload within the SAME second as the write, one ms later.
+    let written_ms = std::fs::metadata(first.artifact.with_extension("meta.json"))
+        .and_then(|m| m.modified())
+        .unwrap()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    let same_second =
+        std::time::UNIX_EPOCH + std::time::Duration::from_millis(written_ms as u64 + 1);
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(same_second)
+        .unwrap();
+    let third = pipeline
+        .read_through("")
+        .expect("read-through after the edit");
+    assert!(
+        third.rebuilt,
+        "a same-second-but-later-millisecond source stamp must invalidate (#142)"
     );
 }

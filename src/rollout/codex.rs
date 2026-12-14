@@ -744,7 +744,7 @@ impl RolloutAdapter for CodexAdapter {
         std::fs::metadata(path)
             .and_then(|meta| meta.modified())
             .ok()
-            .and_then(super::system_time_secs)
+            .and_then(super::system_time_millis)
     }
 
     fn resolve_location(&self, session_id: &str) -> ReadResult<(String, PathBuf)> {

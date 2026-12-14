@@ -834,7 +834,7 @@ impl RolloutAdapter for VibeAdapter {
                     .ok()
             })
         };
-        stamp.and_then(super::system_time_secs)
+        stamp.and_then(super::system_time_millis)
     }
 
     fn resolve_location(&self, session_id: &str) -> ReadResult<(String, PathBuf)> {

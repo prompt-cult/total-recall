@@ -545,6 +545,13 @@ fn init(
     );
 }
 
+// Used by the vendor-free and both vendor-matrix call tests (#138: the
+// matrix tests must not assume Mercury is the default).
+#[cfg(any(
+    feature = "mercury",
+    feature = "mistral",
+    not(any(feature = "mercury", feature = "mistral"))
+))]
 fn call_tool(
     reader: &mut std::io::BufReader<std::process::ChildStdout>,
     stdin: &mut std::process::ChildStdin,
@@ -688,6 +695,27 @@ fn vendor_free_direct_mcp_call_reports_the_build() {
     assert!(
         resp.pointer("/result/isError") == Some(&serde_json::Value::Bool(true)),
         "a direct call to a hidden tool must still be a tool error, not a protocol error: {text}"
+    );
+}
+
+#[cfg(feature = "mistral")]
+#[test]
+fn mistral_build_direct_mcp_call_reports_the_missing_mistral_key() {
+    let root = scratch("mcp_key_mistral");
+    make_session(&root);
+    let (mut child, mut reader, mut stdin, cwd) = spawn_mcp(&root);
+    init(&mut reader, &mut stdin);
+
+    let resp = call_tool(&mut reader, &mut stdin, 2, "prior_period_summary");
+    reap_mcp(&mut child, &cwd);
+    let text = serde_json::to_string(&resp).unwrap();
+    assert!(
+        text.contains("MISTRAL_API_KEY"),
+        "a mistral-only build must name the Mistral key, not Mercury's: {text}"
+    );
+    assert!(
+        !text.contains("INCEPTION_API_KEY"),
+        "the error must not label the provider that is not in this build: {text}"
     );
 }
 

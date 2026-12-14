@@ -5,8 +5,9 @@
 //!   harness store for its live session map on EVERY call — no session list is
 //!   ever cached by this module.
 //! * **Law 2 (clock check):** an intermediate is valid iff the session's
-//!   source clock (`source_max`, the store's last-modified stamp) is `<=` the
-//!   intermediate's `written_at` ([`IntermediateClock::is_valid`]). Invalid
+//!   source clock (`source_max`, the store's last-modified stamp in
+//!   MILLISECONDS) is `<=` the intermediate's `written_at` (also millis)
+//!   ([`IntermediateClock::is_valid`]). Invalid
 //!   means absent: the rebuild is a whole-file delete-then-write at a
 //!   deterministic address (same session id ⇒ same artifact path), published
 //!   atomically (temp file + rename), so a rebuild lands exactly on its
@@ -46,8 +47,8 @@ use crate::sid_uri::{SidUri, SidUriError};
 static TMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// One row of the live session map (law 1): the session's canonical id and its
-/// source clock — the session's last-modification time in seconds since the
-/// Unix epoch (file mtime, or the max timestamp in the database).
+/// source clock — the session's last-modification time in MILLISECONDS since
+/// the Unix epoch (file mtime, or the max timestamp in the database).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LiveSession {
     pub id: String,
@@ -64,8 +65,8 @@ impl LiveSession {
 }
 
 /// The law-2 clock pair of one intermediate: the source's maximum
-/// last-modified time and the intermediate's own write time, both seconds
-/// since the Unix epoch.
+/// last-modified time and the intermediate's own write time, both
+/// MILLISECONDS since the Unix epoch (#142: sub-second edits invalidate).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct IntermediateClock {
     pub source_max: u64,
@@ -283,7 +284,7 @@ impl ColumnarStore {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
-            .as_secs();
+            .as_millis() as u64;
         fs::write(
             &tmp_meta,
             serde_json::to_vec(&ArtifactMeta {

@@ -154,7 +154,7 @@ fn cli_search_finds_hits_with_no_index_and_materializes_the_intermediate() {
     assert!(output.status.success(), "{output:?}");
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        stdout.contains("1 sessions searched, 1 with hits"),
+        stdout.contains("1 selected, 1 searched, 1 with hits"),
         "{stdout}"
     );
     assert!(stdout.contains("contractprobe"), "{stdout}");
@@ -405,7 +405,7 @@ fn mcp_search_returns_the_hit_record_array_and_retires_the_index_tools() {
     let header = common::text::header(&text);
     assert!(header.contains("# search — query:"), "{header}");
     assert!(
-        header.contains("1 sessions searched, 1 with hits"),
+        header.contains("1 selected, 1 searched, 1 with hits"),
         "{header}"
     );
     assert!(
@@ -438,4 +438,55 @@ fn mcp_search_returns_the_hit_record_array_and_retires_the_index_tools() {
     let (err, text) = mcp.call("search", json!({"query":"  "}));
     assert!(err, "an empty query must be a tool error: {text}");
     assert!(text.contains("non-empty"), "{text}");
+}
+
+/// #141: a selected session whose payload cannot be read is named in
+/// `unreadable` with its error and is NOT counted as searched — the header
+/// distinguishes selected from actually searched.
+#[test]
+fn search_names_unreadable_sessions_and_does_not_count_them_as_searched() {
+    let root = common::scratch::scratch("search_unreadable");
+    let _path = payload(&root, "searchable probe content");
+    // A second session whose payload is a directory (EISDIR on read).
+    let broken_dir = session_dir(&root)
+        .parent()
+        .unwrap()
+        .join("session_20261211_130000_broken01");
+    std::fs::create_dir_all(broken_dir.join("messages.jsonl")).unwrap();
+    std::fs::write(
+        broken_dir.join("meta.json"),
+        serde_json::json!({"title":"broken","start_time":"2026-12-11T13:00:00Z","end_time":"2026-12-11T13:00:00Z"}).to_string(),
+    )
+    .unwrap();
+
+    let adapter = adapter(&root);
+    let outcome = total_recall::search::search(&adapter, &[], "probe", 0, None).unwrap();
+    assert_eq!(
+        outcome.sessions_selected, 2,
+        "{:?}",
+        outcome.sessions_selected
+    );
+    assert_eq!(
+        outcome.sessions_searched, 1,
+        "the unreadable session is not counted as searched"
+    );
+    assert_eq!(outcome.unreadable.len(), 1, "{:?}", outcome.unreadable);
+    assert!(
+        outcome.unreadable[0].contains("broken01"),
+        "the unreadable session id is named with its error: {:?}",
+        outcome.unreadable
+    );
+    assert!(
+        outcome.hits.iter().any(|h| h.fragment.contains("probe")),
+        "{:?}",
+        outcome.hits
+    );
+
+    // The text header states selected vs searched distinctly.
+    let text = total_recall::output::render_search(&outcome);
+    assert!(text.contains("2 selected, 1 searched"), "{text}");
+    assert!(
+        text.contains("# unreadable: ") && text.contains("broken01"),
+        "{text}"
+    );
 }

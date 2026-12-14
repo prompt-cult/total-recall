@@ -23,12 +23,7 @@ Licensing and provenance: see [LICENCE.md](LICENCE.md) in this folder.
 
 ## Derived forms (elsewhere in the repo)
 
-- Site banner: the docs site draws `icon.svg` beside the "total-recall"
-  wordmark; under the dark themes the banner is colour-inverted, the same
-  trick `git-veil`'s `docs/site.css` ships.
-- Favicon: `docs/src/favicon.svg` + `favicon.png` (mdBook serves them from
-  the source root).
-- Installer: the windows build packs a multi-size `.ico` (256/48/32/16)
-  from a simplified small-form edit of `icon.svg` — interior detail thins
-  out at 16 px, so the small form drops the chip pins and thickens the
-  outline.
+- Favicon: `docs/src/favicon.svg` + `docs/src/favicon.png` (mdBook serves
+  them from the source root). These are the only shipped derivatives —
+  there is no site banner `icon.svg` and no Windows `.ico` installer
+  artifact in this repo; do not document ones that are absent.

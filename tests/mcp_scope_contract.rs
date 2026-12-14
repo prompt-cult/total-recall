@@ -261,7 +261,10 @@ fn search_returns_the_text_hit_bullets() {
     assert!(!err, "the natural search call succeeds: {text}");
     let header = common::text::header(&text);
     assert!(header.starts_with("# search — query:"), "{header}");
-    assert!(header.contains("sessions searched"), "{header}");
+    assert!(
+        header.contains("selected") && header.contains("searched"),
+        "{header}"
+    );
     assert!(header.contains("with hits"), "{header}");
     let hits = common::text::bullets(&text);
     assert!(!hits.is_empty(), "hits are bullets: {text}");

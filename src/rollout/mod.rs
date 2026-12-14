@@ -1076,9 +1076,9 @@ pub trait RolloutAdapter: Send + Sync {
             .collect()
     }
 
-    /// Law 2 — the clock check: the per-session last-touched stamp, seconds
-    /// since Unix epoch, for validating intermediates against time. Unknown
-    /// ⇒ treated as absent (`None`).
+    /// Law 2 — the clock check: the per-session last-touched stamp,
+    /// MILLISECONDS since Unix epoch (sub-second resolution, so a same-second
+    /// edit still invalidates — #142). Unknown ⇒ treated as absent (`None`).
     fn payload_stamp(&self, _session_id: &str) -> Option<i64> {
         None
     }
@@ -1293,11 +1293,19 @@ fn map_entry_from_summary(summary: SessionSummary) -> MapEntry {
     }
 }
 
-/// A [`std::time::SystemTime`] as seconds since Unix epoch.
+/// A [`std::time::SystemTime`] as seconds since Unix epoch (display fields).
 fn system_time_secs(t: std::time::SystemTime) -> Option<i64> {
     t.duration_since(std::time::SystemTime::UNIX_EPOCH)
         .ok()
         .map(|d| d.as_secs() as i64)
+}
+
+/// A [`std::time::SystemTime`] as MILLISECONDS since Unix epoch — the law-2
+/// clock resolution (#142: same-second edits must still invalidate).
+fn system_time_millis(t: std::time::SystemTime) -> Option<i64> {
+    t.duration_since(std::time::SystemTime::UNIX_EPOCH)
+        .ok()
+        .map(|d| d.as_millis() as i64)
 }
 
 /// Seconds since Unix epoch for a timestamp string: a bare integer-seconds

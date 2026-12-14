@@ -611,23 +611,36 @@ fn capped_text(
 
 #[tool_router(router = tool_router_all)]
 impl TotalRecallServer {
-    /// The lossy, key-bearing tools. They stay out of `tools/list` until the
-    /// build has at least one vendor AND that vendor's key is configured, so
-    /// an agent's default tool surface is the lossless log-mining one.
-    const SUMMARY_LLM_TOOLS: &'static [&'static str] = &[
-        "summarise_from",
-        "prior_period_summary",
-        "chat_with_summary_llm",
-    ];
+    /// The lossy, key-bearing tools, split by how they pick a provider (#139):
+    /// `summarise_from`/`prior_period_summary` use the compiled-in DEFAULT
+    /// provider, so they need THAT vendor's key; `chat_with_summary_llm` takes
+    /// a `provider` argument, so it is discoverable when ANY compiled vendor's
+    /// key is configured. Discovery is provider-aware: with both vendors
+    /// compiled and only MISTRAL_API_KEY set, chat is listed (provider:
+    /// "mistral") while the default-only summary tools stay hidden.
+    const DEFAULT_ONLY_LLM_TOOLS: &'static [&'static str] =
+        &["summarise_from", "prior_period_summary"];
+    const PROVIDER_SELECTABLE_LLM_TOOLS: &'static [&'static str] = &["chat_with_summary_llm"];
 
-    fn summary_llm_enabled() -> bool {
+    fn default_vendor_key_ok() -> bool {
         crate::mercury::check_provider_key(None).is_ok()
+    }
+
+    fn any_vendor_key_ok() -> bool {
+        crate::mercury::VENDORS
+            .iter()
+            .any(|v| crate::mercury::check_provider_key(Some(v)).is_ok())
     }
 
     fn tool_router() -> rmcp::handler::server::router::tool::ToolRouter<Self> {
         let mut router = Self::tool_router_all();
-        if !Self::summary_llm_enabled() {
-            for name in Self::SUMMARY_LLM_TOOLS {
+        if !Self::default_vendor_key_ok() {
+            for name in Self::DEFAULT_ONLY_LLM_TOOLS {
+                router.disable_route(*name);
+            }
+        }
+        if !Self::any_vendor_key_ok() {
+            for name in Self::PROVIDER_SELECTABLE_LLM_TOOLS {
                 router.disable_route(*name);
             }
         }
@@ -1489,7 +1502,9 @@ impl TotalRecallServer {
         let total_time = t0.elapsed();
 
         let [state_summary, goals_summary] = batch_results
-            .map_err(|e| McpError::internal_error(format!("Mercury API error: {e:#}"), None))?
+            .map_err(|e| {
+                McpError::internal_error(format!("{} API error: {e:#}", provider.vendor()), None)
+            })?
             .try_into()
             .expect("compact_batch_pairs returns one result per call");
 

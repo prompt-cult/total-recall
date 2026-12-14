@@ -20,8 +20,8 @@ fn test_data_path() -> String {
 }
 
 /// The mock's first message timestamp is `2026-09-10T10:00:00Z` — 1,789,034,400
-/// seconds after the Unix epoch (verified against the civil-days calendar).
-const FIRST_MSG_EPOCH_SECS: i64 = 1_789_034_400;
+/// milliseconds after the Unix epoch (law-2 clock resolution, #142).
+const FIRST_MSG_EPOCH_MILLIS: i64 = 1_789_034_400_000;
 
 /// A test-local wrapper that delegates everything to [`MockAdapter`] and
 /// overrides the two law-2 seams: `payload_stamp` reports a known stamp for
@@ -89,7 +89,7 @@ impl RolloutAdapter for StampAndLocationAdapter {
 
     fn payload_stamp(&self, session_id: &str) -> Option<i64> {
         match session_id {
-            "mock" | "test" => Some(FIRST_MSG_EPOCH_SECS),
+            "mock" | "test" => Some(FIRST_MSG_EPOCH_MILLIS),
             _ => None,
         }
     }
@@ -205,7 +205,7 @@ fn payload_stamp_unknown_session_is_absent() {
 #[test]
 fn payload_stamp_known_vs_unknown() {
     let adapter = StampAndLocationAdapter::new(test_data_path());
-    assert_eq!(adapter.payload_stamp("test"), Some(FIRST_MSG_EPOCH_SECS));
+    assert_eq!(adapter.payload_stamp("test"), Some(FIRST_MSG_EPOCH_MILLIS));
     assert_eq!(adapter.payload_stamp("nope"), None);
 }
 
@@ -267,7 +267,9 @@ fn record_stream_record_keys_are_stable() {
         );
     }
 
-    assert_eq!(first[0].ts, Some(FIRST_MSG_EPOCH_SECS));
+    // RecordRef.ts is the message timestamp in SECONDS (a different clock
+    // from the law-2 payload stamp, which is millis).
+    assert_eq!(first[0].ts, Some(1_789_034_400));
 }
 
 /// `intermediate_root` mirrors the `cache_root` pattern: a sibling of the

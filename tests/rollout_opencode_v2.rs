@@ -428,3 +428,55 @@ fn v2_qa_pairs_parse_question_tool() {
     assert_eq!(pairs[0].header.as_deref(), Some("Plan"));
     assert_eq!(pairs[0].options.len(), 2);
 }
+
+/// #151: on a v2-only store the record keys are `session_message` row ids and
+/// every emitted `sid://` pointer resolves through `resolve_pointer` to the
+/// exact source row — emit -> parse -> resolve -> identity, not just success.
+#[test]
+fn v2_pointer_resolution_targets_session_message_not_the_legacy_part_table() {
+    use total_recall::RolloutAdapter;
+    use total_recall::sid_uri::{SidUri, parse};
+
+    let (_r, ad) = v2_fixture("ocv2_pointer");
+    let stream = ad.record_stream(V2_SESSION).expect("v2 record stream");
+    assert!(!stream.is_empty());
+    assert!(
+        stream.iter().all(|r| r.record_key.starts_with("smo_")),
+        "v2 record keys are session_message row ids: {:?}",
+        stream.iter().map(|r| &r.record_key).collect::<Vec<_>>()
+    );
+
+    // Emit -> parse -> resolve -> identity for every record in the stream.
+    for rec in &stream {
+        let emitted = SidUri::with_record(V2_SESSION, &rec.record_key)
+            .expect("emit")
+            .format();
+        let pointer = parse(&emitted).expect("parse");
+        let resolved = ad
+            .resolve_pointer(&pointer)
+            .unwrap_or_else(|e| panic!("v2 pointer {emitted} must resolve: {e}"));
+        assert_eq!(resolved.session_id, V2_SESSION);
+        assert_eq!(resolved.record_id, rec.record_key, "identity: {emitted}");
+        // The resolved data IS the session_message row's data JSON.
+        let conn = rusqlite::Connection::open(_r.join("opencode.db")).unwrap();
+        let data_json: String = conn
+            .query_row(
+                "SELECT data FROM session_message WHERE id = ?1",
+                [&rec.record_key],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let expected: serde_json::Value = serde_json::from_str(&data_json).unwrap();
+        assert_eq!(
+            resolved.data, expected,
+            "the fetched record IS the row: {emitted}"
+        );
+    }
+
+    // A legacy-table key must NOT resolve on a v2 store.
+    let bogus = parse("sid://ses_e7ad8c698ffeh3kWIl6wrgGpVS20?record=part2").unwrap();
+    assert!(
+        ad.resolve_pointer(&bogus).is_err(),
+        "legacy part key is absent in a v2 store"
+    );
+}

@@ -89,15 +89,22 @@ impl OpenCodeAdapter {
         &self,
         pointer: &crate::sid_uri::SidUri,
     ) -> ReadResult<ResolvedRecord> {
-        let record_id = pointer
-            .record()
-            .ok_or_else(|| "sid pointer must name a record for OpenCode resolution".to_string())?;
+        let record_id = pointer.record();
         let conn = self.connect()?;
+        // #151: the record key is layout-native — a `part` row id in a legacy
+        // store, a `session_message` row id in a 2.2+ store (parts are inlined
+        // in that row's data JSON). Resolve against the layout the store
+        // actually carries, never hardcoded to the legacy part table.
+        let table = match store_layout(&conn) {
+            StoreLayout::Legacy => "part",
+            StoreLayout::V2 => "session_message",
+        };
+        let sql = format!(
+            "SELECT session_id, id, data FROM {table}
+             WHERE session_id = ?1 AND id = ?2 LIMIT 1"
+        );
         let mut stmt = conn
-            .prepare(
-                "SELECT session_id, id, data FROM part
-                 WHERE session_id = ?1 AND id = ?2 LIMIT 1",
-            )
+            .prepare(&sql)
             .map_err(|e| format!("cannot prepare pointer resolver: {e}"))?;
         stmt.query_row(rusqlite::params![pointer.session(), record_id], |row| {
             let session_id = row.get(0)?;
@@ -118,7 +125,7 @@ impl OpenCodeAdapter {
         })
         .map_err(|e| {
             format!(
-                "no opencode part '{}' in session '{}': {e}",
+                "no opencode record '{}' in session '{}': {e}",
                 record_id,
                 pointer.session()
             )
@@ -686,7 +693,7 @@ impl RolloutAdapter for OpenCodeAdapter {
     fn payload_stamp(&self, session_id: &str) -> Option<i64> {
         let conn = self.connect().ok()?;
         let full_id = self.resolve_session_id(&conn, session_id)?;
-        session_time_updated(&conn, &full_id).map(|ms| ms.div_euclid(1000))
+        session_time_updated(&conn, &full_id)
     }
 
     /// Law 1, native: the live session map straight off the store — one
@@ -1085,6 +1092,57 @@ impl RolloutAdapter for OpenCodeAdapter {
 
     fn resolve_pointer(&self, pointer: &crate::sid_uri::SidUri) -> ReadResult<ResolvedRecord> {
         self.resolve_part_pointer(pointer)
+    }
+
+    /// The record-level seam for the columnar build and the `sid://` keys:
+    /// layout-native record keys — `part.id` on a legacy store,
+    /// `session_message.id` on a 2.2+ store — so every emitted pointer
+    /// resolves through [`Self::resolve_pointer`] to the exact source row.
+    fn record_stream(&self, session_id: &str) -> ReadResult<Vec<super::RecordRef>> {
+        let conn = self.connect()?;
+        let full_id = self
+            .resolve_session_id(&conn, session_id)
+            .ok_or_else(|| no_session_error(&self.db_path, session_id))?;
+        let (sql, layout) = match store_layout(&conn) {
+            StoreLayout::Legacy => (
+                "SELECT p.id, json_extract(m.data, '$.role'), p.time_created
+                   FROM part p JOIN message m ON m.id = p.message_id
+                  WHERE p.session_id = ?1
+                  ORDER BY m.time_created ASC, m.id ASC, p.time_created ASC, p.id ASC",
+                "part",
+            ),
+            StoreLayout::V2 => (
+                "SELECT id, type, time_created
+                   FROM session_message
+                  WHERE session_id = ?1
+                  ORDER BY seq ASC",
+                "session_message",
+            ),
+        };
+        let mut stmt = conn
+            .prepare(sql)
+            .map_err(|e| format!("cannot prepare record stream ({layout}): {e}"))?;
+        let rows = stmt
+            .query_map([&full_id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            })
+            .map_err(|e| format!("cannot read record stream for {full_id}: {e}"))?;
+        let mut out = Vec::new();
+        for (i, row) in rows.flatten().enumerate() {
+            let (key, role, ts) = row;
+            out.push(super::RecordRef {
+                seq: i as u64,
+                record_key: key,
+                role: role.to_lowercase(),
+                ts: Some(ts),
+                kind: role,
+            });
+        }
+        Ok(out)
     }
 }
 

@@ -56,8 +56,8 @@ pub fn vendor_not_compiled_error(requested: &str) -> String {
 /// the valid values so the flag is self-documenting.
 pub fn unknown_provider_error(requested: &str) -> String {
     format!(
-        "unknown LLM provider `{requested}`: pass it to --provider. Known vendors: {}; compiled \
-         into this build: {}.",
+        "unknown LLM provider `{requested}`. Known vendors: {}; compiled into this build: {}. \
+         Select it with the MCP `provider` argument or the CLI `--provider` flag.",
         KNOWN_VENDORS.join(", "),
         vendor_list()
     )
@@ -261,6 +261,9 @@ pub struct MercuryProvider {
     api_key: String,
     model: String,
     api_url: String,
+    /// The vendor name this instance serves ("mercury" | "mistral") — error
+    /// strings label the provider that actually failed (#138).
+    vendor: &'static str,
 }
 
 impl MercuryProvider {
@@ -270,10 +273,18 @@ impl MercuryProvider {
         let _ = dotenvy::dotenv();
         let api_key = std::env::var("INCEPTION_API_KEY")
             .map_err(|_| anyhow!("INCEPTION_API_KEY not set in env or .env file"))?;
+        // An EMPTY key is the same as missing (#143): never build a provider
+        // that would fail mid-request with an auth error.
+        if api_key.trim().is_empty() {
+            return Err(anyhow!(
+                "INCEPTION_API_KEY is set but EMPTY — set it to a real key in the env or a .env file"
+            ));
+        }
         Ok(Self {
             api_key,
             model: MERCURY_MODEL.to_string(),
             api_url: MERCURY_API_URL.to_string(),
+            vendor: "mercury",
         })
     }
 
@@ -283,6 +294,7 @@ impl MercuryProvider {
             api_key,
             model,
             api_url: MERCURY_API_URL.to_string(),
+            vendor: "mercury",
         }
     }
 
@@ -292,7 +304,13 @@ impl MercuryProvider {
             api_key,
             model,
             api_url,
+            vendor: "mercury",
         }
+    }
+
+    /// The vendor this instance serves — used to label its errors (#138).
+    pub fn vendor(&self) -> &'static str {
+        self.vendor
     }
 
     /// Create a Mistral provider from MISTRAL_API_KEY env var.
@@ -301,11 +319,17 @@ impl MercuryProvider {
         let _ = dotenvy::dotenv();
         let api_key = std::env::var("MISTRAL_API_KEY")
             .map_err(|_| anyhow!("MISTRAL_API_KEY not set in env or .env file"))?;
-        Ok(Self::with_api(
+        if api_key.trim().is_empty() {
+            return Err(anyhow!(
+                "MISTRAL_API_KEY is set but EMPTY — set it to a real key in the env or a .env file"
+            ));
+        }
+        Ok(Self {
             api_key,
-            MISTRAL_MODEL.to_string(),
-            MISTRAL_API_URL.to_string(),
-        ))
+            model: MISTRAL_MODEL.to_string(),
+            api_url: MISTRAL_API_URL.to_string(),
+            vendor: "mistral",
+        })
     }
 
     /// The model id this provider sends, for the tool's meta record.
@@ -325,6 +349,7 @@ impl MercuryProvider {
     /// `send_guarded` (finish_reason named, the knob pointed at). Returns the
     /// [`ChatOnce`] record the `chat_with_summary_llm` tool returns as data.
     pub async fn chat_once(&self, system: &str, user: &str, max_tokens: u32) -> Result<ChatOnce> {
+        let vendor = self.vendor;
         let system = redact_secrets(system);
         let user = redact_secrets(user);
         #[cfg(feature = "mercury")]
@@ -370,16 +395,14 @@ impl MercuryProvider {
                 if retries_429 >= MAX_429_RETRIES {
                     let body = resp.text().await.unwrap_or_default();
                     return Err(anyhow!(
-                        "Mercury rate limit: still 429 Too Many Requests after {MAX_429_RETRIES} retries: {}",
-                        body
+                        "{vendor} rate limit: still 429 Too Many Requests after {MAX_429_RETRIES} retries: {body}"
                     ));
                 }
                 retries_429 += 1;
                 let fallback = Duration::from_secs(1 << (retries_429 - 1));
                 let delay = retry_after_or(resp.headers(), fallback);
                 tracing::warn!(
-                    "Mercury 429 (retry {retries_429}/{MAX_429_RETRIES}); backing off {:?}",
-                    delay
+                    "{vendor} 429 (retry {retries_429}/{MAX_429_RETRIES}); backing off {delay:?}"
                 );
                 tokio::time::sleep(delay).await;
                 continue;
@@ -388,37 +411,33 @@ impl MercuryProvider {
                 if retries_5xx >= MAX_5XX_RETRIES {
                     let body = resp.text().await.unwrap_or_default();
                     return Err(anyhow!(
-                        "Mercury API error {} after {MAX_5XX_RETRIES} retries: {}",
-                        status,
-                        body
+                        "{vendor} API error {status} after {MAX_5XX_RETRIES} retries: {body}"
                     ));
                 }
                 retries_5xx += 1;
                 tracing::warn!(
-                    "Mercury 5xx {} (retry {retries_5xx}/{MAX_5XX_RETRIES}); retrying in {:?}",
-                    status,
-                    RETRY_5XX_DELAY
+                    "{vendor} 5xx {status} (retry {retries_5xx}/{MAX_5XX_RETRIES}); retrying in {RETRY_5XX_DELAY:?}"
                 );
                 tokio::time::sleep(RETRY_5XX_DELAY).await;
                 continue;
             }
             if !status.is_success() {
                 let body = resp.text().await.unwrap_or_default();
-                return Err(anyhow!("Mercury API error {}: {}", status, body));
+                return Err(anyhow!("{vendor} API error {status}: {body}"));
             }
             let chat_response: ChatResponse = resp.json().await?;
             let choice = chat_response
                 .choices
                 .into_iter()
                 .next()
-                .ok_or_else(|| anyhow!("Mercury returned no choices"))?;
-            let finish_reason = choice.finish_reason;
+                .ok_or_else(|| anyhow!("{vendor} returned no choices"))?;
+            let finish_reason_opt = choice.finish_reason;
+            let finish_reason = finish_reason_opt.as_deref().unwrap_or("unknown");
             let text = match choice.message.content {
                 Some(content) => content,
                 None => {
                     return Err(anyhow!(
-                        "Mercury returned no content (finish_reason: {}; a reasoning model can consume the completion budget before any content is produced — raise max_tokens)",
-                        finish_reason.as_deref().unwrap_or("unknown")
+                        "{vendor} returned no content (finish_reason: {finish_reason}; a reasoning model can consume the completion budget before any content is produced — raise max_tokens)"
                     ));
                 }
             };
@@ -426,7 +445,7 @@ impl MercuryProvider {
                 text,
                 elapsed_s: started.elapsed().as_secs_f64(),
                 usage: chat_response.usage,
-                finish_reason,
+                finish_reason: finish_reason_opt,
             });
         }
     }
@@ -513,6 +532,7 @@ impl MercuryProvider {
     /// a prompt object but not onto the wire. [`crate::redact::redact_secrets`]
     /// is idempotent, so a double pass costs a scan and mangles nothing.
     async fn send_guarded(&self, system_prompt: &str, user_prompt: &str) -> Result<String> {
+        let vendor = self.vendor;
         let system_prompt = redact_secrets(system_prompt);
         let user_prompt = redact_secrets(user_prompt);
         let (system_prompt, user_prompt) = (system_prompt.as_str(), user_prompt.as_str());
@@ -569,8 +589,7 @@ impl MercuryProvider {
                 if retries_429 >= MAX_429_RETRIES {
                     let body = resp.text().await.unwrap_or_default();
                     return Err(anyhow!(
-                        "Mercury rate limit: still 429 Too Many Requests after {MAX_429_RETRIES} retries: {}",
-                        body
+                        "{vendor} rate limit: still 429 Too Many Requests after {MAX_429_RETRIES} retries: {body}"
                     ));
                 }
                 retries_429 += 1;
@@ -579,8 +598,7 @@ impl MercuryProvider {
                 let fallback = Duration::from_secs(1 << (retries_429 - 1));
                 let delay = retry_after_or(resp.headers(), fallback);
                 tracing::warn!(
-                    "Mercury 429 (retry {retries_429}/{MAX_429_RETRIES}); backing off {:?}",
-                    delay
+                    "{vendor} 429 (retry {retries_429}/{MAX_429_RETRIES}); backing off {delay:?}"
                 );
                 tokio::time::sleep(delay).await;
                 continue;
@@ -589,23 +607,19 @@ impl MercuryProvider {
                 if retries_5xx >= MAX_5XX_RETRIES {
                     let body = resp.text().await.unwrap_or_default();
                     return Err(anyhow!(
-                        "Mercury API error {} after {MAX_5XX_RETRIES} retries: {}",
-                        status,
-                        body
+                        "{vendor} API error {status} after {MAX_5XX_RETRIES} retries: {body}"
                     ));
                 }
                 retries_5xx += 1;
                 tracing::warn!(
-                    "Mercury 5xx {} (retry {retries_5xx}/{MAX_5XX_RETRIES}); retrying in {:?}",
-                    status,
-                    RETRY_5XX_DELAY
+                    "{vendor} 5xx {status} (retry {retries_5xx}/{MAX_5XX_RETRIES}); retrying in {RETRY_5XX_DELAY:?}"
                 );
                 tokio::time::sleep(RETRY_5XX_DELAY).await;
                 continue;
             }
             if !status.is_success() {
                 let body = resp.text().await.unwrap_or_default();
-                return Err(anyhow!("Mercury API error {}: {}", status, body));
+                return Err(anyhow!("{vendor} API error {status}: {body}"));
             }
 
             let chat_response: ChatResponse = resp.json().await?;
@@ -613,7 +627,8 @@ impl MercuryProvider {
                 .choices
                 .into_iter()
                 .next()
-                .ok_or_else(|| anyhow!("Mercury returned no choices"))?;
+                .ok_or_else(|| anyhow!("{vendor} returned no choices"))?;
+            let finish_reason = choice.finish_reason.as_deref().unwrap_or("unknown");
             match choice.message.content {
                 Some(content) => return Ok(content),
                 None => {
@@ -625,8 +640,7 @@ impl MercuryProvider {
                     // knob — never a vague "no content" an agent can misread
                     // as a missing INCEPTION_API_KEY.
                     return Err(anyhow!(
-                        "Mercury returned no content (finish_reason: {}; a reasoning model can consume the completion budget before any content is produced — raise max_tokens)",
-                        choice.finish_reason.as_deref().unwrap_or("unknown")
+                        "{vendor} returned no content (finish_reason: {finish_reason}; a reasoning model can consume the completion budget before any content is produced — raise max_tokens)"
                     ));
                 }
             }

@@ -136,7 +136,7 @@ impl RolloutAdapter for MockAdapter {
         std::fs::metadata(&self.data_path)
             .and_then(|meta| meta.modified())
             .ok()
-            .and_then(super::system_time_secs)
+            .and_then(super::system_time_millis)
     }
 
     fn resolve_location(&self, session_id: &str) -> ReadResult<(String, PathBuf)> {
@@ -319,9 +319,7 @@ impl RolloutAdapter for MockAdapter {
         &self,
         pointer: &crate::sid_uri::SidUri,
     ) -> ReadResult<super::ResolvedRecord> {
-        let record_id = pointer
-            .record()
-            .ok_or_else(|| "sid pointer must name a record for mock resolution".to_string())?;
+        let record_id = pointer.record();
         let line_no: usize = record_id
             .parse()
             .map_err(|_| format!("mock record key {record_id:?} is not a line number"))?;
