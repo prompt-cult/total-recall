@@ -789,11 +789,19 @@ async fn main() -> Result<()> {
         }
 
         Command::SummaryCache => {
-            let session_id =
-                total_recall::harness::canonical_session_id(adapter.as_ref(), &session_id);
+            // Routed through the read pipeline (laws 1-3, 6-7): live session
+            // map, clock-checked per-harness columnar read-through, then the
+            // store read; the ledger is law-2-checked against the source clock.
+            let pipeline = total_recall::read_pipeline::ReadPipeline::new(adapter.as_ref());
+            let through = unwrap_read(pipeline.read_through(&session_id));
+            let session_id = through.session_id;
             let messages = read_messages(adapter.as_ref(), &session_id, true);
-            let status =
-                total_recall::summary_cache::status(&adapter.cache_root(), &session_id, &messages);
+            let status = total_recall::summary_cache::status(
+                &adapter.cache_root(),
+                &session_id,
+                &messages,
+                through.source_max,
+            );
             println!("{}", serde_json::to_string_pretty(&status)?);
         }
 
@@ -813,11 +821,17 @@ async fn main() -> Result<()> {
         }
 
         Command::CacheDeleteLatest => {
-            let session_id =
-                total_recall::harness::canonical_session_id(adapter.as_ref(), &session_id);
+            // Routed through the read pipeline (laws 1-3, 6-7); the ledger is
+            // law-2-checked against the source clock before anything is
+            // deleted — a stale ledger reads as absent.
+            let pipeline = total_recall::read_pipeline::ReadPipeline::new(adapter.as_ref());
+            let through = unwrap_read(pipeline.read_through(&session_id));
+            let session_id = through.session_id;
             let root = adapter.cache_root();
-            let blocks = total_recall::summary_cache::read_ledger(
-                &total_recall::summary_cache::ledger_path(&root, &session_id),
+            let blocks = total_recall::summary_cache::read_valid_ledger(
+                &root,
+                &session_id,
+                through.source_max,
             );
             if blocks.is_empty() {
                 eprintln!(
@@ -830,11 +844,22 @@ async fn main() -> Result<()> {
                 std::process::exit(2);
             }
             let messages = read_messages(adapter.as_ref(), &session_id, true);
-            let status = total_recall::summary_cache::status(&root, &session_id, &messages);
+            let status = total_recall::summary_cache::status(
+                &root,
+                &session_id,
+                &messages,
+                through.source_max,
+            );
             println!("{}", serde_json::to_string_pretty(&status)?);
         }
 
         Command::PriorPeriodSummary => {
+            // Routed through the read pipeline (laws 1-3, 6-7): live session
+            // map, clock-checked per-harness columnar read-through, then the
+            // store reads below.
+            let pipeline = total_recall::read_pipeline::ReadPipeline::new(adapter.as_ref());
+            let through = unwrap_read(pipeline.read_through(&session_id));
+            let session_id = through.session_id;
             // The full session feeds the compaction footer; the slice since
             // the session's last compaction boundary — the context a
             // compaction consumed — feeds the state summary, the commits and

@@ -50,8 +50,8 @@ MCP publishes bare tool names. A client may display them with a
 | `extract_user_messages` | `user-messages` | Extract verbatim user messages; injected records are skipped by default. |
 | `extract_by_type` | `extract-by-type` | Select `user\|assistant\|tool\|thinking\|todo\|compaction\|questions\|model_change\|all`. MCP returns meta plus `type=entry` records; the CLI emits raw `type,timestamp,json` lines. |
 | `search` | `search` | Lossless retrospective retrieval: search session content and thinking through the columnar read pipeline, then extract the source record. |
-| `summary_cache` | `summary-cache` | Inspect summary-cache blocks and the unsummarised tail without calling an LLM. |
-| `summarise_from` | `summarise-from` | Lossy context booting: summarise from the first unsummarised 1-based message id. Opt-in LLM tool. |
+| `summary_cache` | `summary-cache` | Inspect summary-cache blocks (raw AND prompt figures + clipping policy) and the unsummarised tail without calling an LLM. Ledger validity is the law-2 clock check. |
+| `summarise_from` | `summarise-from` | Lossy context booting: summarise from the first unsummarised 1-based message id, size-bounded into one chunk per LLM call (one append-only block each). Opt-in LLM tool. |
 | `chat_with_summary_llm` | `chat-with-summary-llm` | Lossy context booting: one-call summary-LLM key check and chat completion. Opt-in LLM tool. |
 | `cache_delete_latest` | `cache-delete-latest` | Roll the summary cache back one block. |
 | `he_said_she_said_they_did` | `he-said-she-said-they-did` | Lossless in-the-now report: user text, assistant text, actions, and compaction boundaries. |

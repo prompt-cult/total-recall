@@ -119,7 +119,7 @@ CLI 的呈现方式随命令而异：
 
 密钥可以来自进程环境、MCP 注册的环境块，或工作目录及其父目录中的 `.env`。CLI 的全局 `--provider mercury|mistral` 为三个命令选择提供商。`chat_with_summary_llm` 还接受 MCP 的 `provider` 参数；`summarise_from` 和 `prior_period_summary` 使用编译内置默认提供商。未配置提供商或密钥时不会发出外部请求。
 
-在 `summarise_from` 之前运行 `summary_cache`；`from_id` 必须等于尾部第一个未摘要消息 ID。`cache_delete_latest` 在本地回滚一个已缓存块，不是 LLM 调用。
+在 `summarise_from` 之前运行 `summary_cache`；`from_id` 必须等于尾部第一个未摘要消息 ID。两者都通过列式管道读取，且摘要账本仅在会话源时钟被账本写入时钟覆盖时有效——过期的账本视为不存在，覆盖范围从 ID 1 重新开始。`summarise_from` 将切片按大小切块（每块一次 LLM 调用、一条仅追加的块记录，超限切片自动分块而非报错卡死），每个块记录、页脚和账本行都会同时给出两组数字：原始切片的字符数/预估词元，以及实际发送的提示字节数/词元，外加生效的截断策略（`tool->500B, text->1500B, thinking dropped`）。`cache_delete_latest` 在本地回滚一个已缓存块，不是 LLM 调用。
 
 `prior_period_summary` 覆盖自上一个压缩边界以来的工作，没有边界时覆盖整个会话。它包含最近的卷、可用的计划/todo 信息、提交和定位摘要。它不会推断进行中的工作或下一步。它的提示是字节有界的；当丢弃更早的上下文时，元数据会报告丢弃的字节数和消息数。
 

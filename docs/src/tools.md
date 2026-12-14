@@ -199,8 +199,16 @@ block, or a `.env` at or above the working directory. The CLI's global
 No configured provider or key means no outbound request.
 
 Run `summary_cache` before `summarise_from`; `from_id` must equal the tail's
-first unsummarised message ID. `cache_delete_latest` rolls back one cached block
-locally and is not an LLM call.
+first unsummarised message ID. Both read through the columnar pipeline, and the
+summary ledger is valid only while the session's source clock is covered by the
+ledger's write clock — a stale ledger reads as absent, so coverage restarts at
+ID 1. `summarise_from` size-bounds the slice into chunks (one LLM call and one
+append-only block per chunk, so an over-cap slice is chunked, never a dead
+end), and every block record, footer, and ledger row states both figure pairs:
+the raw slice's chars/tokens and the prompt's actual bytes/tokens, plus the
+clipping policy in force (`tool->500B, text->1500B, thinking dropped`).
+`cache_delete_latest` rolls back one cached block locally and is not an LLM
+call.
 
 `prior_period_summary` covers work since the last compaction boundary, or the
 whole session when there is no boundary. It includes recent rollouts, available

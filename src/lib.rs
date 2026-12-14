@@ -24,7 +24,10 @@ pub use mercury::{
     estimate_tokens, provider_for, retry_after_or, unknown_provider_error,
     vendor_not_compiled_error,
 };
-pub use prompt::{SYSTEM_PROMPT, build_structured_prompt};
+pub use prompt::{
+    CLIP_POLICY, CLIP_POLICY_HUMAN, PromptStats, SYSTEM_PROMPT, build_structured_prompt,
+    build_structured_prompt_stats,
+};
 pub use recall::{
     BoundedPrompt, GOALS_SYSTEM_PROMPT, MAX_GOALS_BYTES, MAX_STATE_BYTES, STATE_SYSTEM_PROMPT,
     build_goals_prompt, build_goals_prompt_bounded, build_plan_files_section,

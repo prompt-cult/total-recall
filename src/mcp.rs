@@ -1055,24 +1055,33 @@ impl TotalRecallServer {
 
     #[tool(
         name = "summary_cache",
-        description = "Total-recall MCP tool: inspect a session's summary cache as a compact JSON record array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"summary_cache\",\"session_id\":\"…\",\"tail\":{…}|null} carrying the unsummarised tail (the first uncovered id and what a summarise from there would cost; null when everything is covered), followed by one {\"type\":\"block\",\"from_id\":…,…,\"part_file\":\"…\"} record per cached block (id ranges, user/assistant/tool/thinking counts, chars, token estimate, part file). A session with no blocks returns the meta record with tail and zero block records. Read-only: never calls the LLM. A malformed or short legacy ledger is dropped as empty."
+        description = "Total-recall MCP tool: inspect a session's summary cache as a compact JSON record array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"summary_cache\",\"session_id\":\"…\",\"clip_policy\":\"…\",\"tail\":{…}|null} carrying the clipping policy in force and the unsummarised tail (the first uncovered id and what a summarise from there would cost; null when everything is covered), followed by one {\"type\":\"block\",\"from_id\":…,…,\"part_file\":\"…\",\"prompt_chars\":N,\"prompt_tokens_est\":N,\"clip\":\"…\"} record per cached block (id ranges, user/assistant/tool/thinking counts, raw chars/token estimate, the prompt bytes/tokens actually sent, the clipping policy, part file). Read through the columnar pipeline: the ledger is valid only while the session's source clock is covered by the ledger's write clock — a stale ledger reads as absent. Read-only: never calls the LLM. A malformed, short, or stale ledger is dropped as empty."
     )]
     async fn summary_cache(
         &self,
         Parameters(params): Parameters<SummaryCacheParams>,
     ) -> Result<CallToolResult, McpError> {
         let adapter = self.adapter()?;
-        let session_id = canonical_session_id(adapter.as_ref(), &params.session_id);
-        if session_id.is_empty() {
-            return Ok(CallToolResult::error(vec![ContentBlock::text(
-                "No sessions found".to_string(),
-            )]));
-        }
+        // Routed through the read pipeline (laws 1-3, 6-7): live session map,
+        // clock-checked per-harness columnar read-through, then the store
+        // read; the ledger's coverage is law-2-checked against the same
+        // source clock (a stale ledger reads as absent).
+        let pipeline = crate::read_pipeline::ReadPipeline::new(adapter.as_ref());
+        let through = match pipeline.read_through(&params.session_id) {
+            Ok(t) => t,
+            Err(e) => return Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
+        };
+        let session_id = through.session_id;
         let messages = match adapter.read_session_mmap(&session_id) {
             Ok(m) => m,
             Err(e) => return Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
         };
-        let status = crate::summary_cache::status(&adapter.cache_root(), &session_id, &messages);
+        let status = crate::summary_cache::status(
+            &adapter.cache_root(),
+            &session_id,
+            &messages,
+            through.source_max,
+        );
         Ok(CallToolResult::success(vec![ContentBlock::text(
             cache_status_report("summary_cache", &status),
         )]))
@@ -1080,7 +1089,7 @@ impl TotalRecallServer {
 
     #[tool(
         name = "summarise_from",
-        description = "Total-recall MCP tool: summarise a session from an explicit 1-based message id, returning a compact JSON record array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"summarise_from\",\"session_id\":\"…\",\"from_id\":N}, followed by one {\"type\":\"section\",\"name\":\"part N: from_ts → to_ts (ids from..to)\",\"text\":\"…\"} record per composed part and the cache footer as a named section (name summary_cache). The guard: from_id must be the first unsummarised id — one past the last cached block's to_id, or 1 with no blocks — anything else is an error naming the expected id, so run summary_cache first. On success the messages from from_id to the session's end are summarised and stored as a new block; a tail that is already covered serves the cache without an LLM call. Uses the compiled-in default summary-LLM provider; the MCP tool has no provider selector. It is lossy and is advertised only when summary-LLM support is explicitly enabled and configured."
+        description = "Total-recall MCP tool: summarise a session from an explicit 1-based message id, returning a compact JSON record array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"summarise_from\",\"session_id\":\"…\",\"from_id\":N}, followed by one {\"type\":\"section\",\"name\":\"part N: from_ts → to_ts (ids from..to)\",\"text\":\"…\"} record per composed part and the cache footer as a named section (name summary_cache) stating per part the raw slice figures, the prompt bytes/tokens actually sent, the clipping policy, and the part size. Read through the columnar pipeline. The guard: from_id must be the first unsummarised id — one past the last valid cached block's to_id, or 1 with no valid blocks — anything else is an error naming the expected id, so run summary_cache first. On success the messages from from_id to the session's end are size-bounded into chunks (one LLM call per chunk, one append-only block per chunk — an over-cap slice is chunked, never a dead-end error); a tail that is already covered serves the cache without an LLM call. Uses the compiled-in default summary-LLM provider; the MCP tool has no provider selector. It is lossy and is advertised only when summary-LLM support is explicitly enabled and configured."
     )]
     async fn summarise_from(
         &self,
@@ -1222,17 +1231,18 @@ impl TotalRecallServer {
         Parameters(params): Parameters<CacheDeleteLatestParams>,
     ) -> Result<CallToolResult, McpError> {
         let adapter = self.adapter()?;
-        let session_id = canonical_session_id(adapter.as_ref(), &params.session_id);
-        if session_id.is_empty() {
-            return Ok(CallToolResult::error(vec![ContentBlock::text(
-                "No sessions found".to_string(),
-            )]));
-        }
+        // Routed through the read pipeline (laws 1-3, 6-7); the ledger is
+        // law-2-checked against the source clock before anything is deleted —
+        // a stale ledger reads as absent, so there is nothing to roll back.
+        let pipeline = crate::read_pipeline::ReadPipeline::new(adapter.as_ref());
+        let through = match pipeline.read_through(&params.session_id) {
+            Ok(t) => t,
+            Err(e) => return Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
+        };
+        let session_id = through.session_id;
         let root = adapter.cache_root();
-        let blocks = crate::summary_cache::read_ledger(&crate::summary_cache::ledger_path(
-            &root,
-            &session_id,
-        ));
+        let blocks =
+            crate::summary_cache::read_valid_ledger(&root, &session_id, through.source_max);
         if blocks.is_empty() {
             return Ok(CallToolResult::error(vec![ContentBlock::text(
                 "cache_delete_latest: no cached blocks to delete — nothing has been summarised for this session (summary_cache shows what is cached)".to_string(),
@@ -1247,7 +1257,8 @@ impl TotalRecallServer {
             Ok(m) => m,
             Err(e) => return Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
         };
-        let status = crate::summary_cache::status(&root, &session_id, &messages);
+        let status =
+            crate::summary_cache::status(&root, &session_id, &messages, through.source_max);
         Ok(CallToolResult::success(vec![ContentBlock::text(
             cache_status_report("cache_delete_latest", &status),
         )]))
@@ -1318,13 +1329,15 @@ impl TotalRecallServer {
             Err(e) => return Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
         };
         let adapter = self.adapter()?;
-        let session_id = crate::harness::resolve_session(adapter.as_ref(), &params.session_id)
-            .unwrap_or_default();
-        if session_id.is_empty() {
-            return Ok(CallToolResult::error(vec![ContentBlock::text(
-                "No sessions found".to_string(),
-            )]));
-        }
+        // Routed through the read pipeline (laws 1-3, 6-7): live session map,
+        // clock-checked per-harness columnar read-through, then the store
+        // reads below.
+        let pipeline = crate::read_pipeline::ReadPipeline::new(adapter.as_ref());
+        let through = match pipeline.read_through(&params.session_id) {
+            Ok(t) => t,
+            Err(e) => return Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
+        };
+        let session_id = through.session_id;
 
         // The full session feeds the compaction footer; the slice since the
         // session's last compaction boundary — the context a compaction
@@ -1805,6 +1818,7 @@ pub(crate) fn cache_status_report(
         "type": "meta",
         "tool": tool,
         "session_id": status.session_id,
+        "clip_policy": crate::prompt::CLIP_POLICY_HUMAN,
         "tail": serde_json::to_value(&status.tail).unwrap_or(serde_json::Value::Null),
     }));
     for block in &status.blocks {
@@ -2053,7 +2067,12 @@ pub fn he_said_she_said_they_did_via_pipeline(
     let session_id = through.session_id;
     let messages = adapter.read_session_mmap(&session_id)?;
     let markers = adapter.compaction_markers(&messages);
-    let status = crate::summary_cache::status(&adapter.cache_root(), &session_id, &messages);
+    let status = crate::summary_cache::status(
+        &adapter.cache_root(),
+        &session_id,
+        &messages,
+        through.source_max,
+    );
     Ok(he_said_she_said_they_did_report(
         &session_id,
         adapter.name(),

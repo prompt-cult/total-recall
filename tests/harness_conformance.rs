@@ -855,8 +855,17 @@ async fn cache_identity_is_canonical() {
         assert_eq!(canonical, fixture.id, "{name}");
         let messages = adapter.read_session_mmap(&canonical).unwrap();
         let root = adapter.cache_root();
-        summary_cache::append_block(&root, &canonical, 1, &messages, "CACHED shared summary")
-            .unwrap();
+        let stamp = adapter.payload_stamp(&canonical).unwrap_or(0).max(0) as u64;
+        summary_cache::append_block(
+            &root,
+            &canonical,
+            stamp,
+            1,
+            &messages,
+            "CACHED shared summary",
+            None,
+        )
+        .unwrap();
         let outcome = summary_cache::summarise_from_sections(
             adapter,
             &fixture.partial,
@@ -889,11 +898,21 @@ fn untimestamped_summary_blocks_are_allowed() {
     let adapter = fixture.adapter.as_ref();
     let messages = untimestamped_messages(&fixture);
     let root = adapter.cache_root();
-    let block =
-        summary_cache::append_block(&root, &fixture.id, 1, &messages, "untimestamped").unwrap();
+    let stamp = adapter.payload_stamp(&fixture.id).unwrap_or(0).max(0) as u64;
+    let block = summary_cache::append_block(
+        &root,
+        &fixture.id,
+        stamp,
+        1,
+        &messages,
+        "untimestamped",
+        None,
+    )
+    .unwrap();
     assert_eq!(block.from_ts, "");
     assert_eq!(block.to_ts, "");
-    let status = summary_cache::status(&root, &fixture.id, &messages);
+    let stamp = adapter.payload_stamp(&fixture.id).unwrap_or(0).max(0) as u64;
+    let status = summary_cache::status(&root, &fixture.id, &messages, stamp);
     assert!(status.tail.is_none(), "{status:?}");
 }
 
@@ -1301,7 +1320,17 @@ async fn untimestamped_covered_cache_is_served_without_an_llm_call() {
     let adapter = fixture.adapter.as_ref();
     let messages = untimestamped_messages(&fixture);
     let root = adapter.cache_root();
-    summary_cache::append_block(&root, &fixture.id, 1, &messages, "untimestamped cached").unwrap();
+    let stamp = adapter.payload_stamp(&fixture.id).unwrap_or(0).max(0) as u64;
+    summary_cache::append_block(
+        &root,
+        &fixture.id,
+        stamp,
+        1,
+        &messages,
+        "untimestamped cached",
+        None,
+    )
+    .unwrap();
     let outcome = summary_cache::summarise_from_sections(
         adapter,
         &fixture.partial,

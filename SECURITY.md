@@ -123,7 +123,7 @@ The binary writes only derived data outside the store:
 | Written | Path |
 |---------|------|
 | columnar intermediate (per harness, per session) | `<intermediate root>/<harness>/<session_id>.parquet` + `.meta.json` |
-| summary-cache ledger | `<cache root>/tr_<session_id>_summary.csv` |
+| summary-cache ledger | `<cache root>/tr_<session_id>_summary.csv` + `.meta.json` (law-2 clock pair) |
 | summary-cache parts | `<cache root>/tr_<session_id>_summary_parts/` |
 | response overflow files | `$TMPDIR/total-recall/` (mode-600 JSONL on Unix, pruned after 24 hours) |
 

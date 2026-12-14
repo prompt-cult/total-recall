@@ -1778,8 +1778,16 @@ pub fn messages_to_text(messages: &[RolloutMessage]) -> String {
 /// [`messages_to_text`] exactly; a message that contributes no lines
 /// contributes no block, and so no extra separator.
 pub fn message_to_text(msg: &RolloutMessage) -> Option<String> {
+    message_to_text_with_clip(msg).map(|(text, _)| text)
+}
+
+/// [`message_to_text`] plus whether the message's content was clipped by the
+/// size rule — the fact the honest prompt accounting reports, so a prompt's
+/// true size is never mistaken for the raw slice's.
+pub fn message_to_text_with_clip(msg: &RolloutMessage) -> Option<(String, bool)> {
     let mut lines = Vec::new();
     let role = msg.role.to_uppercase();
+    let mut clipped = false;
 
     for tc_summary in &msg.tool_calls_summary {
         lines.push(format!("  {} -> {}", role, redact_secrets(tc_summary)));
@@ -1792,6 +1800,7 @@ pub fn message_to_text(msg: &RolloutMessage) -> Option<String> {
             lines.push(format!("  TOOL RESULT: {}", truncated));
             if content.len() > 500 {
                 lines.push("  ... (truncated)".to_string());
+                clipped = true;
             }
         } else {
             let truncated = truncate_chars(&content, 1500);
@@ -1799,6 +1808,7 @@ pub fn message_to_text(msg: &RolloutMessage) -> Option<String> {
             lines.push(truncated.to_string());
             if content.len() > 1500 {
                 lines.push("... (truncated)".to_string());
+                clipped = true;
             }
         }
         lines.push(String::new());
@@ -1807,7 +1817,7 @@ pub fn message_to_text(msg: &RolloutMessage) -> Option<String> {
     if lines.is_empty() {
         None
     } else {
-        Some(lines.join("\n"))
+        Some((lines.join("\n"), clipped))
     }
 }
 
