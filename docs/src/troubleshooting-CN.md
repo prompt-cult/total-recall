@@ -48,9 +48,9 @@ CLI 的 `--provider mercury|mistral` 为三个命令选择提供商。MCP 的 `c
 
 ## 提取被截断
 
-MCP 提取返回有界 JSON 数组。溢出时，EOF 标记指明一个包含完整所选流的 JSONL 文件。按返回的数据记录数或标记中的 `records_returned` 推进 `offset`；元数据没有 `next_offset`。
+MCP 提取返回有界文本。溢出时，EOF 标记通过 `file://` 指针指明一个包含完整流的纯文本文件，并写明 `next_offset`（未返回的首个完整报告行号）。用 `offset = next_offset` 或 `line_histogram mode=extract start=next_offset` 续读。
 
-绝不要用 `head`、`tail` 或过滤器缩小响应：那可能丢弃 `--- [EOF-TRUNCATED] ---` 标记并隐藏溢出。应改为读取指明的 JSONL 文件。报告工具默认 `max_bytes: 16384`，上限 8 MiB；`max_record_bytes: 0` 保持记录原样。仅字节预算溢出不会钳制记录。CLI 提取无界，除非设置了 `--limit` 或 `--max-bytes`；提示写入 stderr。
+绝不要用 `head`、`tail` 或过滤器缩小响应：那可能丢弃 `--- [EOF-TRUNCATED] ---` 标记并隐藏溢出。应改为读取指明的文本文件。报告工具默认 `max_bytes: 16384`，上限 8 MiB；`max_record_bytes: 0` 保持记录原样，正值钳制时携带指向完整记录的 `sid://` 指针。CLI 提取无界，除非设置了 `--limit` 或 `--max-bytes`；提示写入 stderr。
 
 ## "even one record exceeds max_bytes"（连一条记录都超过 max_bytes）
 

@@ -160,24 +160,23 @@ fn cli_summary_cache_reads_through_the_pipeline_and_serves_the_ledger() {
     let output = run(&root, &["--session", SESSION_PARTIAL, "summary-cache"]);
     assert!(output.status.success(), "{output:?}");
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let status: Value = serde_json::from_str(&stdout).expect("the status is JSON");
-    assert_eq!(status["session_id"], SESSION_ID);
-    let blocks = status["blocks"].as_array().expect("blocks array");
-    assert_eq!(blocks.len(), 1, "the fresh ledger is valid: {status}");
-    assert_eq!(blocks[0]["from_id"], 1);
-    assert_eq!(blocks[0]["to_id"], 2);
-    // #134: the row carries the prompt actually sent, not just the raw slice.
-    assert_eq!(blocks[0]["chars"], 24, "raw slice chars: {status}");
-    assert_eq!(
-        blocks[0]["prompt_chars"], 900,
-        "prompt bytes sent: {status}"
+    // Law 5: text — a header naming the session + clip policy, one bullet per
+    // block carrying the raw AND prompt figure pairs (#134), then the tail.
+    assert!(stdout.contains("# summary-cache — "), "{stdout}");
+    assert!(stdout.contains(SESSION_ID), "{stdout}");
+    assert!(stdout.contains("clip_policy: "), "{stdout}");
+    let blocks = common::text::bullets(&stdout);
+    assert_eq!(blocks.len(), 1, "the fresh ledger is valid: {stdout}");
+    let b = &blocks[0];
+    assert!(b.contains("part 1 (ids 1..2)"), "{b}");
+    assert!(
+        b.contains("raw 24 chars / 6 est tokens -> prompt 900 bytes / 225 est tokens"),
+        "{b}"
     );
-    assert_eq!(blocks[0]["prompt_tokens_est"], 225);
-    assert_eq!(blocks[0]["clip"], total_recall::CLIP_POLICY);
-    assert_eq!(
-        status["tail"],
-        Value::Null,
-        "everything is covered: {status}"
+    assert!(b.contains(total_recall::CLIP_POLICY), "{b}");
+    assert!(
+        stdout.contains("tail: fully covered"),
+        "everything is covered: {stdout}"
     );
     assert_intermediate(&root);
 }
@@ -203,15 +202,13 @@ fn cli_summary_cache_drops_a_stale_ledger() {
     let output = run(&root, &["--session", SESSION_PARTIAL, "summary-cache"]);
     assert!(output.status.success(), "{output:?}");
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let status: Value = serde_json::from_str(&stdout).expect("the status is JSON");
-    assert_eq!(
-        status["blocks"].as_array().map(Vec::len),
-        Some(0),
-        "a stale ledger is invalid, not trusted: {status}"
+    assert!(
+        common::text::bullets(&stdout).is_empty(),
+        "a stale ledger is invalid, not trusted: {stdout}"
     );
-    assert_eq!(
-        status["tail"]["from_id"], 1,
-        "coverage restarts at id 1: {status}"
+    assert!(
+        stdout.contains("tail: from_id=1"),
+        "coverage restarts at id 1: {stdout}"
     );
     assert!(!ledger(&root).exists(), "the stale ledger file is dropped");
     assert_intermediate(&root);
@@ -319,26 +316,22 @@ fn mcp_summary_cache_serves_valid_ledger_with_prompt_accounting() {
 
     let (err, text) = mcp.call("summary_cache", json!({"session_id": SESSION_PARTIAL}));
     assert!(!err, "{text}");
-    let records: Value = serde_json::from_str(&text).unwrap();
-    let array = records.as_array().expect("record array");
-    assert_eq!(array[0]["type"], "meta");
-    assert_eq!(array[0]["tool"], "summary_cache");
-    assert_eq!(
-        array[0]["clip_policy"],
-        total_recall::CLIP_POLICY_HUMAN,
-        "the meta names the clipping policy in force: {}",
-        array[0]
+    let header = common::text::header(&text);
+    assert!(header.contains("# summary_cache — "), "{header}");
+    assert!(
+        header.contains(total_recall::CLIP_POLICY_HUMAN),
+        "the header names the clipping policy in force: {header}"
     );
-    assert_eq!(array[0]["tail"], Value::Null, "all covered: {records}");
-    assert_eq!(array[1]["type"], "block");
-    assert_eq!(array[1]["from_id"], 1);
-    assert_eq!(array[1]["to_id"], 2);
-    assert_eq!(
-        array[1]["prompt_chars"], 900,
-        "prompt bytes sent: {records}"
+    assert!(text.contains("tail: fully covered"), "all covered: {text}");
+    let blocks = common::text::bullets(&text);
+    assert_eq!(blocks.len(), 1, "one block bullet: {text}");
+    let b = &blocks[0];
+    assert!(b.contains("part 1 (ids 1..2)"), "{b}");
+    assert!(
+        b.contains("prompt 900 bytes / 225 est tokens"),
+        "prompt figures sent: {b}"
     );
-    assert_eq!(array[1]["prompt_tokens_est"], 225);
-    assert_eq!(array[1]["clip"], total_recall::CLIP_POLICY);
+    assert!(b.contains(total_recall::CLIP_POLICY), "{b}");
     assert_intermediate(&mcp.root);
 }
 
@@ -405,13 +398,13 @@ fn mcp_stale_ledger_reads_as_absent() {
 
     let (err, text) = mcp.call("summary_cache", json!({"session_id": SESSION_PARTIAL}));
     assert!(!err, "{text}");
-    let records: Value = serde_json::from_str(&text).unwrap();
-    let array = records.as_array().expect("record array");
-    let block_records = array.iter().filter(|r| r["type"] == "block").count();
-    assert_eq!(block_records, 0, "stale ledger serves no blocks: {records}");
-    assert_eq!(
-        array[0]["tail"]["from_id"], 1,
-        "tail restarts at 1: {records}"
+    assert!(
+        common::text::bullets(&text).is_empty(),
+        "stale ledger serves no blocks: {text}"
+    );
+    assert!(
+        text.contains("tail: from_id=1"),
+        "tail restarts at 1: {text}"
     );
 
     let (err, text) = mcp.call(

@@ -312,12 +312,11 @@ fn mcp_explicit_root_overrides_the_environment_root() {
     let text = result["content"][0]["text"]
         .as_str()
         .expect("list_sessions text content");
-    let rows: serde_json::Value = serde_json::from_str(text).expect("list_sessions JSON array");
+    // Law 5: the listing is text — bullets; the scoped session leads.
+    let rows = common::text::bullets(text);
     let session_ids: Vec<&str> = rows
-        .as_array()
-        .expect("list_sessions record array")
         .iter()
-        .filter_map(|row| row["session_id"].as_str())
+        .map(|l| l.trim_start_matches("- ").split(" | ").next().unwrap_or(""))
         .collect();
     assert_eq!(session_ids, vec![explicit_id]);
 
@@ -550,33 +549,13 @@ fn mcp_harness_tool_returns_the_bare_meta_array() {
                 .join("")
         })
         .unwrap_or_default();
-    let value: serde_json::Value = serde_json::from_str(&content_text).unwrap_or_else(|e| {
-        panic!("the response must parse as BARE JSON, no prefix ({e}): {content_text:?}")
-    });
-    let array = value
-        .as_array()
-        .expect("the response must be a bare JSON array - the old pretty-object shape is dead");
-    assert_eq!(
-        array.len(),
-        1,
-        "the binding is the whole payload: exactly one element, got: {array:?}"
+    // Law 5: the harness tool answers a single text line naming the binding.
+    let line = content_text.trim();
+    assert!(
+        line.starts_with("harness: "),
+        "the binding is the whole payload, one text line: {line}"
     );
-    let meta = &array[0];
-    assert_eq!(
-        meta.get("type").and_then(|t| t.as_str()),
-        Some("meta"),
-        "element 0 carries the type discriminator: {meta}"
-    );
-    assert_eq!(
-        meta.get("tool").and_then(|t| t.as_str()),
-        Some("harness"),
-        "element 0 names the tool: {meta}"
-    );
-    assert_eq!(
-        meta.get("harness").and_then(|h| h.as_str()),
-        Some("opencode"),
-        "element 0 carries the harness name: {meta}"
-    );
+    assert_eq!(line, "harness: opencode", "{line}");
 
     reap_mcp(&mut child, &cwd);
 }

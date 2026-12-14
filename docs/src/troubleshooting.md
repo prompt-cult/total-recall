@@ -89,15 +89,16 @@ the named [intermediate root](configuration.md#generated-files).
 
 ## Extraction is truncated
 
-MCP extraction returns a bounded JSON array. On overflow, an EOF marker names a
-JSONL file containing the complete selected stream. Advance `offset` by the
-returned data-record count or the marker's `records_returned`; metadata has no
-`next_offset`.
+MCP extraction returns bounded TEXT. On overflow, the EOF marker names a
+plain-text file (its `file://` pointer) containing the complete stream, and
+states `next_offset` — the first full-report line not returned. Continue with
+`offset = next_offset` or `line_histogram mode=extract start=next_offset`.
 
 Never pipe the response through `head`, `tail`, or a filter to shrink it: that
 can discard the `--- [EOF-TRUNCATED] ---` marker and hide overflow. Read the
-named JSONL file instead. Report tools default to `max_bytes: 16384` with an
-8 MiB ceiling; `max_record_bytes: 0` keeps records exact. Byte-budget overflow
+named file instead. Report tools default to `max_bytes: 16384` with an
+8 MiB ceiling; `max_record_bytes: 0` keeps records exact, and a positive clamp
+clips with a `sid://` pointer to the full record. Byte-budget overflow
 alone does not clamp records. CLI extraction is unbounded unless `--limit` or
 `--max-bytes` is set; notices go to stderr.
 

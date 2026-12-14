@@ -355,19 +355,54 @@ fn proof_slice_he_said_runs_end_to_end_through_the_pipeline() {
         artifact.display()
     );
 
-    // Exact per-type counts vs the independent fixture ground truth.
-    let stream: Value = serde_json::from_str(&report).expect("bare JSON array report");
-    let records = stream.as_array().expect("array");
-    assert_eq!(records[0]["type"], "meta");
+    // Law 5: the report is TEXT. Exact per-section counts vs the independent
+    // fixture ground truth.
+    let header = common::text::header(&report);
+    assert!(header.contains("he_said_she_said_they_did"), "{header}");
+    assert!(header.contains("mock"), "{header}");
+    assert!(header.contains("messages: 8"), "{header}");
+    let section_counts = |name: &str| -> u64 {
+        report
+            .split(&format!("## {name}"))
+            .nth(1)
+            .map(|rest| {
+                rest.split("## ")
+                    .next()
+                    .unwrap_or("")
+                    .lines()
+                    .filter(|l| l.starts_with("- "))
+                    .count() as u64
+            })
+            .unwrap_or(0)
+    };
     let mut counts: HashMap<&str, u64> = HashMap::new();
-    for record in &records[1..] {
-        *counts.entry(record["type"].as_str().unwrap()).or_insert(0) += 1;
-    }
+    counts.insert("he_said", section_counts("HE SAID"));
+    counts.insert("she_said", section_counts("SHE SAID"));
+    // THEY DID also carries the inline compaction boundary bullets.
+    let did = report
+        .split("## THEY DID")
+        .nth(1)
+        .unwrap_or("")
+        .lines()
+        .filter(|l| l.starts_with("- "))
+        .count() as u64;
+    counts.insert("they_did", did);
     let expected = ground_truth_report_counts(&path);
+    // ground truth counts every action AND the boundary as they_did+boundary;
+    // the text report puts the boundary bullet in THEY DID, so compare the sum.
+    let did_total = counts["they_did"];
+    let expected_did = expected.get("they_did").copied().unwrap_or(0)
+        + expected.get("compaction_boundary").copied().unwrap_or(0);
     assert_eq!(
-        counts, expected,
-        "per-type report counts vs fixture ground truth"
+        counts["he_said"], expected["he_said"],
+        "he_said vs ground truth"
     );
-    assert_eq!(records[0]["session_id"], "mock");
-    assert_eq!(records[0]["messages"], 8);
+    assert_eq!(
+        counts["she_said"], expected["she_said"],
+        "she_said vs ground truth"
+    );
+    assert_eq!(
+        did_total, expected_did,
+        "they_did+boundary vs ground truth: {report}"
+    );
 }

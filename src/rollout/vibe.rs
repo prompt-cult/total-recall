@@ -1192,6 +1192,7 @@ impl RolloutAdapter for VibeAdapter {
                 entry_type,
                 timestamp: message.timestamp.clone(),
                 record,
+                msg_index: Some(index),
             });
             if let Some(thinking) = &message.thinking
                 && !thinking.is_empty()
@@ -1205,6 +1206,7 @@ impl RolloutAdapter for VibeAdapter {
                         "thinking": thinking,
                         "timestamp": message.timestamp,
                     }),
+                    msg_index: Some(index),
                 });
             }
         }

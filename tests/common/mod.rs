@@ -49,3 +49,9 @@ impl Drop for EnvGuard {
         }
     }
 }
+
+/// Parsers for the slice-4 TEXT output formats (laws 4-5): delimited
+/// `--- #N type=… ts=… ---` entry blocks, `--- #N [ROLE] ts ---` message
+/// blocks, `- …` bullet rows/hits, `# tool — …` headers, and the
+/// `--- [EOF-TRUNCATED] ---` marker with its file:// pointer + next_offset.
+pub mod text;

@@ -162,6 +162,12 @@ pub struct RolloutEntry {
     pub entry_type: String,
     pub timestamp: Option<String>,
     pub record: serde_json::Value,
+    /// The source message's ordinal in the session's record stream, when the
+    /// entry derives from one message — what a clipped entry's `sid://`
+    /// `record=` pointer names. `None` for folded derived kinds (todo /
+    /// questions / model_change diffs), which carry no single source record.
+    #[serde(skip)]
+    pub msg_index: Option<usize>,
 }
 
 /// Remove internal normalized-message fields from a public record. Non-empty
@@ -193,7 +199,7 @@ pub fn entries_from_messages<'a>(
     let mut pending_summaries: Vec<String> = Vec::new();
     let mut pending_details: Vec<ToolCallDetail> = Vec::new();
     let mut next_tool_call = 0usize;
-    for m in messages {
+    for (mi, m) in messages.into_iter().enumerate() {
         if m.role == "assistant"
             && (!m.tool_calls_summary.is_empty() || !m.tool_call_details.is_empty())
         {
@@ -226,6 +232,7 @@ pub fn entries_from_messages<'a>(
             entry_type,
             timestamp: m.timestamp.clone(),
             record: public_entry_record(&record),
+            msg_index: Some(mi),
         });
         if let Some(t) = &m.thinking
             && !t.is_empty()
@@ -235,6 +242,7 @@ pub fn entries_from_messages<'a>(
                 entry_type: "thinking".to_string(),
                 timestamp: m.timestamp.clone(),
                 record: serde_json::json!({ "role": m.role, "thinking": t, "timestamp": m.timestamp }),
+                msg_index: Some(mi),
             });
         }
     }
@@ -1979,6 +1987,7 @@ pub fn derived_entries(
                             entry_type: "todo".to_string(),
                             timestamp: Some(ts),
                             record: serde_json::to_value(&e).unwrap_or_default(),
+                            msg_index: None,
                         }
                     })
                     .collect()
@@ -2011,6 +2020,7 @@ pub fn derived_entries(
                                 "message": i + 1,
                                 "ts": ts.unwrap_or_default(),
                             }),
+                            msg_index: Some(i),
                         }
                     })
                     .collect()
@@ -2030,6 +2040,7 @@ pub fn derived_entries(
                         entry_type: "questions".to_string(),
                         timestamp: p.timestamp.clone(),
                         record: serde_json::to_value(&p).unwrap_or_default(),
+                        msg_index: None,
                     })
                     .collect()
             }
@@ -2051,6 +2062,7 @@ pub fn derived_entries(
                             "model": change.model,
                             "previous": change.previous,
                         }),
+                        msg_index: None,
                     })
                     .collect()
             }

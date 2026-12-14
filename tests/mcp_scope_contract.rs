@@ -250,51 +250,31 @@ fn all_true_reaches_the_whole_store_and_the_default_window_does_not() {
     reap(&mut mcp);
 }
 
-/// The `search` tool's record-stream contract: the response is a bare
-/// compact JSON array — element 0 is the meta record naming the tool, the
-/// scope and the search counts, every later element is a `hit` record. The
-/// default window is 48 hours — the epoch-old session is outside it, and
-/// whole-store search remains the explicit `all: true` opt-in. Written RED.
+/// The `search` tool's TEXT contract (laws 4-5): a header with the query and
+/// the search counts, then one bullet per hit. The default window is 48 hours
+/// — the epoch-old session is outside it, and whole-store search remains the
+/// explicit `all: true` opt-in. Written RED.
 #[test]
-fn search_returns_the_bare_hit_record_array() {
+fn search_returns_the_text_hit_bullets() {
     let (mut mcp, _dir) = spawn();
     let (err, text) = mcp.call("search", serde_json::json!({"query": "release"}));
     assert!(!err, "the natural search call succeeds: {text}");
-    let value: Value = serde_json::from_str(&text)
-        .expect("the response parses as a bare compact JSON array, no prose");
-    let array = value
-        .as_array()
-        .expect("the response is a record array, not joined prose lines");
-    let meta = array.first().expect("the meta record always leads");
-    assert_eq!(
-        meta["type"], "meta",
-        "element 0 carries the type discriminator: {meta}"
-    );
-    assert_eq!(meta["tool"], "search", "element 0 names the tool: {meta}");
-    assert_eq!(
-        meta["scope"], "window",
-        "an empty session_id is the window scope (hours_back / all): {meta}"
-    );
-    assert!(
-        meta["sessions_searched"].is_u64(),
-        "the meta carries the searched count: {meta}"
-    );
-    assert!(
-        meta["sessions_with_hits"].is_u64(),
-        "the meta carries the with-hits count: {meta}"
-    );
-    for record in array[1..].iter() {
-        assert_eq!(
-            record["type"], "hit",
-            "every later record is a hit: {record}"
+    let header = common::text::header(&text);
+    assert!(header.starts_with("# search — query:"), "{header}");
+    assert!(header.contains("sessions searched"), "{header}");
+    assert!(header.contains("with hits"), "{header}");
+    let hits = common::text::bullets(&text);
+    assert!(!hits.is_empty(), "hits are bullets: {text}");
+    for hit in &hits {
+        // - score | session_id | ts | ROLE | fragment
+        let parts: Vec<&str> = hit.split(" | ").collect();
+        assert!(parts.len() >= 5, "each hit bullet has the fields: {hit}");
+        assert!(
+            parts[0].trim_start_matches("- ").parse::<f32>().is_ok(),
+            "score parses: {hit}"
         );
-        assert!(record["session_id"].is_string());
-        assert!(record["score"].is_number());
     }
-    let ids: Vec<&str> = array[1..]
-        .iter()
-        .filter_map(|r| r["session_id"].as_str())
-        .collect();
+    let ids: Vec<&str> = hits.iter().filter_map(|h| h.split(" | ").nth(1)).collect();
     assert!(
         !ids.iter().any(|id| id.contains("ses_old")),
         "the default window is 48 hours, not the whole store: {text}"
@@ -312,16 +292,8 @@ fn search_returns_the_bare_hit_record_array() {
         serde_json::json!({"query": "memory", "all": true}),
     );
     assert!(!err, "all: true search succeeds: {text}");
-    let value: Value = serde_json::from_str(&text).expect("all: true returns the array too");
-    let ids: Vec<&str> = value
-        .as_array()
-        .expect("the whole array shape holds on all: true")
-        .iter()
-        .skip(1)
-        .filter_map(|r| r["session_id"].as_str())
-        .collect();
     assert!(
-        ids.iter().any(|id| id.contains("ses_old")),
+        text.contains("ses_old"),
         "whole-store search is the explicit opt-in: {text}"
     );
     let (err, text) = mcp.call(
@@ -329,18 +301,11 @@ fn search_returns_the_bare_hit_record_array() {
         serde_json::json!({"query": "release", "session_id": "ses_alpha"}),
     );
     assert!(!err, "a scoped search call succeeds: {text}");
-    let value: Value = serde_json::from_str(&text).expect("a scoped call returns the array too");
-    let array = value.as_array().expect("the array shape holds when scoped");
-    assert_eq!(
-        array[0]["scope"], "ses_alpha",
-        "the meta record names the requested scope: {array:?}"
-    );
     assert!(
-        array[1..].iter().all(|r| r["session_id"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("ses_alpha")),
-        "the records cover only the requested scope: {array:?}"
+        common::text::bullets(&text)
+            .iter()
+            .all(|h| h.contains("ses_alpha")),
+        "the hits cover only the requested scope: {text}"
     );
     reap(&mut mcp);
 }

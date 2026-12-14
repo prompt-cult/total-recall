@@ -104,8 +104,8 @@ separately:
 
 Intermediates are written to a unique temporary file beside the artifact and
 published by atomic rename. Overflow files live
-under `$TMPDIR/total-recall/` as mode-600 JSONL on Unix and are pruned after 24
-hours by later capped calls. All of these files are disposable; do not commit a
+under `$TMPDIR/total-recall/` as mode-600 plain-text `.txt` on Unix and are
+pruned after 24 hours by later capped calls. All of these files are disposable; do not commit a
 cache or intermediate root that falls inside a Git repository. See
 [Output and overflow](tools.md#output-and-overflow) for paging and marker rules.
 

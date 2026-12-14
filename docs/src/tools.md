@@ -66,8 +66,9 @@ case-insensitive literal substring of the session directory.
 | Prior-period rollouts table | 24 hours | 24 hours | Not configurable |
 
 MCP listings select at most 200 rows before applying the response byte budget.
-The meta record reports `window_count`, and overflow metadata reports
-`records_returned` and `records_total`.
+The listing's text header reports `window_count` and the exact row range shown
+with its `next_offset` continuation (#140: `offset`/`limit` are real paging
+params on `list_sessions`).
 
 ## Extraction
 
@@ -96,63 +97,61 @@ extraction and `he_said_she_said_they_did` always read the full session.
 
 MCP extraction defaults to the most recent 100 records, with `limit` capped at
 1000. Its default byte budget is the 8 MiB ceiling; report tools instead default
-to 16384 bytes. `offset` is 0-based; omit it for the most recent page, or start
-at 0 and advance by the number of returned data records (or the overflow
-marker's `records_returned`). There is no `next_offset` field.
+to 16384 bytes. Every windowed output is TEXT with a header stating the exact
+range — `records {start}..{end} of {total}` — and the continuation
+`next_offset: {end}` (or `next_offset: none — fully covered`). `offset` is
+0-based; omit it for the most recent page, or start at 0 and continue with
+`offset = next_offset` (#149: the continuation is always explicit).
 
 CLI extraction is unbounded unless `--limit` or `--max-bytes` is supplied.
 `--max-record-bytes` independently clamps each record. Notices and truncation
-information go to stderr so stdout remains a data stream; CLI paging notices may
-include a `next_offset` suggestion.
+information go to stderr so stdout remains a data stream.
 
 For exact tool inputs and results, use `max_record_bytes: 0` or
-`--max-record-bytes 0`. A positive message clamp truncates `content` and
-`thinking`; `extract_by_type` instead emits a valid JSON preview marked
-`_truncated: true` when its record exceeds the clamp.
+`--max-record-bytes 0`. A positive `max_record_bytes` clips the record's text
+in the view and appends the law-3 pointer to the full record:
+`… [clipped N bytes — full record: sid://<session>?record=<key>]`.
 
 ## Output and overflow
 
-MCP `help`, `skill`, and `line_histogram` return text. Other MCP tools return a
-compact JSON array whose first element is a `type=meta` record.
+Every tool's primary output is TEXT (laws 4-5): each tool picks its own obvious
+format — a markdown bullet list for `list_sessions`, a delimited
+`--- #N [ROLE] ts ---` / `--- #N type=… ts=… ---` view for the extract tools,
+bullet hits for `search`, named sections for the summary tools. The MCP
+modality JSON-escapes the text via the standard crate (law 4); there is no
+record-array envelope and no JSONL sink.
 
 | Control | Contract |
 |---|---|
 | `max_bytes` | Default **16384** bytes for report tools and **8 MiB** for extraction; accepted from 1 through the hard ceiling of **8 MiB (8,388,608 bytes)**. Extraction also accepts 0 for its default; larger values are rejected, never unbounded. |
-| `max_record_bytes` | Per-record extraction clamp; **0** disables clamping and preserves exact tool inputs/results. Positive values accept 1..=8388608 bytes. Byte-budget overflow alone does not clamp records. |
-| `offset` | Paging cursor; advance by the marker's `records_returned` or by the number of returned data records. There is no `next_offset` field. |
-| Overflow file | Mode-600 JSONL under **`$TMPDIR/total-recall/`** with the complete selected stream, meta first; pruned by later capped calls after **24 hours**. |
+| `max_record_bytes` | Per-record extraction clamp; **0** disables clamping and preserves exact tool inputs/results. Positive values accept 1..=8388608 bytes. A clamped record always carries its `sid://` pointer (law 3). |
+| `offset`/`limit` | Real paging; the header states `records start..end of total` and `next_offset` (or `none — fully covered`). `list_sessions` takes `offset`/`limit` too. |
+| Overflow file | Mode-600 plain-text **`.txt`** under **`$TMPDIR/total-recall/`** carrying the WHOLE output; pruned by later capped calls after **24 hours**. Publication is fail-closed: a write failure is an error, never a marker pointing at a missing file (#148). |
 
-A positive `max_record_bytes` clamps `content` and `thinking`; `extract_by_type`
-emits a valid JSON preview marked `_truncated: true` when a record exceeds the
-clamp. Byte-budget overflow alone does not clamp records.
-
-When a record array exceeds `max_bytes`, the response keeps a never-torn array
-prefix followed by an `--- [EOF-TRUNCATED] ---` marker naming the complete
-mode-600 JSONL file under `$TMPDIR/total-recall/`. Each line is one compact JSON
-object, with meta first; later capped calls prune files older than 24 hours. Use
-MCP `line_histogram` to inspect them.
-
-Page with `offset`, advancing it by the marker's `records_returned` (or by the
-number of returned data records), not by bytes. There is no `next_offset` field.
+When text exceeds `max_bytes`, the response is the text cut at a line boundary
+followed by the `--- [EOF-TRUNCATED] ---` marker naming the full file with a
+`file://` pointer and `next_offset` (the first full-report line NOT returned).
+Use MCP `line_histogram` (`mode=extract, start=next_offset`) to continue from
+the file.
 
 **Never shrink output by piping it through `head`, `tail`, or a filter**
 (`grep`, `jq`, ...) to cut it down. Those can silently discard the
-`--- [EOF-TRUNCATED] ---` marker and hide the overflow, so records beyond the
-first page are lost. Bound the call with `max_bytes`, page with `offset`, and
-run `jq`/`rg`/`line_histogram` against the overflow file, which always holds
-the complete stream. The same rule applies to CLI output: when `--max-bytes` is
-set, truncation notices go to stderr so stdout remains a data stream — read
-stderr before treating stdout as complete.
+`--- [EOF-TRUNCATED] ---` marker and hide the overflow. Bound the call with
+`max_bytes`, page with `offset`/`next_offset`, and run `rg`/`line_histogram`
+against the overflow file, which always holds the complete stream. The same
+rule applies to CLI output: when `--max-bytes` is set, truncation notices go
+to stderr so stdout remains a data stream — read stderr before treating
+stdout as complete.
 
-CLI presentation is command-specific:
+CLI output is the same text the MCP tool serves:
 
-| Command | Default | Options |
+| Command | Output | Options |
 |---|---|---|
-| `list` | Text rows | `--markdown`, `--json` |
-| `profile` | Text | `--json` |
-| `user-messages` | JSON array | `--markdown`, `--json` |
-| `extract-by-type` | Raw `type,timestamp,json` lines | Presentation flags are ignored |
-| `he-said-she-said-they-did` | Bounded JSON record array | `--max-bytes` |
+| `list` | Markdown bullet list | `--hours`, `--max-bytes` |
+| `profile` | Markdown card | `--max-bytes` |
+| `user-messages` | Delimited text view | `--limit`, `--offset`, `--max-bytes`, `--max-record-bytes` |
+| `extract-by-type` | Delimited text view | same |
+| `he-said-she-said-they-did` | Text report | `--max-bytes` |
 
 The profile is computed fresh on every call, routed through the columnar read
 pipeline (live session map + clock-checked per-harness intermediate).

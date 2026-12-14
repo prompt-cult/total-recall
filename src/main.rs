@@ -54,14 +54,6 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub session: Option<String>,
 
-    /// Output as JSON where supported. CLI output is command-specific.
-    #[arg(long, global = true)]
-    pub json: bool,
-
-    /// Output as Markdown where supported. CLI output is command-specific.
-    #[arg(long, global = true)]
-    pub markdown: bool,
-
     /// Process the entire rollout
     #[arg(long, global = true)]
     pub full: bool,
@@ -254,6 +246,23 @@ pub enum Command {
 /// --full: entire session.
 /// A payload that cannot be read exits 2 with the path named on stderr: an
 /// unreadable rollout must never print as an empty session.
+/// Print a command's text output; `--max-bytes` caps it fail-closed through
+/// the text path (overflow file + file:// pointer + next_offset marker).
+fn print_capped(tool: &str, scope: &str, text: String, max_bytes: usize) {
+    if max_bytes > 0 {
+        match total_recall::report_cap::cap_text(tool, scope, text, max_bytes) {
+            Ok(t) => println!("{t}"),
+            Err(e) => {
+                eprintln!("error: {e}");
+                std::process::exit(2);
+            }
+        }
+    } else {
+        println!("{text}");
+    }
+    let _ = std::io::stdout().flush();
+}
+
 fn read_messages(
     adapter: &dyn RolloutAdapter,
     session_id: &str,
@@ -275,111 +284,6 @@ fn unwrap_read<T>(result: Result<T, String>) -> T {
             std::process::exit(2);
         }
     }
-}
-
-/// CLI-side bounding: unbounded by default. When `limit` or `max_bytes` is
-/// given, apply the same window/fit/clamp primitives as the MCP envelope and
-/// emit a truncation notice to stderr (stdout stays machine-parseable).
-fn bound_cli_messages(
-    mut messages: Vec<RolloutMessage>,
-    limit: usize,
-    offset: Option<usize>,
-    max_bytes: usize,
-    max_record_bytes: usize,
-) -> Vec<RolloutMessage> {
-    if limit == 0 && max_bytes == 0 && max_record_bytes == 0 {
-        return messages;
-    }
-    let total = messages.len();
-    let limit = if limit == 0 { total.max(1) } else { limit };
-    let (start, end) = total_recall::bound::window(total, offset, limit);
-    let mut windowed: Vec<RolloutMessage> = messages.drain(start..end).collect();
-    let max_record_bytes = total_recall::bound::normalize_max_record_bytes(max_record_bytes);
-    let mut clamped = 0usize;
-    for m in windowed.iter_mut() {
-        if total_recall::bound::clamp_message(m, max_record_bytes) {
-            clamped += 1;
-        }
-    }
-    if max_bytes > 0 {
-        let sized: Vec<total_recall::bound::SizedRecord> = windowed
-            .iter()
-            .map(|m| {
-                let json = serde_json::to_string(m).unwrap_or_default();
-                let bytes = json.len();
-                total_recall::bound::SizedRecord { json, bytes }
-            })
-            .collect();
-        // Even one record must fit; otherwise stdout would break the cap.
-        if sized
-            .first()
-            .is_some_and(|r| r.bytes.saturating_add(1) > max_bytes)
-        {
-            eprintln!(
-                "error: even one record ({}) exceeds --max-bytes ({}); raise --max-bytes or set --max-record-bytes to enable the clamp",
-                sized[0].bytes, max_bytes
-            );
-            std::process::exit(2);
-        }
-        let keep = total_recall::bound::fit_count(&sized, max_bytes);
-        windowed.truncate(keep);
-    }
-    let returned = windowed.len();
-    // An empty result window (paging past the end) cut nothing; never signal
-    // truncation for it.
-    if returned == 0 {
-        return windowed;
-    }
-    if returned < total || clamped > 0 {
-        eprintln!(
-            "TRUNCATED: returned records {}..{} of {}{}{}. Use --offset/--limit/--max-bytes to page.",
-            start,
-            start + returned,
-            total,
-            if clamped > 0 {
-                format!(", {} records clamped", clamped)
-            } else {
-                String::new()
-            },
-            if start + returned < total {
-                format!(", next_offset={}", start + returned)
-            } else {
-                String::new()
-            }
-        );
-    }
-    windowed
-}
-
-/// String variant for user-messages.
-fn bound_cli_strings(
-    messages: Vec<String>,
-    limit: usize,
-    offset: Option<usize>,
-    max_bytes: usize,
-    max_record_bytes: usize,
-) -> Vec<String> {
-    let wrapped: Vec<RolloutMessage> = messages
-        .into_iter()
-        .map(|content| RolloutMessage {
-            role: "user".to_string(),
-            content,
-            thinking: None,
-            tool_calls_summary: Vec::new(),
-            tool_call_details: Vec::new(),
-            tool_call_input: None,
-            tool_call_id: None,
-            tool_call_name: None,
-            tool_call_output: None,
-            model: None,
-            timestamp: None,
-            injected: false,
-        })
-        .collect();
-    bound_cli_messages(wrapped, limit, offset, max_bytes, max_record_bytes)
-        .into_iter()
-        .map(|m| m.content)
-        .collect()
 }
 
 #[tokio::main]
@@ -495,7 +399,13 @@ async fn main() -> Result<()> {
         } else {
             print!(
                 "{}",
-                total_recall::report_cap::cap_report("skill", "", md, max_bytes)
+                match total_recall::report_cap::cap_text("skill", "", md, max_bytes) {
+                    Ok(t) => t,
+                    Err(e) => {
+                        eprintln!("error: {e}");
+                        std::process::exit(2);
+                    }
+                }
             );
         }
         return Ok(());
@@ -566,45 +476,20 @@ async fn main() -> Result<()> {
                     LISTING_ROW_CAP
                 );
             }
-            if cli.markdown {
-                println!("| Session | Title | Lines | User | Assistant | Tool | Compaction |");
-                println!("|---------|-------|-------|------|-----------|------|------------|");
-                for s in &sessions {
-                    println!(
-                        "| {} | {} | {} | {} | {} | {} | {} |",
-                        s.session_id,
-                        s.title,
-                        s.line_count,
-                        s.user_count,
-                        s.assistant_count,
-                        s.tool_count,
-                        s.has_compaction
-                    );
-                }
-            } else if cli.json {
-                let rows: Vec<ListingRow> = sessions.iter().map(ListingRow::new).collect();
-                let json = match window_count {
-                    Some(window) => serde_json::to_string_pretty(&serde_json::json!({
-                        "sessions": rows,
-                        "window_count": window,
-                    }))?,
-                    None => serde_json::to_string_pretty(&rows)?,
-                };
-                println!("{json}");
-            } else {
-                for s in &sessions {
-                    println!(
-                        "{}  {}  lines={}  user={}  asst={}  tool={}  compaction={}",
-                        s.session_id,
-                        s.title,
-                        s.line_count,
-                        s.user_count,
-                        s.assistant_count,
-                        s.tool_count,
-                        s.has_compaction
-                    );
-                }
-            }
+            // Law 5: the CLI's listing is the same markdown bullet list the
+            // MCP tool returns. stdout is a stream; --max-bytes caps it
+            // fail-closed through the text path.
+            let rows: Vec<ListingRow> = sessions.iter().map(ListingRow::new).collect();
+            let text = total_recall::output::render_listing(
+                window_count.unwrap_or(rows.len()),
+                hours,
+                hours == 0,
+                None,
+                &rows,
+                0,
+                usize::MAX,
+            );
+            print_capped("list", "list", text, cli.max_bytes);
         }
 
         Command::Profile => {
@@ -616,55 +501,63 @@ async fn main() -> Result<()> {
                 adapter.as_ref(),
                 &session_id,
             ));
-            if cli.json {
-                let json = serde_json::to_string_pretty(&profile)?;
-                println!("{}", json);
-            } else {
-                println!("Session: {}", profile.session_id);
-                println!("File size: {} bytes", profile.file_size);
-                println!("Line count: {}", profile.line_count);
-                if let Some(ts) = &profile.first_ts {
-                    println!("First TS: {}", ts);
-                }
-                if let Some(ts) = &profile.last_ts {
-                    println!("Last TS: {}", ts);
-                }
-                println!("\nRole counts:");
-                for (role, count) in &profile.role_counts {
-                    println!("  {}: {}", role, count);
-                }
-                println!("\nInteresting events:");
-                for event in &profile.interesting_events {
-                    println!(
-                        "  line {} (gap {}): {:?} — {}",
-                        event.line_number, event.gap_lines, event.event_type, event.summary
-                    );
-                }
-            }
+            let text = total_recall::output::render_profile(adapter.name(), &profile);
+            print_capped("profile", &profile.session_id.clone(), text, cli.max_bytes);
         }
 
         Command::UserMessages => {
             // Read through the columnar pipeline (laws 1-3, 6-7) before the
-            // store read.
+            // store read; the delimited text view keeps each user message's
+            // real stream index for its sid:// clip pointer.
             let pipeline = total_recall::read_pipeline::ReadPipeline::new(adapter.as_ref());
-            let session_id = unwrap_read(pipeline.read_through(&session_id)).session_id;
-            let messages = unwrap_read(adapter.extract_user_messages(&session_id));
-            let messages = bound_cli_strings(
-                messages,
-                cli.limit,
-                cli.offset,
-                cli.max_bytes,
-                cli.max_record_bytes,
-            );
-            if cli.json || !cli.markdown {
-                let json = serde_json::to_string_pretty(&messages)?;
-                println!("{}", json);
-            } else {
-                for (i, msg) in messages.iter().enumerate() {
-                    println!("{}. {}", i + 1, msg);
-                    println!();
+            let through = unwrap_read(pipeline.read_through(&session_id));
+            let record_keys: Vec<String> = through
+                .records
+                .iter()
+                .map(|r| r.record_key.clone())
+                .collect();
+            let session_id = through.session_id;
+            let all = unwrap_read(adapter.read_session_mmap(&session_id));
+            let mut user: Vec<(usize, RolloutMessage)> = Vec::new();
+            for (i, m) in all.iter().enumerate() {
+                if m.role == "user" && !m.injected && !m.content.is_empty() {
+                    user.push((i, m.clone()));
                 }
             }
+            let total = user.len();
+            let limit = if cli.limit == 0 {
+                total.max(1)
+            } else {
+                cli.limit
+            };
+            let (start, end) = total_recall::bound::window(total, cli.offset, limit);
+            let messages: Vec<RolloutMessage> =
+                user[start..end].iter().map(|(_, m)| m.clone()).collect();
+            let keys: Vec<String> = user[start..end]
+                .iter()
+                .map(|(i, _)| {
+                    record_keys
+                        .get(*i)
+                        .cloned()
+                        .unwrap_or_else(|| i.to_string())
+                })
+                .collect();
+            let max_record_bytes =
+                total_recall::bound::normalize_max_record_bytes(cli.max_record_bytes);
+            let text = total_recall::output::render_messages(
+                "user-messages",
+                &session_id,
+                adapter.name(),
+                true,
+                total,
+                &messages,
+                &keys,
+                0,
+                0,
+                messages.len(),
+                max_record_bytes,
+            );
+            print_capped("user-messages", &session_id, text, cli.max_bytes);
         }
 
         Command::ExtractByType { types } => {
@@ -731,7 +624,8 @@ async fn main() -> Result<()> {
                     w.elided_messages
                 );
             }
-            // CLI: unbounded unless --limit/--max-bytes given.
+            // CLI: the same delimited text view as the MCP tool. Unbounded
+            // unless --limit/--max-bytes given; clips carry sid:// pointers.
             let limit = if cli.limit == 0 {
                 filtered.len().max(1)
             } else {
@@ -741,51 +635,43 @@ async fn main() -> Result<()> {
             let (start, end) = total_recall::bound::window(total, cli.offset, limit);
             let max_record_bytes =
                 total_recall::bound::normalize_max_record_bytes(cli.max_record_bytes);
-            let mut sized: Vec<total_recall::bound::SizedRecord> = Vec::with_capacity(end - start);
-            for e in &filtered[start..end] {
-                let (record, _) = total_recall::bound::clamp_record(&e.record, max_record_bytes);
-                let rec = serde_json::to_string(&record).unwrap_or_else(|_| "{}".to_string());
-                let line = format!(
-                    "{},{},{}",
-                    e.entry_type,
-                    total_recall::rollout::entry_timestamp(e.timestamp.as_deref()),
-                    rec
-                );
-                let bytes = line.len();
-                sized.push(total_recall::bound::SizedRecord { json: line, bytes });
-            }
-            // Even one record must fit; otherwise stdout would break the cap.
-            if cli.max_bytes > 0
-                && sized
-                    .first()
-                    .is_some_and(|r| r.bytes.saturating_add(1) > cli.max_bytes)
-            {
-                eprintln!(
-                    "error: even one record ({}) exceeds --max-bytes ({}); raise --max-bytes or set --max-record-bytes to enable the clamp",
-                    sized[0].bytes, cli.max_bytes
-                );
-                std::process::exit(2);
-            }
-            let kept = if cli.max_bytes > 0 {
-                &sized[..total_recall::bound::fit_count(&sized, cli.max_bytes)]
+            let pipeline2 = total_recall::read_pipeline::ReadPipeline::new(adapter.as_ref());
+            let record_keys: Vec<String> = pipeline2
+                .read_through(&session_id)
+                .map(|t| t.records.iter().map(|r| r.record_key.clone()).collect())
+                .unwrap_or_default();
+            let selected: Vec<String> = if want_all {
+                VALID.iter().map(|s| s.to_string()).collect()
             } else {
-                &sized[..]
+                types.clone()
             };
-            let returned = kept.len();
-            // An empty result window (paging past the end) cut nothing; never
-            // signal truncation for it.
-            if returned > 0 && (start > 0 || start + returned < total) {
-                eprintln!(
-                    "TRUNCATED: returned records {}..{} of {}. Use --offset/--limit/--max-bytes to page.",
-                    start,
-                    start + returned,
-                    total
-                );
-            }
-            for r in kept {
-                println!("{}", r.json);
-            }
-            let _ = std::io::stdout().flush();
+            let window = if cli.full {
+                total_recall::rollout::CompactionWindow {
+                    begins_at_compaction: false,
+                    elided_messages: 0,
+                }
+            } else {
+                adapter.compaction_window(&session_id).unwrap_or(
+                    total_recall::rollout::CompactionWindow {
+                        begins_at_compaction: false,
+                        elided_messages: 0,
+                    },
+                )
+            };
+            let text = total_recall::output::render_entries(
+                &session_id,
+                adapter.name(),
+                cli.full,
+                &selected,
+                &derived.notices,
+                &window,
+                &filtered,
+                &record_keys,
+                start,
+                end,
+                max_record_bytes,
+            );
+            print_capped("extract-by-type", &session_id, text, cli.max_bytes);
         }
 
         Command::SummaryCache => {
@@ -802,7 +688,8 @@ async fn main() -> Result<()> {
                 &messages,
                 through.source_max,
             );
-            println!("{}", serde_json::to_string_pretty(&status)?);
+            let text = total_recall::output::render_cache_status("summary-cache", &status);
+            print_capped("summary-cache", &session_id, text, cli.max_bytes);
         }
 
         Command::SummariseFrom { from_id } => {
@@ -850,7 +737,8 @@ async fn main() -> Result<()> {
                 &messages,
                 through.source_max,
             );
-            println!("{}", serde_json::to_string_pretty(&status)?);
+            let text = total_recall::output::render_cache_status("cache-delete-latest", &status);
+            print_capped("cache-delete-latest", &session_id, text, cli.max_bytes);
         }
 
         Command::PriorPeriodSummary => {

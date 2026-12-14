@@ -111,7 +111,7 @@ key and what data they send.
 
 ## Confirm the binding
 
-Call the `harness` tool. Its meta record names the selected harness:
+Call the `harness` tool. Its single text line names the selected harness:
 
 ```json
 {"type":"meta","tool":"harness","harness":"opencode"}

@@ -188,14 +188,7 @@ fn list_and_user_messages_work_without_any_vendor() {
     let out = run_cli(
         "list",
         &root,
-        &[
-            "--harness",
-            "vibe",
-            "--session",
-            SESSION_ID,
-            "list",
-            "--json",
-        ],
+        &["--harness", "vibe", "--session", SESSION_ID, "list"],
     );
     assert!(
         out.status.success(),

@@ -1,9 +1,8 @@
 pub mod bound;
-pub mod clip;
 pub mod harness;
-pub mod jsonl_sink;
 pub mod mcp;
 pub mod mercury;
+pub mod output;
 pub mod prompt;
 pub mod read_pipeline;
 pub mod recall;

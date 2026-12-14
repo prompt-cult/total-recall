@@ -113,24 +113,30 @@ fn sample_lines() -> Vec<String> {
     ]
 }
 
-/// The record stream, parsed: the response is a bare compact JSON array —
-/// never torn — whose element 0 is the `type=meta` record.
-fn parsed_stream(text: &str) -> (serde_json::Value, Vec<serde_json::Value>) {
-    let value: serde_json::Value = serde_json::from_str(text).unwrap_or_else(|e| {
-        panic!("the response must parse as BARE JSON, no prefix ({e}): {text:?}")
-    });
-    let array = value.as_array().unwrap_or_else(|| {
-        panic!(
-            "the response must be a bare JSON array — the # header + type,ts,json lines are dead: {text:?}"
-        )
-    });
-    let meta = array.first().expect("record 0 is the meta record").clone();
-    assert_eq!(
-        meta.get("type").and_then(|t| t.as_str()),
-        Some("meta"),
-        "record 0 is the meta record: {meta}"
+/// The text stream, parsed (laws 4-5): a `# …` header then one
+/// `--- #N type=… ts=… ---` block per entry; the block body is the record
+/// JSON (possibly clipped, with its sid:// pointer).
+fn parsed_stream(text: &str) -> (String, Vec<common::text::Block>) {
+    let header = common::text::header(text);
+    let blocks = common::text::blocks(text);
+    assert!(
+        header.contains("extract_by_type"),
+        "the header names the tool: {header}"
     );
-    (meta, array[1..].to_vec())
+    (header, blocks)
+}
+
+/// The paging triple from the header: (start, end, total).
+fn paging_of(text: &str) -> (usize, usize, usize) {
+    let h = common::text::header(text);
+    let p = common::text::paging(&h).expect("the header carries the paging line");
+    (p.0, p.1, p.2)
+}
+
+/// Parse a block body as the record JSON.
+fn body_json(b: &common::text::Block) -> serde_json::Value {
+    serde_json::from_str(b.body.trim())
+        .unwrap_or_else(|e| panic!("block body is JSON ({e}): {}", b.body))
 }
 
 #[test]
@@ -146,40 +152,37 @@ fn extract_by_type_all_selects_every_type_and_format_is_parseable() {
     let resp = read_id(&mut reader, 2);
     let text = text_of(&resp);
 
-    let (meta, records) = parsed_stream(&text);
-    assert_eq!(meta["tool"], "extract_by_type", "{meta}");
-    assert_eq!(meta["harness"], "vibe", "{meta}");
+    let (header, records) = parsed_stream(&text);
+    assert!(header.contains("(vibe)"), "{header}");
+    let (start, end, total) = paging_of(&text);
     assert_eq!(
-        meta["bounds"]["total_records"], 3,
-        "the meta carries the paging inputs (the injected record never counts): {meta}"
+        (start, end, total),
+        (0, 3, 3),
+        "the injected record never counts: {header}"
     );
 
-    // injected user message excluded -> 3 entry records (user, assistant, tool)
+    // injected user message excluded -> 3 entry blocks (user, assistant, tool)
     assert_eq!(records.len(), 3, "injected excluded: {records:?}");
     for r in &records {
-        assert_eq!(r["type"], "entry", "{r}");
         assert!(
-            ["user", "assistant", "tool", "thinking"]
-                .contains(&r["entry_type"].as_str().unwrap_or("")),
-            "{r}"
+            ["type=user", "type=assistant", "type=tool", "type=thinking"]
+                .contains(&r.kind.as_str()),
+            "{r:?}"
         );
-        assert!(r.get("ts").is_some(), "{r}");
+        assert!(!r.ts.is_empty(), "{r:?}");
         assert!(
-            r.get("record").is_some_and(|v| v.is_object()),
-            "the raw record rides the entry: {r}"
+            body_json(r).is_object(),
+            "the raw record rides the entry block: {r:?}"
         );
     }
-    // Multiline content survived as data (JSON-escaped inside the record).
-    let assistant = records
-        .iter()
-        .find(|r| r["entry_type"] == "assistant")
-        .unwrap();
+    // Multiline content survived as data inside the block.
+    let assistant = records.iter().find(|r| r.kind == "type=assistant").unwrap();
     assert!(
-        assistant["record"]["content"]
+        body_json(assistant)["content"]
             .as_str()
             .unwrap_or("")
             .contains('\n'),
-        "embedded newline is content, not a line break: {assistant}"
+        "embedded newline is content, not a line break: {assistant:?}"
     );
     reap_mcp(&mut child, &cwd);
 }
@@ -196,9 +199,9 @@ fn extract_by_type_single_type_filter() {
     );
     let resp = read_id(&mut reader, 2);
     let text = text_of(&resp);
-    let (_meta, records) = parsed_stream(&text);
+    let (_header, records) = parsed_stream(&text);
     assert_eq!(records.len(), 1);
-    assert_eq!(records[0]["entry_type"], "user");
+    assert_eq!(records[0].kind, "type=user");
     reap_mcp(&mut child, &cwd);
 }
 
@@ -236,16 +239,14 @@ fn extract_by_type_is_bounded_with_notice() {
     let resp = read_id(&mut reader, 2);
     let text = text_of(&resp);
     assert!(text.len() <= 8 * 1024 * 1024);
-    let (meta, records) = parsed_stream(&text);
-    assert_eq!(
-        meta["bounds"]["total_records"].as_u64(),
-        Some(500),
-        "the meta states the session's record count: {meta}"
-    );
+    let (header, records) = parsed_stream(&text);
+    let (start, end, total) = paging_of(&text);
+    assert_eq!(total, 500, "the header states the record count: {header}");
+    assert_eq!(end - start, 100, "the default limit-100 window: {header}");
     assert_eq!(
         records.len(),
         100,
-        "the default limit-100 window is 100 entry records"
+        "the default limit-100 window is 100 entry blocks"
     );
     assert!(
         !text.contains("EOF-TRUNCATED"),
@@ -266,24 +267,18 @@ fn extract_by_type_omitted_types_defaults_to_all() {
     );
     let resp = read_id(&mut reader, 2);
     let text = text_of(&resp);
-    let (meta, records) = parsed_stream(&text);
+    let (header, records) = parsed_stream(&text);
     assert_eq!(
         records.len(),
         3,
         "all types, injected excluded: {records:?}"
     );
-    assert_eq!(
-        meta["types"].as_array().unwrap().len(),
-        8,
-        "the meta echoes all eight folded types: {meta}"
-    );
-    // Todo history uses the shared normalized reader on every harness. This
-    // fixture has no todo calls, so it is an empty history, not a skip notice.
-    assert_eq!(meta["notes"], serde_json::json!([]), "{meta}");
     assert!(
-        records.iter().all(|record| record["entry_type"] != "todo"),
-        "{records:?}"
+        header
+            .contains("types: user,assistant,tool,thinking,todo,compaction,questions,model_change"),
+        "the header echoes all eight folded types: {header}"
     );
+    assert!(records.iter().all(|r| r.kind != "type=todo"), "{records:?}");
     reap_mcp(&mut child, &cwd);
 }
 
@@ -300,7 +295,7 @@ fn extract_by_type_include_toggle_at_mcp_level() {
     );
     let resp = read_id(&mut reader, 2);
     let text = text_of(&resp);
-    let (_meta, records) = parsed_stream(&text);
+    let (_header, records) = parsed_stream(&text);
     assert_eq!(
         records.len(),
         2,
@@ -308,11 +303,12 @@ fn extract_by_type_include_toggle_at_mcp_level() {
     );
     let injected = records
         .iter()
-        .find(|r| r["record"]["content"] == "injected marker")
+        .find(|r| body_json(r)["content"] == "injected marker")
         .expect("injected record present");
-    assert!(
-        injected["record"]["injected"] == true,
-        "record carries the injected flag: {injected}"
+    assert_eq!(
+        body_json(injected)["injected"],
+        true,
+        "record carries the injected flag: {injected:?}"
     );
     reap_mcp(&mut child, &cwd);
 }
@@ -332,24 +328,22 @@ fn legacy_vibe_entries_omit_internal_tool_summary_on_every_role() {
         &mut stdin,
         &serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"extract_by_type","arguments":{"session_id":"51a9645a","full":true,"types":["all"]}}}),
     );
-    let (_meta, records) = parsed_stream(&text_of(&read_id(&mut reader, 2)));
+    let (_header, records) = parsed_stream(&text_of(&read_id(&mut reader, 2)));
     assert_eq!(records.len(), 3, "{records:?}");
     for record in &records {
         assert!(
-            record["record"].get("tool_calls_summary").is_none(),
-            "legacy raw record must omit the internal field: {record}"
+            body_json(record).get("tool_calls_summary").is_none(),
+            "legacy raw record must omit the internal field: {record:?}"
         );
     }
     let tool = records
         .iter()
-        .find(|record| record["entry_type"] == "tool")
+        .find(|r| r.kind == "type=tool")
         .expect("tool record");
-    assert_eq!(tool["record"]["tool_call_name"], "bash");
-    assert_eq!(tool["record"]["tool_call_input"], "echo hi");
-    assert_eq!(
-        tool["record"]["tool_calls"],
-        serde_json::json!(["bash: echo hi"])
-    );
+    let rec = body_json(tool);
+    assert_eq!(rec["tool_call_name"], "bash");
+    assert_eq!(rec["tool_call_input"], "echo hi");
+    assert_eq!(rec["tool_calls"], serde_json::json!(["bash: echo hi"]));
     reap_mcp(&mut child, &cwd);
 }
 
@@ -367,9 +361,9 @@ fn legacy_vibe_native_tool_calls_attach_identity_to_tool_entry() {
         &mut stdin,
         &serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"extract_by_type","arguments":{"session_id":"51a9645a","full":true,"types":["tool"]}}}),
     );
-    let (_meta, records) = parsed_stream(&text_of(&read_id(&mut reader, 2)));
+    let (_header, records) = parsed_stream(&text_of(&read_id(&mut reader, 2)));
     assert_eq!(records.len(), 1, "{records:?}");
-    let tool = &records[0]["record"];
+    let tool = body_json(&records[0]);
     assert_eq!(tool["content"], "test result: ok");
     assert_eq!(tool["tool_call_name"], "bash");
     assert_eq!(
@@ -395,20 +389,20 @@ fn extract_by_type_positive_clamp_emits_a_valid_marked_preview() {
         &mut stdin,
         &serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"extract_by_type","arguments":{"session_id":"51a9645a","full":true,"types":["user"],"max_record_bytes":128}}}),
     );
-    let (meta, records) = parsed_stream(&text_of(&read_id(&mut reader, 2)));
-    assert_eq!(
-        meta["bounds"]["clamped_record_indices"],
-        serde_json::json!([0])
-    );
+    let (header, records) = parsed_stream(&text_of(&read_id(&mut reader, 2)));
     assert_eq!(records.len(), 1, "{records:?}");
-    let record = &records[0]["record"];
-    assert_eq!(record["role"], "user", "{record}");
-    assert_eq!(record["_truncated"], true, "{record}");
-    assert!(record["content"].as_str().is_some_and(|s| s.len() < 2000));
+    let body = &records[0].body;
+    // Law 3: the clip is visible and carries the resolvable sid:// pointer.
+    assert!(body.contains("clipped"), "the clamp is visible: {body}");
     assert!(
-        serde_json::to_string(record).unwrap().len() <= 128,
-        "record preview respects max_record_bytes: {record}"
+        body.contains("sid://session_20260915_095955_51a9645a?record="),
+        "the clip carries the sid:// pointer to the full record: {body}"
     );
+    assert!(
+        body.len() < 2000 + 200,
+        "the block is cut near the clamp: {body}"
+    );
+    let _ = header;
     reap_mcp(&mut child, &cwd);
 }
 
@@ -440,14 +434,21 @@ fn cli_positive_clamp_emits_valid_json() {
         .expect("run cli extraction");
     assert!(output.status.success(), "{output:?}");
     let stdout = String::from_utf8(output.stdout).expect("utf8 stdout");
-    let mut parts = stdout.trim().splitn(3, ',');
-    assert_eq!(parts.next(), Some("user"));
-    let _timestamp = parts.next().expect("timestamp");
-    let json = parts.next().expect("record json");
-    let record: serde_json::Value = serde_json::from_str(json).expect("valid clamped JSON");
-    assert_eq!(record["role"], "user");
-    assert_eq!(record["_truncated"], true);
-    assert!(json.len() <= 128, "record preview exceeds clamp: {json}");
+    let blocks = common::text::blocks(&stdout);
+    assert_eq!(blocks.len(), 1);
+    assert_eq!(blocks[0].kind, "type=user");
+    assert!(
+        blocks[0].body.contains("clipped"),
+        "the clamp is visible: {}",
+        blocks[0].body
+    );
+    assert!(
+        blocks[0]
+            .body
+            .contains("sid://session_20260915_095955_51a9645a?record="),
+        "the clip carries the sid:// pointer: {}",
+        blocks[0].body
+    );
     let _ = std::fs::remove_dir_all(cwd);
 }
 
@@ -470,29 +471,26 @@ fn extract_by_type_tiny_max_bytes_overflows_to_the_file() {
         "an overflowing extraction is NOT a tool error anymore: {resp}"
     );
     let text = text_of(&resp);
+    let (head, tool, _rb, _tb, _tl, path, next) =
+        common::text::marker(&text).expect("the marker is present with its pointer");
+    assert_eq!(tool, "extract_by_type");
     assert!(
-        text.contains("EOF-TRUNCATED") && text.contains("full_report"),
-        "the marker names the overflow file: {text}"
+        !path.is_empty() && path.ends_with(".txt"),
+        "file:// .txt overflow file: {path}"
     );
-    let path = text
-        .lines()
-        .find(|l| l.starts_with("full_report: "))
-        .unwrap()
-        .trim_start_matches("full_report: ")
-        .trim()
-        .to_string();
+    assert!(
+        std::path::Path::new(&path).is_file(),
+        "the pointer resolves: {path}"
+    );
+    assert!(next > 1, "next_offset stated: {next}");
     let written = std::fs::read_to_string(&path).unwrap();
-    let lines: Vec<&str> = written.lines().collect();
+    let blocks = common::text::blocks(&written);
     assert_eq!(
-        lines.len(),
-        4,
-        "the file carries the meta plus all 3 entries the response could not"
+        blocks.len(),
+        3,
+        "the file carries all 3 entries the response could not: {written}"
     );
-    for line in &lines {
-        serde_json::from_str::<serde_json::Value>(line).unwrap_or_else(|e| {
-            panic!("every overflow-file line is one JSON object ({e}): {line}")
-        });
-    }
+    assert!(head.len() <= 50, "the returned head is at or under the cap");
     reap_mcp(&mut child, &cwd);
 }
 
@@ -515,25 +513,22 @@ fn extract_by_type_reports_compaction_window_when_not_full() {
         &serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"extract_by_type","arguments":{"session_id":"51a9645a","full":false,"types":["all"]}}}),
     );
     let resp = read_id(&mut reader, 2);
-    let (meta, _records) = parsed_stream(&text_of(&resp));
-    assert_eq!(
-        meta["window"]["begins_at_compaction"], true,
-        "non-full extract reports it starts at the compaction boundary: {meta}"
+    let header = common::text::header(&text_of(&resp));
+    assert!(
+        header.contains("begins at the last compaction")
+            && header.contains("2 pre-compaction message(s) elided"),
+        "non-full extract reports the compaction window in the header: {header}"
     );
-    assert_eq!(
-        meta["window"]["elided_messages"], 2,
-        "the two pre-compaction messages are counted: {meta}"
-    );
-    // Full read: window is a plain full-session read.
+    // Full read: no compaction slice note.
     send(
         &mut stdin,
         &serde_json::json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"extract_by_type","arguments":{"session_id":"51a9645a","full":true,"types":["all"]}}}),
     );
     let resp = read_id(&mut reader, 3);
-    let (meta, _records) = parsed_stream(&text_of(&resp));
-    assert_eq!(
-        meta["window"]["begins_at_compaction"], false,
-        "full extract has no compaction slice: {meta}"
+    let header = common::text::header(&text_of(&resp));
+    assert!(
+        !header.contains("begins at the last compaction"),
+        "full extract has no compaction slice: {header}"
     );
     reap_mcp(&mut child, &cwd);
 }

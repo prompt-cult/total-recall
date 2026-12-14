@@ -127,39 +127,40 @@ total-recall --harness opencode search \
 MCP `search` takes `query`, one optional
 `session_id`, `hours_back` (default 48; `0` means that default), optional
 `directory`, `all`, and `max_bytes`. It does not take a `sessions` array.
-Hits are `type=hit` records ordered by token-occurrence score; `thinking: true`
-marks a match in reasoning. Unreadable sessions are reported in the meta record.
+Hits are `- score | session_id | ts | ROLE | fragment` bullets ordered by
+token-occurrence score; `[thinking]` marks a match in reasoning. Unreadable
+sessions are named in the `# unreadable:` header line.
 
 ## Response shapes and overflow
 
-MCP transport is JSON-RPC 2.0 over stdio. `help`, `skill`, and
-`line_histogram` return text. Record-shaped tools return a bare compact JSON
-array: element 0 is `{"type":"meta","tool":"…",…}`, followed by data records.
+MCP transport is JSON-RPC 2.0 over stdio. Every tool returns TEXT (laws 4-5):
+the MCP envelope JSON-escapes it via the standard crate — there is no
+record-array envelope. Each tool picks its own format: bullet lists for
+`list_sessions`/`search`, delimited `--- #N [ROLE] ts ---` blocks for
+`extract_messages`/`extract_user_messages`, `--- #N type=… ts=… ---` blocks
+for `extract_by_type`, named `###` sections for the summary tools.
 
 | Control | Contract |
 |---|---|
 | `max_bytes` | Default 16384 bytes for report tools and 8 MiB for extraction; accepted from 1 through the hard ceiling of 8 MiB (8,388,608 bytes). Extraction also accepts 0 for its default; larger values are rejected. |
-| `max_record_bytes` | Per-record clamp for extraction; `0` disables clamping and preserves exact inputs/results. Positive values accept 1..=8388608 bytes. |
-| `offset` | Page with this, advancing by the marker's `records_returned` or by the number of returned data records. There is no `next_offset` field. |
-| Overflow file | Mode-600 JSONL under `$TMPDIR/total-recall/`, containing the complete selected stream with meta first. Pruned by later capped calls after 24 hours. |
+| `max_record_bytes` | Per-record clamp for extraction; `0` disables clamping and preserves exact inputs/results. Positive values accept 1..=8388608 bytes. A clamped record always appends its `sid://<session>?record=<key>` pointer (law 3). |
+| `offset`/`limit` | Real paging. Every windowed output's header states `records start..end of total` and `next_offset` (or `none — fully covered`); continue with `offset = next_offset`. `list_sessions` takes `offset`/`limit` too. |
+| Overflow file | Mode-600 plain-text `.txt` under `$TMPDIR/total-recall/`, carrying the WHOLE output. Pruned by later capped calls after 24 hours. Publication is fail-closed (#148): a write failure is an error, never a marker. |
 
-When a record array would exceed `max_bytes`, the never-torn fitting prefix is
-followed by the `--- [EOF-TRUNCATED] ---` marker naming the complete JSONL file,
-one compact object per line with meta first. Byte-budget overflow alone does not
-clamp records: the file carries every selected record after any explicit
-per-record clamp. A positive clamp truncates `content`/`thinking`;
-`extract_by_type` emits valid JSON, using an `_truncated: true` object preview
-when the cap can hold the marker and a smaller valid preview otherwise.
+When text would exceed `max_bytes`, the response is the text cut at a line
+boundary followed by the `--- [EOF-TRUNCATED] ---` marker naming the full file
+with a `file://` pointer and `next_offset` (the first full-report line NOT
+returned). Continue with `line_histogram` `mode=extract start=next_offset`.
 
 ### Never shrink output with `head`, `tail`, or a filter
 
 Never pipe a response through `head`, `tail`, or a filter such as `grep`/`jq`
 to shrink it. Those can silently discard the `--- [EOF-TRUNCATED] ---` marker
-and hide overflow, so records beyond the first page are lost. Bound the
-response with `max_bytes`, page with `offset`, and use the overflow file for
-the complete stream: `rg`/`jq`/`line_histogram` operate on the file, not on a
-truncated pipe. CLI output is unbounded by default; when `--max-bytes` is set,
-notices go to stderr so stdout stays a data stream.
+and hide overflow, so content beyond the first page is lost. Bound the
+response with `max_bytes`, page with `offset`/`next_offset`, and use the
+overflow file for the complete stream: `rg`/`line_histogram` operate on the
+file, not on a truncated pipe. CLI output is unbounded by default; when
+`--max-bytes` is set, notices go to stderr so stdout stays a data stream.
 
 Session rows and profile metadata expose the session-level
 `model: {id, providerID, variant}` when recorded. Assistant message/entry
@@ -180,16 +181,11 @@ and file items as compact JSON, joined in source order with newlines; legacy
 Recipes:
 
 ```bash
-# Keep the parseable array prefix and remove the EOF marker:
-sed 's/--- \[EOF-TRUNCATED\] ---.*$//' response.txt
+# Grep the complete overflow stream (plain text):
+rg 'pattern' "$TMPDIR"/total-recall/list_sessions_*.txt
 
-# Search the complete overflow stream:
-rg 'pattern' "$TMPDIR"/total-recall/list_sessions_*.jsonl
-
-# Extract fields:
-jq -c 'select(.type=="row") | {session_id, title}' file.jsonl
-jq -c 'select(.type=="hit")  | {session_id, score, fragment}' file.jsonl
-jq -c 'select(.type=="meta")' file.jsonl
+# Continue an overflowing response from its marker:
+#   read next_offset, then: line_histogram({"file_path": full_report, "mode": "extract", "start": next_offset})
 
 # Profile a file through MCP:
 line_histogram({"file_path": "file.jsonl"})

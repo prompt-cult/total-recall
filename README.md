@@ -59,14 +59,18 @@ exact evidence.
 
 ## Overflow protection
 
-MCP record tools bound every response with `max_bytes` (default 16384 for report
-tools, 8 MiB for extraction; hard ceiling 8 MiB / 8,388,608 bytes). An
-overflowing response keeps a parseable array prefix followed by an
-`--- [EOF-TRUNCATED] ---` marker that names the
-complete stream: a private mode-600 JSONL file under `$TMPDIR/total-recall/`,
-pruned after 24 hours by later capped calls. Page with `offset`, advancing it
-by the marker's `records_returned`. `max_record_bytes` clamps individual
-records (`0` keeps them exact); byte-budget overflow alone does not clamp them.
+Every tool's output is TEXT (laws 4-5), bounded by `max_bytes` (default 16384
+for report tools, 8 MiB for extraction; hard ceiling 8 MiB / 8,388,608 bytes).
+An overflowing response is the text cut at a line boundary followed by an
+`--- [EOF-TRUNCATED] ---` marker that names the complete stream with a
+`file://` pointer (a private mode-600 `.txt` file under
+`$TMPDIR/total-recall/`, pruned after 24 hours by later capped calls) plus
+`next_offset`, the first full-report line not returned — publication is
+fail-closed, a write failure is an error (#148). Windowed outputs state
+`records start..end of total` and `next_offset` in their header; page with
+`offset = next_offset` (#149/#140). `max_record_bytes` clips individual
+records (`0` keeps them exact) and every clip carries its
+`sid://<session>?record=<key>` pointer to the full record (law 3).
 Never pipe output through `head`, `tail`, or a filter to shrink it: that can
 discard the marker and hide overflow. Extract from the overflow file with `jq`,
 `rg`, or MCP `line_histogram` instead. The
@@ -162,7 +166,7 @@ should read. See [MCP setup](https://prompt-cult.github.io/total-recall/mcp-setu
 
 ### 溢出保护
 
-MCP 记录工具用 `max_bytes` 限制每个响应（报告工具默认 16384，提取默认 8 MiB；硬上限 8 MiB / 8,388,608 字节）。溢出的响应会保留一个可解析的数组前缀，后跟 `--- [EOF-TRUNCATED] ---` 标记，指明完整流所在的位置：`$TMPDIR/total-recall/` 下一个私有的 mode-600 JSONL 文件，超过 24 小时后由后续受限调用清理。用 `offset` 分页，并按标记中的 `records_returned` 递增。`max_record_bytes` 钳制单条记录（`0` 表示保持原样）；仅字节预算溢出不会钳制记录。绝不要用 `head`、`tail` 或过滤器缩小输出：那可能丢弃标记并隐藏溢出。应改用 `jq`、`rg` 或 MCP `line_histogram` 从溢出文件中提取。完整约定参见[工具参考](https://prompt-cult.github.io/total-recall/tools-CN.html#输出与溢出)。
+每个工具的输出都是文本（法规 4-5），由 `max_bytes` 限制（报告工具默认 16384，提取默认 8 MiB；硬上限 8 MiB / 8,388,608 字节）。溢出的响应是按行边界切割的文本，后跟 `--- [EOF-TRUNCATED] ---` 标记：带 `file://` 指针指向 `$TMPDIR/total-recall/` 下私有的 mode-600 `.txt` 完整文件（24 小时后由后续受限调用清理），并带 `next_offset`（未返回的首个完整报告行号）——发布是失败关闭的，写失败即报错（#148）。带窗口的输出在头部写明 `records start..end of total` 与 `next_offset`；用 `offset = next_offset` 分页（#149/#140）。`max_record_bytes` 钳制单条记录（`0` 保持原样），每个剪辑都携带指向完整记录的 `sid://<会话>?record=<键>` 指针（法规 3）。绝不要用 `head`、`tail` 或过滤器缩小输出：那可能丢弃标记并隐藏溢出。应改用 `rg` 或 MCP `line_histogram` 读溢出文件。完整约定参见[工具参考](https://prompt-cult.github.io/total-recall/tools-CN.html#输出与溢出)。
 
 ### 安装
 

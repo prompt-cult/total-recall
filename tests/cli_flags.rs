@@ -61,9 +61,7 @@ fn global_flags_accepted_after_subcommand() {
 
 #[test]
 fn each_documented_global_flag_works_after_subcommand() {
-    let cases: [FlagCheck; 7] = [
-        (vec!["bin", "list", "--json"], |c| c.json),
-        (vec!["bin", "list", "--markdown"], |c| c.markdown),
+    let cases: [FlagCheck; 5] = [
         (vec!["bin", "list", "--full"], |c| c.full),
         (vec!["bin", "list", "--verbose"], |c| c.verbose),
         (vec!["bin", "list", "--session", "abc"], |c| {
@@ -147,11 +145,14 @@ fn user_messages_applies_record_clamp_without_other_bounds() {
         .output()
         .expect("run user-messages");
     assert!(output.status.success(), "{output:?}");
-    let messages: Vec<String> =
-        serde_json::from_slice(&output.stdout).expect("user-messages JSON array");
-    assert_eq!(messages.len(), 1);
-    assert!(messages[0].len() <= 20, "{}", messages[0]);
-    assert!(String::from_utf8_lossy(&output.stderr).contains("TRUNCATED"));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    // Law 5 + law 3: text output; the clipped record carries its sid:// pointer.
+    assert!(stdout.contains("--- #1 [USER]"), "{stdout}");
+    assert!(stdout.contains("clipped"), "the clamp is visible: {stdout}");
+    assert!(
+        stdout.contains("sid://session_20260915_095955_51a9645a?record="),
+        "the clip carries the resolvable sid:// pointer: {stdout}"
+    );
     let _ = std::fs::remove_dir_all(cwd);
 }
 
@@ -437,36 +438,31 @@ fn list_hours_scopes_the_listing_and_names_the_held_back_rows_on_stderr() {
         .arg("list")
         .arg("--hours")
         .arg("1")
-        .arg("--json")
         .env("TOTAL_RECALL_OPENCODE_ROOT", fixture.join("fixture.db"))
         .output()
-        .expect("spawn total-recall list --hours 1 --json");
+        .expect("spawn total-recall list --hours 1");
     assert!(
         scoped.status.success(),
         "list --hours 1 must succeed: {}",
         String::from_utf8_lossy(&scoped.stderr)
     );
 
-    // stdout is the scoped listing as machine-parseable JSON: the 200 most
-    // recent rows of the window plus the window count.
-    let stdout: serde_json::Value = serde_json::from_str(&String::from_utf8_lossy(&scoped.stdout))
-        .expect("scoped list --json prints one JSON object");
-    let sessions = stdout["sessions"]
-        .as_array()
-        .expect("the scoped listing renders its rows under `sessions`");
-    assert_eq!(
-        sessions.len(),
-        250_usize.min(LISTING_ROW_CAP),
-        "the scoped listing prints at most the cap rows of the window"
+    // Law 5: stdout is the text listing — a header stating the window and
+    // window_count, then one bullet per row.
+    let stdout = String::from_utf8_lossy(&scoped.stdout);
+    assert!(
+        stdout.starts_with("# list_sessions — window: 1h"),
+        "{stdout}"
     );
+    assert!(stdout.contains("window_count: 250"), "{stdout}");
+    let rows = stdout.matches("\n- ").count();
     assert_eq!(
-        stdout["window_count"].as_u64(),
-        Some(250),
-        "the scoped listing states how many rows the window holds"
+        rows,
+        250_usize.min(LISTING_ROW_CAP),
+        "the scoped listing prints at most the cap rows of the window: {stdout}"
     );
 
-    // The held-back count is a stderr notice, so stdout stays
-    // machine-parseable.
+    // The held-back count is a stderr notice, so stdout stays a data stream.
     let stderr = String::from_utf8_lossy(&scoped.stderr);
     assert!(
         stderr.contains("TRUNCATED: 250 sessions in the 1h window, 200 printed"),
@@ -474,28 +470,25 @@ fn list_hours_scopes_the_listing_and_names_the_held_back_rows_on_stderr() {
     );
 
     // --hours 0 (the default) keeps the unbounded stream: every session on
-    // stdout as a bare array, and no truncation notice.
+    // stdout, and no truncation notice.
     let unbounded = bin(&cwd)
         .arg("--harness")
         .arg("opencode")
         .arg("list")
-        .arg("--json")
         .env("TOTAL_RECALL_OPENCODE_ROOT", fixture.join("fixture.db"))
         .output()
-        .expect("spawn total-recall list --json");
+        .expect("spawn total-recall list");
     assert!(unbounded.status.success());
-    let rows: serde_json::Value = serde_json::from_str(&String::from_utf8_lossy(&unbounded.stdout))
-        .expect("the unbounded list prints one JSON array");
+    let stdout = String::from_utf8_lossy(&unbounded.stdout);
     assert_eq!(
-        rows.as_array().map(Vec::len),
-        Some(250),
-        "the unbounded stream lists every session, no cap"
+        stdout.matches("\n- ").count(),
+        250,
+        "the unbounded list prints every session"
     );
     assert!(
         !String::from_utf8_lossy(&unbounded.stderr).contains("TRUNCATED"),
-        "the unbounded stream never signals truncation"
+        "no truncation notice on the unbounded stream"
     );
-
     let _ = std::fs::remove_dir_all(&cwd);
 }
 

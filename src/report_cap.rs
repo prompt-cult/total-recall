@@ -1,16 +1,13 @@
-//! Flood control for tool responses.
+//! Flood control for tool responses — law 0's text path (laws 3-5).
 //!
-//! Every record-shaped MCP tool response streams through
-//! [`crate::jsonl_sink::JsonlSink`] — the dual-stream record-boundary cut
-//! with pure-JSONL overflow files. [`cap_report`] is the surviving TEXT path
-//! for exactly two tools whose outputs are genuinely not record streams:
-//! `help` (the skill markdown) and `line_histogram` (the awk table). A text
-//! response under `max_bytes` is returned untouched; an overflowing response
-//! is written whole to a private `.md` file under the user's temp directory,
-//! the returned text is cut at a line boundary, and it ends with a
-//! line-oriented EOF marker naming the tool, the byte counts, the line
-//! count, the full file's path, the prune policy and the file's line
-//! histogram.
+//! Every tool's primary output is TEXT (law 5: each tool picks its own
+//! textual format; law 4: the MCP modality JSON-escapes it via the standard
+//! crate). [`cap_text`] caps it: under `max_bytes` the text is returned
+//! untouched; over it the WHOLE text is published to a private overflow file
+//! under the user's temp directory and the return is cut at a line boundary
+//! with an EOF marker carrying the `file://` pointer to the whole (law 3) and
+//! the `next_offset` continuation line. Publication is FAIL-CLOSED: a write
+//! failure is an error, never a marker pointing at a missing file.
 //!
 //! The line histogram comes from the vendored `scripts/line_histogram.awk`
 //! (embedded at compile time), invoked with a direct `awk -f` spawn — the
@@ -59,11 +56,13 @@ pub fn prune_older_than_in(root: &Path, cutoff: SystemTime) {
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        // The overflow files come in two flavors: the surviving text-path
-        // reports (`.md`) and the dual-stream JSONL sinks (`.jsonl`). Both
-        // are pruned on the same policy; anything else — in particular the
-        // vendored awk script — is left alone.
-        if path.extension().is_none_or(|e| e != "md" && e != "jsonl") {
+        // Overflow files are plain-text reports (`.txt`; legacy `.md`/`.jsonl`
+        // from older builds) pruned on the same policy; anything else — in
+        // particular the vendored awk script — is left alone.
+        if path
+            .extension()
+            .is_none_or(|e| e != "md" && e != "jsonl" && e != "txt")
+        {
             continue;
         }
         let Ok(meta) = entry.metadata() else {
@@ -78,21 +77,6 @@ pub fn prune_older_than_in(root: &Path, cutoff: SystemTime) {
         if age_marker < cutoff {
             let _ = fs::remove_file(&path);
         }
-    }
-}
-
-fn write_private(path: &Path, content: &str) {
-    let _ = fs::create_dir_all(path.parent().unwrap_or(path));
-    let mut opts = fs::OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    if let Ok(mut f) = opts.open(path) {
-        use std::io::Write;
-        let _ = f.write_all(content.as_bytes());
     }
 }
 
@@ -313,51 +297,120 @@ pub fn overflow_file(tool: &str, scope: &str, ext: &str) -> PathBuf {
     ))
 }
 
-/// Flood control for the two text-path tools — `help` (the skill markdown)
-/// and `line_histogram` (the awk table). Every record-shaped tool streams
-/// through [`crate::jsonl_sink::JsonlSink`] instead; nothing routed here is
-/// JSON any more.
+/// The law-0 text cap (laws 3-5): every tool's primary output is TEXT. Under
+/// `max_bytes` the content is returned untouched. Over it, the WHOLE content
+/// is published to a private overflow file (mode 600, temp file + atomic
+/// rename) and the return is the content cut at a line boundary, followed by
+/// the EOF marker carrying:
 ///
-/// Under the cap the content is returned untouched. Over it, the full
-/// content is written to a private file (mode 600) under [`temp_root`], and
-/// the return is the content cut at a line boundary, followed by the
-/// line-oriented marker naming the tool, the returned and total byte counts,
-/// the total line count, the full file's path, the prune policy, and the
-/// file's line histogram.
+/// - `full_report: file://<path>` — law 3: a truncation without a pointer is
+///   illegal, and the whole is a real file, so the pointer is an ordinary
+///   `file://` URL that resolves;
+/// - `next_offset: K` — the paging/continuation contract (#149): the 1-based
+///   line in the full report where continuation resumes (the first line NOT
+///   returned); pass it to the line_histogram tool's `mode=extract` as
+///   `start`;
+/// - the byte/line counts and the prune policy.
 ///
-/// Every capped call first prunes overflow files older than 24 hours.
-pub fn cap_report(tool: &str, scope: &str, content: String, max_bytes: usize) -> String {
-    prune_older_than(
+/// FAIL-CLOSED (#148): if the overflow file cannot be created, written, or
+/// published, the call returns `Err` — the response never points at a
+/// missing or partial "complete" file. Every capped call first prunes
+/// overflow files older than 24 hours.
+pub fn cap_text(
+    tool: &str,
+    scope: &str,
+    content: String,
+    max_bytes: usize,
+) -> Result<String, String> {
+    cap_text_at(tool, scope, content, max_bytes, &temp_root())
+}
+
+/// [`cap_text`] against an explicit overflow root (the tests' seam).
+pub fn cap_text_at(
+    tool: &str,
+    scope: &str,
+    content: String,
+    max_bytes: usize,
+    root: &Path,
+) -> Result<String, String> {
+    prune_older_than_in(
+        root,
         SystemTime::now()
             .checked_sub(PRUNE_AFTER)
             .unwrap_or(SystemTime::UNIX_EPOCH),
     );
     let total = content.len();
     if total <= max_bytes {
-        return content;
+        return Ok(content);
     }
 
-    let path = overflow_file(tool, scope, "md");
-    write_private(&path, &content);
+    let path = overflow_file_at(root, tool, scope, "txt");
+    // Publish fail-closed: write a unique temp file, flush, rename into place.
+    // Any failure is an error, never a marker.
+    let tmp = path.with_extension(format!("txt.{}.tmp", std::process::id()));
+    let publish = (|| -> std::io::Result<()> {
+        fs::create_dir_all(path.parent().unwrap_or(Path::new(".")))?;
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut f = opts.open(&tmp)?;
+        {
+            use std::io::Write;
+            f.write_all(content.as_bytes())?;
+            f.flush()?;
+        }
+        fs::rename(&tmp, &path)?;
+        Ok(())
+    })();
+    if let Err(e) = publish {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!(
+            "overflow publication failed for {tool}: {e} — the full report was NOT written, so no pointer is emitted"
+        ));
+    }
     let total_lines = content.lines().count();
 
-    // cut at a line boundary at or under the cap
+    // Cut at a line boundary at or under the cap, never mid-UTF-8.
     let mut cut = max_bytes.min(total);
-    let bytes = content.as_bytes();
-    while cut > 0 && bytes[cut - 1] != b'\n' {
+    while cut > 0 && (content.as_bytes()[cut - 1] != b'\n' || !content.is_char_boundary(cut)) {
         cut -= 1;
     }
     if cut == 0 {
         cut = max_bytes.min(total);
+        while cut > 0 && !content.is_char_boundary(cut) {
+            cut -= 1;
+        }
     }
     let head = content[..cut].to_string();
     let returned = head.len();
+    let head_lines = head.lines().count();
+    let next_offset = head_lines + 1; // first full-report line NOT returned
 
-    let histogram = line_histogram(&path, None, None, None, None)
-        .unwrap_or_else(|e| format!("line histogram unavailable: {e}"));
-
-    format!(
-        "{head}--- [EOF-TRUNCATED] ---\ntool: {tool}\nreturned_bytes: {returned}\ntotal_bytes: {total}\ntotal_lines: {total_lines}\nfull_report: {}\nnote: overflow files older than 24 hours are pruned on every capped call; page the file with the line_histogram tool (mode=extract)\n\n{histogram}\n",
+    Ok(format!(
+        "{head}--- [EOF-TRUNCATED] ---\ntool: {tool}\nreturned_bytes: {returned}\ntotal_bytes: {total}\ntotal_lines: {total_lines}\nfull_report: file://{}\nnext_offset: {next_offset}\nnote: overflow files older than 24 hours are pruned on every capped call; continue from full_report line {next_offset} (line_histogram mode=extract start={next_offset})\n",
         path.display()
-    )
+    ))
+}
+
+/// [`overflow_file`] against an explicit root (the tests' seam).
+pub fn overflow_file_at(root: &Path, tool: &str, scope: &str, ext: &str) -> PathBuf {
+    let millis = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    let seq = OVERFLOW_SEQ.fetch_add(1, Ordering::Relaxed);
+    let clean_tool = tool.replace(['/', ' '], "_");
+    let clean_scope = if scope.is_empty() {
+        "all".to_string()
+    } else {
+        scope.replace(['/', ' '], "_")
+    };
+    let pid = std::process::id();
+    root.join(format!(
+        "{clean_tool}_{clean_scope}_{millis}_{pid}_{seq}.{ext}"
+    ))
 }

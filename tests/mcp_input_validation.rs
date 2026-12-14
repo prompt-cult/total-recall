@@ -638,24 +638,14 @@ fn list_sessions_rows_carry_no_cache_derived_markers() {
 
     let (err, text) = mcp.call("list_sessions", json!({"all": true}));
     assert!(!err, "the listing succeeds: {text}");
-    let listing: Value = serde_json::from_str(&text).expect("the listing is JSON");
-    let rows = listing
-        .as_array()
-        .expect("the bare record array")
-        .iter()
-        .filter(|r| r["type"] == "row")
-        .cloned()
-        .collect::<Vec<_>>();
+    // Law 5: the listing is text bullets; law 1: no cache-derived marker
+    // field exists anywhere in a row line.
+    let rows = common::text::bullets(&text);
     assert!(!rows.is_empty(), "the fixture store lists rows: {text}");
-
     for row in &rows {
         assert!(
-            row.get("summary_cache").is_none(),
-            "no cache-derived summary marker on a listing row: {row}"
-        );
-        assert!(
-            row.get("has_tantivy_index").is_none(),
-            "no shadow-index marker on a listing row: {row}"
+            !row.contains("summary_cache") && !row.contains("has_tantivy_index"),
+            "no cache-derived marker on a listing row: {row}"
         );
     }
 
@@ -663,10 +653,9 @@ fn list_sessions_rows_carry_no_cache_derived_markers() {
     // cache lives on under the cache root; only its listing marker is gone.
     let (err, text) = mcp.call("summary_cache", json!({"session_id": "ses_alpha"}));
     assert!(!err, "summary_cache still reads the ledger: {text}");
-    let status: Value = serde_json::from_str(&text).expect("the cache status is JSON");
     assert!(
-        status.to_string().contains("2026-10-18T11:00:00Z"),
-        "the seeded block is served: {status}"
+        text.contains("2026-10-18T11:00:00Z") && text.contains("part 1 (ids 1..2)"),
+        "the seeded block is served as text: {text}"
     );
     reap(&mut mcp);
 }

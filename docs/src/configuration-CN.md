@@ -73,7 +73,7 @@ cargo build --release --features mercury,mistral
 | `codex` | `~/.codex/.tr_cache/` | `~/.codex/.tr_intermediates/` | 同上 |
 | `pi` | `~/.pi/agent/.tr_cache/` | `~/.pi/agent/.tr_intermediates/` | 同上 |
 
-中间产物先写入产物旁的唯一临时文件，再通过原子重命名发布。溢出文件以 JSONL 形式位于 `$TMPDIR/total-recall/`，在 Unix 上权限为 mode-600，超过 24 小时后由后续受限调用清除。所有这些文件都是可丢弃的；不要提交位于 Git 仓库内部的缓存或中间产物根目录。分页和标记规则参见[输出与溢出](tools-CN.md#输出与溢出)。
+中间产物先写入产物旁的唯一临时文件，再通过原子重命名发布。溢出文件以 mode-600 纯文本 `.txt` 形式位于 `$TMPDIR/total-recall/`，超过 24 小时后由后续受限调用清除。所有这些文件都是可丢弃的；不要提交位于 Git 仓库内部的缓存或中间产物根目录。分页和标记规则参见[输出与溢出](tools-CN.md#输出与溢出)。
 
 `TOTAL_RECALL_SKILL_PATH` 将 `skill` 命令和 MCP 工具指向特定的 `SKILL.md`。否则它们会先在 `~/.config/opencode/skills/total-recall/SKILL.md` 查找，然后从可执行文件向上查找 `skills/total-recall/SKILL.md`。
 

@@ -52,7 +52,7 @@ MCP 列举总是使用自身的窗口。搜索在 `session_id` 省略或为空�
 | 搜索 | 48 小时 | `--hours 48` | MCP `all: true`；CLI `--hours 0` |
 | 上一周期卷表 | 24 小时 | 24 小时 | 不可配置 |
 
-MCP 列举在应用响应字节预算前最多选择 200 行。meta 记录报告 `window_count`，溢出元数据报告 `records_returned` 和 `records_total`。
+MCP 列举在应用响应字节预算前最多选择 200 行。列表的文本头报告 `window_count`、所示的确切行范围及其 `next_offset` 续页（#140：`list_sessions` 提供真实的 `offset`/`limit` 分页参数）。
 
 ## 提取
 
@@ -64,42 +64,36 @@ MCP 列举在应用响应字节预算前最多选择 200 行。meta 记录报告
 
 `extract_messages` 和 `extract_by_type` 默认从最后一个压缩点开始读取。穿透整个会话，请传 `full: true` 或 `--full`。用户消息提取和 `he_said_she_said_they_did` 总是读取完整会话。
 
-MCP 提取默认返回最近 100 条记录，`limit` 上限为 1000。其默认字节预算为 8 MiB 上限；报告工具的默认值则是 16384 字节。`offset` 从 0 开始；省略它表示最近一页，或者从 0 开始并按返回的数据记录数（或溢出标记中的 `records_returned`）前进。没有 `next_offset` 字段。
+MCP 提取默认返回最近 100 条记录，`limit` 上限为 1000。其默认字节预算为 8 MiB 上限；报告工具的默认值则是 16384 字节。每个带窗口的输出都是文本，头部写明确切范围——`records {start}..{end} of {total}`——以及续页 `next_offset: {end}`（或 `next_offset: none — fully covered`）。`offset` 从 0 开始；省略它表示最近一页，或从 0 开始并用 `offset = next_offset` 续页（#149：续页始终是显式的）。
 
-CLI 提取无界，除非提供了 `--limit` 或 `--max-bytes`。`--max-record-bytes` 独立钳制每条记录。提示与截断信息写入 stderr，因此 stdout 保持为数据流；CLI 分页提示可能包含建议的 `next_offset`。
+CLI 提取无界，除非提供了 `--limit` 或 `--max-bytes`。`--max-record-bytes` 独立钳制每条记录。提示与截断信息写入 stderr，因此 stdout 保持为数据流。
 
 要获得精确的工具输入与结果，使用 `max_record_bytes: 0` 或 `--max-record-bytes 0`。正的钳制会截断 `content` 和 `thinking`；`extract_by_type` 在记录超过钳制时改为发出标记为 `_truncated: true` 的合法 JSON 预览。
 
 ## 输出与溢出
 
-MCP 的 `help`、`skill` 和 `line_histogram` 返回文本。其他 MCP 工具返回紧凑 JSON 数组，其第一个元素是 `type=meta` 记录。
+每个工具的主输出都是文本（法规 4-5）：每个工具选择自己最直观的格式——`list_sessions` 用 markdown 项目符号列表，提取工具用分隔的 `--- #N [角色] 时间 ---` / `--- #N type=… 时间=… ---` 视图，`search` 用命中项目符号，摘要工具用命名节。MCP 通道通过标准 crate 对文本做 JSON 转义（法规 4）；没有记录数组信封，也没有 JSONL 汇。
 
-| 控制项 | 约定 |
+| 控制 | 约定 |
 |---|---|
-| `max_bytes` | 报告工具默认 **16384** 字节，提取默认 **8 MiB**；接受 1 到硬上限 **8 MiB（8,388,608 字节）**之间的值。提取还接受 0 表示默认值；更大的值会被拒绝，绝不会无界。 |
-| `max_record_bytes` | 单条提取记录的钳制；**0** 表示禁用钳制并保持工具输入/结果原样。正数接受 1..=8388608 字节。仅字节预算溢出不会钳制记录。 |
-| `offset` | 分页游标；按标记中的 `records_returned` 或返回的数据记录数递增。没有 `next_offset` 字段。 |
-| 溢出文件 | 位于 **`$TMPDIR/total-recall/`** 的 mode-600 JSONL，包含完整的所选流，meta 在前；超过 **24 小时** 后由后续受限调用清除。 |
+| `max_bytes` | 报告工具默认 **16384** 字节，提取默认 **8 MiB**；接受 1 到硬上限 **8 MiB（8,388,608 字节）**。提取还接受 0 表示其默认值；更大的值会被拒绝，绝不无界。 |
+| `max_record_bytes` | 单条记录的提取钳制；**0** 关闭钳制并保留精确的工具输入/结果。正值接受 1..=8388608 字节。被钳制的记录总是携带其 `sid://` 指针（法规 3）。 |
+| `offset`/`limit` | 真实分页；头部写明 `records start..end of total` 与 `next_offset`（或 `none — fully covered`）。`list_sessions` 也接受 `offset`/`limit`。 |
+| 溢出文件 | **`$TMPDIR/total-recall/`** 下 mode-600 纯文本 **`.txt`**，携带完整输出；超过 **24 小时** 后由后续受限调用清除。发布是失败关闭的：写失败是错误，绝不会发出指向不存在文件的标记（#148）。 |
 
-正数 `max_record_bytes` 会钳制 `content` 和 `thinking`；记录超过钳制值时，`extract_by_type` 发出标记为 `_truncated: true` 的合法 JSON 预览。仅字节预算溢出不会钳制记录。
+当文本超过 `max_bytes` 时，响应是按行边界切割的文本，后跟 `--- [EOF-TRUNCATED] ---` 标记，带有指向完整文件的 `file://` 指针和 `next_offset`（未返回的首行完整报告行号）。用 MCP `line_histogram`（`mode=extract, start=next_offset`）从文件续读。
 
-当记录数组超过 `max_bytes` 时，响应保留一个永不撕裂的数组前缀，后跟 `--- [EOF-TRUNCATED] ---` 标记，指明 `$TMPDIR/total-recall/` 下完整的 mode-600 JSONL 文件。每行是一个紧凑 JSON 对象，meta 在前；后续受限调用会清除超过 24 小时的文件。使用 MCP 的 `line_histogram` 检查它们。
+**绝不要用 `head`、`tail` 或过滤器管道缩小输出**。那可能丢弃 `--- [EOF-TRUNCATED] ---` 标记并隐藏溢出。应改为用 `max_bytes` 限制调用，用 `offset`/`next_offset` 分页，并对溢出文件运行 `rg`/`line_histogram`——它始终包含完整流。CLI 输出同样：设置 `--max-bytes` 时截断提示写入 stderr，stdout 保持数据流。
 
-用 `offset` 分页，并按标记中的 `records_returned`（或返回的数据记录数）递增，而不是按字节数。没有 `next_offset` 字段。
+CLI 输出与 MCP 工具提供的文本相同：
 
-**绝不要通过 `head`、`tail` 或过滤器（`grep`、`jq` 等）缩小输出。** 这些命令可能悄悄丢弃 `--- [EOF-TRUNCATED] ---` 标记并隐藏溢出，导致第一页之后的记录丢失。用 `max_bytes` 限制调用，用 `offset` 分页，并对溢出文件运行 `jq`/`rg`/`line_histogram`——溢出文件始终包含完整的流。同样的规则适用于 CLI 输出：设置了 `--max-bytes` 时，截断提示写入 stderr，因此 stdout 保持为数据流——在把 stdout 当作完整结果之前，先读 stderr。
-
-CLI 的呈现方式随命令而异：
-
-| 命令 | 默认 | 选项 |
+| 命令 | 输出 | 选项 |
 |---|---|---|
-| `list` | 文本行 | `--markdown`、`--json` |
-| `profile` | 文本 | `--json` |
-| `user-messages` | JSON 数组 | `--markdown`、`--json` |
-| `extract-by-type` | 原始 `type,timestamp,json` 行 | 忽略呈现选项 |
-| `he-said-she-said-they-did` | 有界 JSON 记录数组 | `--max-bytes` |
-
-剖析在每次调用时都重新计算，并经过列式读取管道（实时会话映射 + 带时钟检查的各 harness 中间产物）。
+| `list` | Markdown 项目符号列表 | `--hours`、`--max-bytes` |
+| `profile` | Markdown 卡片 | `--max-bytes` |
+| `user-messages` | 分隔文本视图 | `--limit`、`--offset`、`--max-bytes`、`--max-record-bytes` |
+| `extract-by-type` | 分隔文本视图 | 同上 |
+| `he-said-she-said-they-did` | 文本报告 | `--max-bytes` |
 
 ## 搜索
 

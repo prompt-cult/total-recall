@@ -400,27 +400,25 @@ fn mcp_search_returns_the_hit_record_array_and_retires_the_index_tools() {
         json!({"query":"mcpprobe","session_id":SESSION_PARTIAL,"hours_back":0}),
     );
     assert!(!err, "{text}");
-    let records: Value = serde_json::from_str(&text).unwrap();
-    let array = records.as_array().expect("a record array: {text}");
-    assert_eq!(array[0]["type"], "meta");
-    assert_eq!(array[0]["tool"], "search");
-    assert_eq!(array[0]["sessions_searched"], 1);
-    assert_eq!(array[0]["sessions_with_hits"], 1);
-    assert_eq!(array[0]["unmatched"], json!([]));
-    assert_eq!(array[0]["unreadable"], json!([]));
+    // Law 5: the response is TEXT — a header plus one bullet per hit, and no
+    // shadow-index bookkeeping vocabulary anywhere.
+    let header = common::text::header(&text);
+    assert!(header.contains("# search — query:"), "{header}");
     assert!(
-        !array[0].as_object().unwrap().contains_key("not_indexed")
-            && !array[0].as_object().unwrap().contains_key("stale")
-            && !array[0].as_object().unwrap().contains_key("corrupt"),
-        "no shadow-index bookkeeping in the meta record: {}",
-        array[0]
+        header.contains("1 sessions searched, 1 with hits"),
+        "{header}"
     );
-    assert_eq!(array[1]["type"], "hit");
-    assert_eq!(array[1]["session_id"], SESSION_ID);
     assert!(
-        array[1]["fragment"].as_str().unwrap().contains("mcpprobe"),
-        "{}",
-        array[1]
+        !text.contains("not_indexed") && !text.contains("stale") && !text.contains("corrupt"),
+        "no shadow-index bookkeeping: {text}"
+    );
+    let hits = common::text::bullets(&text);
+    assert_eq!(hits.len(), 1, "one hit bullet: {text}");
+    assert!(hits[0].contains(SESSION_ID), "{:?}", hits[0]);
+    assert!(
+        hits[0].contains("mcpprobe"),
+        "the fragment is in the bullet: {:?}",
+        hits[0]
     );
     assert_no_shadow_index(&mcp.root);
     assert_intermediate(&mcp.root);
@@ -431,8 +429,10 @@ fn mcp_search_returns_the_hit_record_array_and_retires_the_index_tools() {
         json!({"query":"mcpprobe","session_id":"no-such-session","hours_back":0}),
     );
     assert!(!err, "{text}");
-    let records: Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(records[0]["unmatched"], json!(["no-such-session"]));
+    assert!(
+        text.contains("unmatched session ids: no-such-session"),
+        "{text}"
+    );
 
     // An empty query is a tool error.
     let (err, text) = mcp.call("search", json!({"query":"  "}));
