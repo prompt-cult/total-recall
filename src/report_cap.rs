@@ -397,6 +397,32 @@ pub fn cap_text_at(
 }
 
 /// [`overflow_file`] against an explicit root (the tests' seam).
+/// Filename-safe form of a scope: every character outside `[A-Za-z0-9._-]` is
+/// replaced with `_`, and the result is bounded so a long scope (a Windows
+/// path, a deep repo path) cannot push the overflow file past the platform's
+/// path limit. `:` and `\` matter most: a Windows drive path used verbatim as a
+/// filename is `os error 123` (ERROR_INVALID_NAME), which took the whole
+/// overflow path down on win32.
+fn filename_safe_scope(scope: &str) -> String {
+    const MAX_SCOPE_CHARS: usize = 80;
+    let mut out: String = scope
+        .chars()
+        .take(MAX_SCOPE_CHARS)
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    // A name of all dots is not a writable file name on Windows either.
+    if out.is_empty() || out.chars().all(|c| c == '.') {
+        out = "all".to_string();
+    }
+    out
+}
+
 pub fn overflow_file_at(root: &Path, tool: &str, scope: &str, ext: &str) -> PathBuf {
     let millis = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -407,10 +433,52 @@ pub fn overflow_file_at(root: &Path, tool: &str, scope: &str, ext: &str) -> Path
     let clean_scope = if scope.is_empty() {
         "all".to_string()
     } else {
-        scope.replace(['/', ' '], "_")
+        filename_safe_scope(scope)
     };
     let pid = std::process::id();
     root.join(format!(
         "{clean_tool}_{clean_scope}_{millis}_{pid}_{seq}.{ext}"
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A scope that is a Windows path must never reach the filename verbatim:
+    /// `:` and `\` are ERROR_INVALID_NAME on win32 (os error 123), which took
+    /// the whole overflow path down for `line_histogram` on Windows CI.
+    #[test]
+    fn a_windows_path_scope_produces_a_writable_filename() {
+        let path = overflow_file_at(
+            Path::new("/tmp/x"),
+            "line_histogram",
+            r"C:\Users\me\AppData\Local\Temp\total-recall\list_abc_123.txt",
+            "txt",
+        );
+        let name = path.file_name().unwrap().to_str().unwrap();
+        assert!(!name.contains(':'), "no drive colon: {name}");
+        assert!(!name.contains('\\'), "no backslash: {name}");
+        assert!(!name.contains('/'), "no forward slash: {name}");
+        // It is still recognisably the tool's overflow file.
+        assert!(name.starts_with("line_histogram_"), "{name}");
+    }
+
+    /// A long scope is bounded: a deep path must not push the overflow file
+    /// past the platform path limit.
+    #[test]
+    fn a_long_scope_is_bounded() {
+        let long = "a".repeat(500);
+        let path = overflow_file_at(Path::new("/tmp/x"), "search", &long, "txt");
+        let name = path.file_name().unwrap().to_str().unwrap();
+        assert!(name.len() < 120, "bounded name, got {} chars", name.len());
+    }
+
+    /// A scope of only dots is not a writable Windows name; it falls back.
+    #[test]
+    fn a_dot_only_scope_falls_back_to_all() {
+        let path = overflow_file_at(Path::new("/tmp/x"), "list", "...", "txt");
+        let name = path.file_name().unwrap().to_str().unwrap();
+        assert!(name.contains("_all_"), "{name}");
+    }
 }
