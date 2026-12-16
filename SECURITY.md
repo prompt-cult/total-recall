@@ -101,7 +101,7 @@ snip rather than after, so a key cannot be cut in half and have its surviving
 prefix shipped; the log-mining tools
 (`list_sessions`, `profile_session`, `extract_messages`,
 `extract_user_messages`, `extract_by_type`, `he_said_she_said_they_did`,
-`index_sessions`, `tantivy_ranked_search`) make no outbound call
+`search`) make no outbound call
 at all and never transmit content.
 
 Two limits worth stating plainly. A credential in prose with no separator —
@@ -122,22 +122,21 @@ The binary writes only derived data outside the store:
 
 | Written | Path |
 |---------|------|
-| tantivy indexes | `<shadow root>/<session_id>/` |
-| index marker | `<shadow root>/<session_id>/total-recall-meta.json` |
-| profile cache (on by default) | `<shadow root>/tr_<session_id>_meta.json` |
-| summary-cache ledger | `<shadow root>/tr_<session_id>_summary.csv` |
-| summary-cache parts | `<shadow root>/tr_<session_id>_summary_parts/` |
+| columnar intermediate (per harness, per session) | `<intermediate root>/<harness>/<session_id>.parquet` + `.meta.json` |
+| summary-cache ledger | `<cache root>/tr_<session_id>_summary.csv` + `.meta.json` (law-2 clock pair) |
+| summary-cache parts | `<cache root>/tr_<session_id>_summary_parts/` |
 | response overflow files | `$TMPDIR/total-recall/` (mode-600 JSONL on Unix, pruned after 24 hours) |
 
-| Harness | Shadow root |
-|---------|-------------|
-| `opencode` | `~/.local/share/opencode/.tantivy/` |
-| `vibe` | `~/.vibe/logs/.tantivy/` |
-| `codex` | `~/.codex/.tantivy/` |
-| `pi` | `~/.pi/agent/.tantivy/` |
+| Harness | Cache root | Intermediate root |
+|---------|------------|-------------------|
+| `opencode` | `~/.local/share/opencode/.tr_cache/` | `~/.local/share/opencode/.tr_intermediates/` |
+| `vibe` | `~/.vibe/logs/.tr_cache/` | `~/.vibe/logs/.tr_intermediates/` |
+| `codex` | `~/.codex/.tr_cache/` | `~/.codex/.tr_intermediates/` |
+| `pi` | `~/.pi/agent/.tr_cache/` | `~/.pi/agent/.tr_intermediates/` |
 
-Indexes and profile caches rebuild from the store; summary caches may need to
-be regenerated. Overflow files are private on Unix and pruned after 24 hours.
+Columnar intermediates rebuild from the store via the clock check; summary
+caches may need to be regenerated. Overflow files are private on Unix and
+pruned after 24 hours.
 Never commit derived data.
 
 The operator-run

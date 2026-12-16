@@ -112,23 +112,15 @@ fn result_text(response: &serde_json::Value) -> String {
         .expect("text result")
 }
 
-fn records(text: &str) -> Vec<serde_json::Value> {
-    serde_json::from_str::<serde_json::Value>(text)
-        .expect("bare record array")
-        .as_array()
-        .expect("record array")
-        .to_vec()
+/// The slice-4 TEXT view: one delimited block per record.
+fn records(text: &str) -> Vec<common::text::Block> {
+    common::text::blocks(text)
 }
 
 fn overflow_path(text: &str) -> PathBuf {
-    assert!(text.contains("--- [EOF-TRUNCATED] ---"), "{text}");
-    PathBuf::from(
-        text.lines()
-            .find(|line| line.starts_with("full_report: "))
-            .expect("overflow path")
-            .trim_start_matches("full_report: ")
-            .trim(),
-    )
+    let (_, _, _, _, _, path, _) =
+        common::text::marker(text).expect("the EOF marker with its file:// pointer");
+    PathBuf::from(path)
 }
 
 fn assert_current_tool(record: &serde_json::Value) {
@@ -161,37 +153,45 @@ fn mcp_extract_messages_and_by_type_preserve_current_opencode_tool_payload() {
     ));
     let messages = records(&messages);
     for message in &messages {
-        assert!(message.get("tool_calls_summary").is_none(), "{message}");
+        assert!(
+            !message.body.contains("tool_calls_summary"),
+            "internal field stripped: {message:?}"
+        );
     }
     let assistant_call = messages
         .iter()
-        .find(|message| {
-            message["type"] == "message"
-                && message["role"] == "assistant"
-                && message["tool_calls"]
-                    .as_array()
-                    .is_some_and(|calls| !calls.is_empty())
-        })
+        .find(|message| message.kind == "[ASSISTANT]" && message.body.contains("call -> bash:"))
         .expect("assistant call identity in extract_messages");
     assert!(
-        assistant_call["tool_calls"][0]
-            .as_str()
-            .is_some_and(|call| call.starts_with("bash:")),
-        "{assistant_call}"
+        assistant_call.body.contains("call bash"),
+        "{assistant_call:?}"
     );
     let current = messages
         .iter()
-        .find(|message| message["type"] == "message" && message["role"] == "tool")
+        .find(|message| {
+            message.kind == "[TOOL]" && message.body.contains(&expected_current_content())
+        })
         .expect("current tool message");
-    assert_eq!(current["content"], expected_current_content(), "{current}");
-    assert_eq!(current["tool_call_input"], native_input(), "{current}");
+    assert!(
+        current.body.contains(&format!(
+            "tool_call_input={}",
+            serde_json::to_string(&native_input()).unwrap()
+        )),
+        "{current:?}"
+    );
     let legacy = messages
         .iter()
-        .filter(|message| message["type"] == "message" && message["role"] == "tool")
+        .filter(|message| message.kind == "[TOOL]")
         .nth(1)
         .expect("legacy tool message");
-    assert_eq!(legacy["content"], "legacy ok");
-    assert_eq!(legacy["tool_call_input"], legacy_input());
+    assert!(legacy.body.contains("legacy ok"), "{legacy:?}");
+    assert!(
+        legacy.body.contains(&format!(
+            "tool_call_input={}",
+            serde_json::to_string(&legacy_input()).unwrap()
+        )),
+        "{legacy:?}"
+    );
 
     let entries = result_text(&call_tool(
         &mut reader,
@@ -210,12 +210,14 @@ fn mcp_extract_messages_and_by_type_preserve_current_opencode_tool_payload() {
     let entries = records(&entries);
     let tool_entries: Vec<_> = entries
         .iter()
-        .filter(|entry| entry["type"] == "entry" && entry["entry_type"] == "tool")
+        .filter(|entry| entry.kind == "type=tool")
         .collect();
     assert_eq!(tool_entries.len(), 2, "{entries:?}");
-    assert_current_tool(&tool_entries[0]["record"]);
-    assert_eq!(tool_entries[1]["record"]["content"], "legacy ok");
-    assert_eq!(tool_entries[1]["record"]["tool_call_input"], legacy_input());
+    let rec0: serde_json::Value = serde_json::from_str(tool_entries[0].body.trim()).unwrap();
+    assert_current_tool(&rec0);
+    let rec1: serde_json::Value = serde_json::from_str(tool_entries[1].body.trim()).unwrap();
+    assert_eq!(rec1["content"], "legacy ok");
+    assert_eq!(rec1["tool_call_input"], legacy_input());
     reap(&mut child, &cwd);
 }
 
@@ -246,21 +248,17 @@ fn cli_extract_by_type_preserves_current_opencode_tool_payload() {
         .expect("run cli extraction");
     assert!(output.status.success(), "{output:?}");
     let stdout = String::from_utf8(output.stdout).expect("utf8 stdout");
-    let mut tools = stdout
-        .lines()
-        .map(|line| {
-            let mut parts = line.splitn(3, ',');
-            let kind = parts.next().expect("entry type");
-            let _timestamp = parts.next().expect("timestamp");
-            let json = parts.next().expect("record json");
-            assert_eq!(kind, "tool", "{line}");
-            serde_json::from_str::<serde_json::Value>(json).expect("tool record json")
-        })
-        .collect::<Vec<_>>();
+    let tools: Vec<common::text::Block> = records(&stdout)
+        .into_iter()
+        .filter(|b| b.kind == "type=tool")
+        .collect();
     assert_eq!(tools.len(), 2, "{stdout}");
-    assert_current_tool(&tools.remove(0));
-    assert_eq!(tools[0]["content"], "legacy ok");
-    assert_eq!(tools[0]["tool_call_input"], legacy_input());
+    let mut it = tools.into_iter();
+    let first: serde_json::Value = serde_json::from_str(it.next().unwrap().body.trim()).unwrap();
+    assert_current_tool(&first);
+    let second: serde_json::Value = serde_json::from_str(it.next().unwrap().body.trim()).unwrap();
+    assert_eq!(second["content"], "legacy ok");
+    assert_eq!(second["tool_call_input"], legacy_input());
     let _ = std::fs::remove_dir_all(cwd);
 }
 
@@ -296,27 +294,32 @@ fn byte_cap_overflow_keeps_exact_opencode_tool_payload() {
         let text = result_text(&call_tool(&mut reader, &mut stdin, id, tool, arguments));
         let path = overflow_path(&text);
         let written = std::fs::read_to_string(&path).expect("read overflow file");
-        let current = written
-            .lines()
-            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-            .find(|record| {
-                if tool == "extract_messages" {
-                    record["type"] == "message" && record["role"] == "tool"
-                } else {
-                    record["type"] == "entry"
-                        && record["entry_type"] == "tool"
-                        && record["record"]["content"] == expected_current_content()
-                }
-            })
-            .expect("current tool in overflow file");
-        let record = if tool == "extract_messages" {
-            &current
+
+        // The overflow file is the full TEXT view: the current tool's block
+        // carries the exact content and native input.
+        let blocks = records(&written);
+        if tool == "extract_messages" {
+            let current = blocks
+                .iter()
+                .find(|b| b.kind == "[TOOL]" && b.body.contains("first line"))
+                .expect("current tool block in overflow file");
+            assert!(
+                current.body.contains(&format!(
+                    "tool_call_input={}",
+                    serde_json::to_string(&native_input()).unwrap()
+                )),
+                "{current:?}"
+            );
         } else {
-            &current["record"]
-        };
-        assert_eq!(record["content"], expected_current_content(), "{record}");
-        assert_eq!(record["tool_call_input"], native_input(), "{record}");
-        assert!(record.get("tool_calls_summary").is_none(), "{record}");
+            let record = blocks
+                .iter()
+                .filter(|b| b.kind == "type=tool")
+                .find_map(|b| serde_json::from_str::<serde_json::Value>(b.body.trim()).ok())
+                .filter(|r| r["content"] == expected_current_content())
+                .expect("current tool entry in overflow file");
+            assert_eq!(record["tool_call_input"], native_input(), "{record}");
+            assert!(record.get("tool_calls_summary").is_none(), "{record}");
+        }
         let _ = std::fs::remove_file(path);
     }
     reap(&mut child, &cwd);

@@ -166,11 +166,7 @@ fn run_list(
     if let Some(root) = explicit_root {
         command.args(["--root", root.to_str().expect("UTF-8 fixture root")]);
     }
-    let output = command
-        .arg("list")
-        .arg("--json")
-        .output()
-        .expect("run total-recall list");
+    let output = command.arg("list").output().expect("run total-recall list");
     let _ = std::fs::remove_dir_all(&cwd);
     output
 }
@@ -181,12 +177,13 @@ fn listed_session_ids(output: &Output) -> Vec<String> {
         "list failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let rows: Vec<serde_json::Value> =
-        serde_json::from_slice(&output.stdout).expect("list JSON array");
-    rows.into_iter()
-        .map(|row| {
-            row["session_id"]
-                .as_str()
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    common::text::bullets(&stdout)
+        .into_iter()
+        .map(|line| {
+            line.trim_start_matches("- ")
+                .split(" | ")
+                .next()
                 .expect("row session_id")
                 .to_string()
         })

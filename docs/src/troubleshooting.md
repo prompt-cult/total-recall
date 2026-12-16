@@ -40,7 +40,7 @@ errors rather than creating a misleading empty index.
 
 ## An LLM tool is hidden or refuses a missing key
 
-`chat_with_summary_llm`, `summarise_from`, and `prior_period_summary` are
+`chat`, `summarise_from`, and `prior_period_summary` are
 opt-in and lossy. The default build has no LLM vendor. Build with
 `--features mercury`, `--features mistral`, or both, then configure the
 compiled-in default provider's key: `INCEPTION_API_KEY` for a Mercury-first
@@ -53,7 +53,7 @@ or an ancestor also works for provider-enabled builds, but the client controls
 that directory. The lossless log-mining tools need no key.
 
 CLI `--provider mercury|mistral` selects a vendor for all three commands.
-MCP `chat_with_summary_llm` has a `provider` field; `summarise_from` and
+MCP `chat` has a `provider` field; `summarise_from` and
 `prior_period_summary` use the compiled-in default. An unknown provider or one
 not compiled into the build is a setup error, not a missing-key error.
 
@@ -65,8 +65,8 @@ The local log-mining tools remain usable without it.
 ## "unknown LLM provider"
 
 The known CLI providers are `mercury` and `mistral`. `--provider` applies to
-`chat-with-summary-llm`, `summarise-from`, and `prior-period-summary`. The
-provider must also be compiled into the build. MCP `chat_with_summary_llm`
+`chat`, `summarise-from`, and `prior-period-summary`. The
+provider must also be compiled into the build. MCP `chat`
 accepts its own `provider` field; the other two MCP summary tools use the
 compiled-in default.
 
@@ -77,29 +77,28 @@ Install the release's `SKILL.md` at
 `TOTAL_RECALL_SKILL_PATH` to its absolute path. See
 [Installation](installation.md).
 
-## Search reports "not indexed", "stale", or "corrupt"
+## Search reports a session in "unreadable"
 
-Search never rebuilds an index. Run `total-recall --harness <name>
-rebuild-tantivy-index` or MCP `rebuild_tantivy_index` for the affected session or
-scope, then search again. `index` and `index_sessions` remain explicit indexing
-entry points.
-
-A corrupt or stale index is reported in the search metadata and skipped. An
-explicit rebuild replaces it; if the rebuild reports an error, inspect the
-named [shadow root](configuration.md#generated-files) rather than assuming the
-old index was preserved.
+Search reads every selected session through the columnar read pipeline. A
+session whose store cannot be read, or whose intermediate cannot be rebuilt,
+is named in the `unreadable` list of the search metadata — never silently
+skipped. The next search retries it: the clock check rebuilds the
+intermediate whole whenever the source has moved, so there is no separate
+rebuild command. If a session stays unreadable, inspect the store itself and
+the named [intermediate root](configuration.md#generated-files).
 
 ## Extraction is truncated
 
-MCP extraction returns a bounded JSON array. On overflow, an EOF marker names a
-JSONL file containing the complete selected stream. Advance `offset` by the
-returned data-record count or the marker's `records_returned`; metadata has no
-`next_offset`.
+MCP extraction returns bounded TEXT. On overflow, the EOF marker names a
+plain-text file (its `file://` pointer) containing the complete stream, and
+states `next_offset` — the first full-report line not returned. Continue with
+`offset = next_offset` or `line_histogram mode=extract start=next_offset`.
 
 Never pipe the response through `head`, `tail`, or a filter to shrink it: that
 can discard the `--- [EOF-TRUNCATED] ---` marker and hide overflow. Read the
-named JSONL file instead. Report tools default to `max_bytes: 16384` with an
-8 MiB ceiling; `max_record_bytes: 0` keeps records exact. Byte-budget overflow
+named file instead. Report tools default to `max_bytes: 16384` with an
+8 MiB ceiling; `max_record_bytes: 0` keeps records exact, and a positive clamp
+clips with a `sid://` pointer to the full record. Byte-budget overflow
 alone does not clamp records. CLI extraction is unbounded unless `--limit` or
 `--max-bytes` is set; notices go to stderr.
 

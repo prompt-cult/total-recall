@@ -29,8 +29,10 @@
 //!   rejected (strict).
 //! * `record=` with an empty value is rejected.
 //! * More than one `record` parameter is rejected.
-//! * A pointer with no query part is valid and selects the whole session
-//!   (`record` is `None`); a `?` with nothing after it is an error.
+//! * `record` is mandatory: a pointer with no query part (or no `record=`
+//!   parameter) is rejected — the grammar has exactly one shape,
+//!   `sid://<session-id>?record=<record-id>`, and the resolver rejects
+//!   anything else.
 //! * Any malformed or unexpected text is rejected: bare parameters without
 //!   `=`, empty parameters from stray `&` separators, fragment markers,
 //!   whitespace, control bytes, non-ASCII characters, and any other byte
@@ -70,28 +72,17 @@ impl SidUri {
         &self.session
     }
 
-    /// The record key, if the pointer names one.
-    pub fn record(&self) -> Option<&str> {
-        self.record.as_deref()
-    }
-
-    /// Emit a whole-session pointer (no `record` parameter).
-    ///
-    /// The tool-side emit entry point: pointers are emitted by the tool,
-    /// copied verbatim by the caller, and resolved by the tool. Fails with
-    /// [`SidUriError::MissingSession`] on an empty session id,
-    /// [`SidUriError::Other`] on characters outside the token alphabet, and
-    /// [`SidUriError::TooLong`] when the rendered pointer would exceed
-    /// [`MAX_SID_URI_BYTES`].
-    pub fn new(session: impl Into<String>) -> Result<Self, SidUriError> {
-        Self::build(session.into(), None)
+    /// The record key — always present: the grammar admits no session-only
+    /// pointer.
+    pub fn record(&self) -> &str {
+        self.record.as_deref().unwrap_or("")
     }
 
     /// Emit a pointer naming one record inside the session (the
     /// backend-neutral `record` key: a part key on sqlite, a line number on
     /// an append-only JSONL rollout).
     ///
-    /// Same validation as [`SidUri::new`], plus
+    /// Same validation as [`SidUri::build`], plus
     /// [`SidUriError::EmptyRecord`] and the token alphabet for the record
     /// id. Every pointer this returns satisfies `parse(p.format()) == Ok(p)`.
     pub fn with_record(
@@ -101,9 +92,9 @@ impl SidUri {
         Self::build(session.into(), Some(record.into()))
     }
 
-    /// The shared constructor behind [`SidUri::new`] and
-    /// [`SidUri::with_record`]: one validator so an emitted pointer can never
-    /// fail its own round-trip through [`parse`].
+    /// The shared constructor behind [`SidUri::with_record`]: one validator
+    /// so an emitted pointer can never fail its own round-trip through
+    /// [`parse`].
     fn build(session: String, record: Option<String>) -> Result<Self, SidUriError> {
         if session.is_empty() {
             return Err(SidUriError::MissingSession);
@@ -138,7 +129,9 @@ impl SidUri {
     pub fn format(&self) -> String {
         match &self.record {
             Some(record) => format!("sid://{}?record={}", self.session, record),
-            None => format!("sid://{}", self.session),
+            // Unreachable after the grammar tightening: every constructed
+            // SidUri carries a record. Kept total so format() never panics.
+            None => format!("sid://{}?record=", self.session),
         }
     }
 }
@@ -153,6 +146,8 @@ pub enum SidUriError {
     MissingSession,
     /// A `?` is present but the query part is empty.
     MissingQuery,
+    /// No `record=` parameter: the grammar admits no session-only pointer.
+    MissingRecord,
     /// A query parameter other than `record` appears (strict rejection).
     UnknownQueryParam(String),
     /// `record=` is present with an empty value.
@@ -174,6 +169,12 @@ impl std::fmt::Display for SidUriError {
             Self::MissingSession => write!(f, "session id is missing (empty authority)"),
             Self::MissingQuery => {
                 write!(f, "query marker '?' is present but the query is empty")
+            }
+            Self::MissingRecord => {
+                write!(
+                    f,
+                    "record= is required: sid://<session-id>?record=<record-id>"
+                )
             }
             Self::UnknownQueryParam(key) => {
                 write!(
@@ -257,8 +258,11 @@ pub fn parse(input: &str) -> Result<SidUri, SidUriError> {
             record = Some(value.to_string());
         }
     }
+    let Some(record) = record else {
+        return Err(SidUriError::MissingRecord);
+    };
     Ok(SidUri {
         session: authority.to_string(),
-        record,
+        record: Some(record),
     })
 }

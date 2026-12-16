@@ -402,7 +402,6 @@ impl VibeAdapter {
                     .and_then(|p| p.as_str())
                     .map(str::to_string),
                 child_sessions: Vec::new(),
-                has_tantivy_index: false,
                 backend_kind: Some(BackendKind::File),
                 ctime: std::fs::metadata(path).and_then(|m| m.created()).ok(),
                 mtime: unified_payload_mtime(path),
@@ -416,22 +415,13 @@ impl VibeAdapter {
     /// Profile of a unified session: real counters from the store's records.
     /// The interesting-events classification mirrors the legacy loop's
     /// tool-call families (todo, git operations) over the summarized calls.
-    fn profile_unified(&self, session_id: &str, cache: bool) -> ReadResult<SessionProfile> {
+    fn profile_unified(&self, session_id: &str) -> ReadResult<SessionProfile> {
         let canonical = self
             .resolve_canonical_id(session_id)
             .unwrap_or_else(|| session_id.to_string());
         let dir = self
             .unified_session_dir(&canonical)
             .ok_or_else(|| no_session_error(&self.root, session_id))?;
-
-        let cache_path = crate::profile_cache::cache_path(&self.shadow_index_root(), &canonical);
-        let stamp = unified_payload_mtime(&dir)
-            .and_then(|t| t.duration_since(std::time::SystemTime::UNIX_EPOCH).ok())
-            .map(|d| d.as_millis() as i64)
-            .unwrap_or(0);
-        if cache && let Some(cached) = crate::profile_cache::read_fresh(&cache_path, stamp) {
-            return Ok(cached);
-        }
 
         let messages = self.unified_messages(&dir)?;
         let model = vibe_session_model(self.read_meta(&dir).as_ref());
@@ -507,13 +497,9 @@ impl VibeAdapter {
             first_ts,
             last_ts,
             role_counts,
-            has_tantivy_index: false,
             model,
             interesting_events,
         };
-        if cache {
-            crate::profile_cache::write(&cache_path, &profile);
-        }
         Ok(profile)
     }
 
@@ -631,7 +617,6 @@ impl VibeAdapter {
                     .map(str::to_string),
                 parent_session_id,
                 child_sessions: Vec::new(),
-                has_tantivy_index: false,
                 backend_kind: Some(BackendKind::File),
                 ctime: std::fs::metadata(path).and_then(|m| m.created()).ok(),
                 mtime: std::fs::metadata(&messages_path)
@@ -797,11 +782,11 @@ impl RolloutAdapter for VibeAdapter {
         "vibe"
     }
 
-    fn shadow_index_root(&self) -> PathBuf {
+    fn cache_root(&self) -> PathBuf {
         self.root
             .parent()
             .unwrap_or(Path::new("."))
-            .join(".tantivy")
+            .join(".tr_cache")
     }
 
     fn list_sessions(&self) -> Vec<SessionSummary> {
@@ -837,28 +822,6 @@ impl RolloutAdapter for VibeAdapter {
         })
     }
 
-    fn resolve_index_session_id(&self, session_id: &str) -> Option<String> {
-        if session_id.is_empty() {
-            return self.resolve_canonical_id(session_id);
-        }
-        let dirs = self.session_dirs();
-        if let Some((name, _)) = dirs.iter().find(|(name, _)| name == session_id) {
-            return Some(name.clone());
-        }
-        let stamp = |path: &Path| {
-            std::fs::metadata(path.join("messages.jsonl"))
-                .and_then(|m| m.modified())
-                .ok()
-                .or_else(|| unified_payload_mtime(path))
-                .unwrap_or(std::time::SystemTime::UNIX_EPOCH)
-        };
-        dirs.iter()
-            .filter(|(name, _)| name.contains(session_id))
-            .max_by_key(|(_, path)| stamp(path))
-            .map(|(name, _)| name.clone())
-            .or_else(|| self.resolve_canonical_id(session_id))
-    }
-
     fn payload_stamp(&self, session_id: &str) -> Option<i64> {
         let canonical = self.resolve_canonical_id(session_id)?;
         let stamp = if canonical.contains('-') && self.unified_session_dir(&canonical).is_some() {
@@ -871,7 +834,7 @@ impl RolloutAdapter for VibeAdapter {
                     .ok()
             })
         };
-        stamp.and_then(super::system_time_secs)
+        stamp.and_then(super::system_time_millis)
     }
 
     fn resolve_location(&self, session_id: &str) -> ReadResult<(String, PathBuf)> {
@@ -954,9 +917,9 @@ impl RolloutAdapter for VibeAdapter {
         Ok(slice_from_markers(messages, &markers))
     }
 
-    fn profile_session_opts(&self, session_id: &str, cache: bool) -> ReadResult<SessionProfile> {
+    fn profile_session(&self, session_id: &str) -> ReadResult<SessionProfile> {
         if self.unified_session_dir(session_id).is_some() {
-            return self.profile_unified(session_id, cache);
+            return self.profile_unified(session_id);
         }
         let canonical = self
             .resolve_canonical_id(session_id)
@@ -964,16 +927,6 @@ impl RolloutAdapter for VibeAdapter {
         let path = self
             .messages_path(&canonical)
             .ok_or_else(|| no_session_error(&self.root, session_id))?;
-
-        let cache_path = crate::profile_cache::cache_path(&self.shadow_index_root(), &canonical);
-        if cache
-            && let Some(cached) = crate::profile_cache::read_fresh(
-                &cache_path,
-                crate::profile_cache::mtime_ms(&path).unwrap_or(0),
-            )
-        {
-            return Ok(cached);
-        }
 
         let data = std::fs::read(&path).map_err(|e| read_error(&path, &e))?;
         let model = vibe_session_model(
@@ -1120,13 +1073,9 @@ impl RolloutAdapter for VibeAdapter {
             first_ts,
             last_ts,
             role_counts,
-            has_tantivy_index: false,
             model,
             interesting_events,
         };
-        if cache {
-            crate::profile_cache::write(&cache_path, &profile);
-        }
         Ok(profile)
     }
 
@@ -1243,6 +1192,7 @@ impl RolloutAdapter for VibeAdapter {
                 entry_type,
                 timestamp: message.timestamp.clone(),
                 record,
+                msg_index: Some(index),
             });
             if let Some(thinking) = &message.thinking
                 && !thinking.is_empty()
@@ -1256,6 +1206,7 @@ impl RolloutAdapter for VibeAdapter {
                         "thinking": thinking,
                         "timestamp": message.timestamp,
                     }),
+                    msg_index: Some(index),
                 });
             }
         }

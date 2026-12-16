@@ -28,7 +28,7 @@ total-recall --root /path/to/opencode-copy mcp --harness opencode
 
 ## 可选 LLM 摘要
 
-核心日志挖掘在本地完成且不需要密钥：列举、剖析、提取、索引、搜索、摘要缓存检查、阅读报告、`help`、`skill` 和 `line_histogram` 都不需要 API 密钥。
+核心日志挖掘在本地完成且不需要密钥：列举、剖析、提取、搜索、摘要缓存检查、阅读报告、`help`、`skill` 和 `line_histogram` 都不需要 API 密钥。
 
 三个有损 MCP 工具可以调用外部 LLM：
 
@@ -36,7 +36,7 @@ total-recall --root /path/to/opencode-copy mcp --harness opencode
 |---|---|---|
 | `summarise_from` | `summarise-from` | 编译内置默认提供商 |
 | `prior_period_summary` | `prior-period-summary` | 编译内置默认提供商 |
-| `chat_with_summary_llm` | `chat-with-summary-llm` | MCP `provider` 或 CLI `--provider`；省略时使用编译内置默认提供商 |
+| `chat` | `chat` | MCP `provider` 或 CLI `--provider`；省略时使用编译内置默认提供商 |
 
 这些工具会把选定的文本发送给提供商。不要对必须保持本地的历史调用它们。常见的密钥模式在请求前会被脱敏，但脱敏并不保证所有敏感内容都被移除。
 
@@ -54,26 +54,26 @@ cargo build --release --features mercury,mistral
 
 通过进程环境或 MCP 注册的环境块提供密钥。工作目录或其父目录中的 `.env` 也会被支持提供商的构建加载。由于 MCP 客户端控制服务器的工作目录，注册环境才是最可靠的途径。
 
-在 CLI 上，全局 `--provider mercury|mistral` 适用于 `chat-with-summary-llm`、
-`summarise-from` 和 `prior-period-summary`。MCP 的 `chat_with_summary_llm` 接受等价的 `provider` 字段。`summarise_from` 和 `prior_period_summary` 没有 MCP 提供商选择器，使用编译内置默认提供商。MCP 服务器不会读取 CLI 的 `--provider` 标志。
+在 CLI 上，全局 `--provider mercury|mistral` 适用于 `chat`、
+`summarise-from` 和 `prior-period-summary`。MCP 的 `chat` 接受等价的 `provider` 字段。`summarise_from` 和 `prior_period_summary` 没有 MCP 提供商选择器，使用编译内置默认提供商。MCP 服务器不会读取 CLI 的 `--provider` 标志。
 
 在 <https://platform.inceptionlabs.ai> 获取 Inception 密钥。Mistral 密钥由 Mistral 签发。未包含提供商的构建会报告该提供商未被编译进来；请使用支持提供商的发布版或从源码重建。这不影响本地日志挖掘工具。
 
 要验证提供商而不读取会话历史，请调用
-`total-recall chat-with-summary-llm "hello"`，或用 `{"message":"hello"}` 调用 MCP 的 `chat_with_summary_llm`。密钥检查会在构建提供商和发出任何网络请求之前运行。
+`total-recall chat "hello"`，或用 `{"message":"hello"}` 调用 MCP 的 `chat`。密钥检查会在构建提供商和发出任何网络请求之前运行。
 
 ## 生成的文件
 
-会话存储绝不会被写入。可丢弃的索引和缓存分开存放：
+会话存储绝不会被写入。可丢弃的中间产物和缓存分开存放：
 
-| Harness | 影子根目录 | 内容 |
-|---|---|---|
-| `opencode` | `~/.local/share/opencode/.tantivy/` | 搜索索引、剖析缓存、摘要账本与分块 |
-| `vibe` | `~/.vibe/logs/.tantivy/` | 同上 |
-| `codex` | `~/.codex/.tantivy/` | 同上 |
-| `pi` | `~/.pi/agent/.tantivy/` | 同上 |
+| Harness | 缓存根目录 | 中间产物根目录 | 内容 |
+|---|---|---|---|
+| `opencode` | `~/.local/share/opencode/.tr_cache/` | `~/.local/share/opencode/.tr_intermediates/` | 摘要账本与分块；每会话的 parquet |
+| `vibe` | `~/.vibe/logs/.tr_cache/` | `~/.vibe/logs/.tr_intermediates/` | 同上 |
+| `codex` | `~/.codex/.tr_cache/` | `~/.codex/.tr_intermediates/` | 同上 |
+| `pi` | `~/.pi/agent/.tr_cache/` | `~/.pi/agent/.tr_intermediates/` | 同上 |
 
-临时索引暂存文件位于影子根目录旁。溢出文件以 JSONL 形式位于 `$TMPDIR/total-recall/`，在 Unix 上权限为 mode-600，超过 24 小时后由后续受限调用清除。所有这些文件都是可丢弃的；不要提交位于 Git 仓库内部的影子根目录。分页和标记规则参见[输出与溢出](tools-CN.md#输出与溢出)。
+中间产物先写入产物旁的唯一临时文件，再通过原子重命名发布。溢出文件以 mode-600 纯文本 `.txt` 形式位于 `$TMPDIR/total-recall/`，超过 24 小时后由后续受限调用清除。所有这些文件都是可丢弃的；不要提交位于 Git 仓库内部的缓存或中间产物根目录。分页和标记规则参见[输出与溢出](tools-CN.md#输出与溢出)。
 
 `TOTAL_RECALL_SKILL_PATH` 将 `skill` 命令和 MCP 工具指向特定的 `SKILL.md`。否则它们会先在 `~/.config/opencode/skills/total-recall/SKILL.md` 查找，然后从可执行文件向上查找 `skills/total-recall/SKILL.md`。
 

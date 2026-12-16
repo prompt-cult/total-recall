@@ -35,9 +35,11 @@ enabled = true
 
 ## Plugin behaviour
 
-The plugin starts `total-recall mcp` with the Codex harness selected. Generic
-CLI and MCP instructions are in the
-[documentation site](https://prompt-cult.github.io/total-recall/).
+The plugin manifest (`plugin.json`) declares commands/extensions only — no
+MCP server wiring — so it does not start `total-recall mcp` by itself. Run
+`total-recall mcp --harness codex` manually for the MCP server (see the
+[documentation site](https://prompt-cult.github.io/total-recall/)); the
+generic CLI and MCP instructions live there too.
 
 The manifest's `onboardingSkill` names `skills/total-recall/SKILL.md`. Keep the
 referenced [skill](../skills/total-recall/SKILL.md) available to the plugin

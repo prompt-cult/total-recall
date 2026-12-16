@@ -5,11 +5,11 @@ use std::path::{Path, PathBuf};
 use rusqlite::{Connection, OpenFlags};
 
 use super::{
-    BackendKind, EventType, InterestingEvent, LISTING_ROW_CAP, ModelChange, ModelIdentity,
-    OPENCODE_ROOT_ENV_VAR, QaPair, ReadResult, ResolvedRecord, RolloutAdapter, RolloutMessage,
-    SessionListing, SessionProfile, SessionSummary, ToolCallDetail, no_session_error,
-    pair_tool_results, parse_questions_payload, parse_quoted_string, resolve_root,
-    summarize_tool_call,
+    BackendKind, EventType, InterestingEvent, LISTING_ROW_CAP, MapEntry, ModelChange,
+    ModelIdentity, OPENCODE_ROOT_ENV_VAR, QaPair, ReadResult, ResolvedRecord, RolloutAdapter,
+    RolloutMessage, SessionListing, SessionMapScope, SessionProfile, SessionSummary,
+    ToolCallDetail, no_session_error, pair_tool_results, parse_questions_payload,
+    parse_quoted_string, resolve_root, summarize_tool_call,
 };
 use crate::todo_history::{TodoItemState, TodoWrite};
 
@@ -89,15 +89,22 @@ impl OpenCodeAdapter {
         &self,
         pointer: &crate::sid_uri::SidUri,
     ) -> ReadResult<ResolvedRecord> {
-        let record_id = pointer
-            .record()
-            .ok_or_else(|| "sid pointer must name a record for OpenCode resolution".to_string())?;
+        let record_id = pointer.record();
         let conn = self.connect()?;
+        // #151: the record key is layout-native — a `part` row id in a legacy
+        // store, a `session_message` row id in a 2.2+ store (parts are inlined
+        // in that row's data JSON). Resolve against the layout the store
+        // actually carries, never hardcoded to the legacy part table.
+        let table = match store_layout(&conn) {
+            StoreLayout::Legacy => "part",
+            StoreLayout::V2 => "session_message",
+        };
+        let sql = format!(
+            "SELECT session_id, id, data FROM {table}
+             WHERE session_id = ?1 AND id = ?2 LIMIT 1"
+        );
         let mut stmt = conn
-            .prepare(
-                "SELECT session_id, id, data FROM part
-                 WHERE session_id = ?1 AND id = ?2 LIMIT 1",
-            )
+            .prepare(&sql)
             .map_err(|e| format!("cannot prepare pointer resolver: {e}"))?;
         stmt.query_row(rusqlite::params![pointer.session(), record_id], |row| {
             let session_id = row.get(0)?;
@@ -118,7 +125,7 @@ impl OpenCodeAdapter {
         })
         .map_err(|e| {
             format!(
-                "no opencode part '{}' in session '{}': {e}",
+                "no opencode record '{}' in session '{}': {e}",
                 record_id,
                 pointer.session()
             )
@@ -686,7 +693,71 @@ impl RolloutAdapter for OpenCodeAdapter {
     fn payload_stamp(&self, session_id: &str) -> Option<i64> {
         let conn = self.connect().ok()?;
         let full_id = self.resolve_session_id(&conn, session_id)?;
-        session_time_updated(&conn, &full_id).map(|ms| ms.div_euclid(1000))
+        session_time_updated(&conn, &full_id)
+    }
+
+    /// Law 1, native: the live session map straight off the store — one
+    /// uncapped SQL scan per layout, most-recent-first, honoring the scope's
+    /// recency window and directory filter. Computed at call time on every
+    /// call; never cached.
+    fn session_map(&self, scope: &SessionMapScope) -> Vec<MapEntry> {
+        let conn = match self.connect() {
+            Ok(c) => c,
+            Err(e) => {
+                tracing::warn!("{e}");
+                return Vec::new();
+            }
+        };
+        let table = if store_layout(&conn) == StoreLayout::V2 {
+            "session_v2"
+        } else {
+            "session"
+        };
+        let now = now_ms();
+        let cutoff = scope
+            .hours_back
+            .map(|h| now - (h as i64).saturating_mul(3_600_000));
+        let directory = scope.directory.as_deref().filter(|d| !d.is_empty());
+        let mut sql =
+            format!("SELECT id, directory, time_created, time_updated FROM {table} WHERE 1=1");
+        let mut params: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
+        if let Some(cutoff) = cutoff {
+            params.push(Box::new(cutoff));
+            sql.push_str(&format!(" AND time_updated >= ?{}", params.len()));
+        }
+        if let Some(directory) = directory {
+            params.push(Box::new(directory.to_string()));
+            sql.push_str(&format!(
+                " AND (directory IS NULL OR instr(lower(directory), lower(?{})) > 0)",
+                params.len()
+            ));
+        }
+        sql.push_str(" ORDER BY time_updated DESC");
+        let mut entries = Vec::new();
+        if let Ok(mut stmt) = conn.prepare(&sql)
+            && let Ok(rows) = stmt.query_map(rusqlite::params_from_iter(params.iter()), |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, i64>(3)?,
+                ))
+            })
+        {
+            for row in rows.flatten() {
+                let (id, directory, created, updated) = row;
+                entries.push(MapEntry {
+                    canonical_id: id,
+                    folder: directory.map(PathBuf::from),
+                    repo: None,
+                    start: Some(created.div_euclid(1000)),
+                    end: Some(updated.div_euclid(1000)),
+                    last_modified: Some(updated.div_euclid(1000)),
+                    backend_kind: BackendKind::Database,
+                });
+            }
+        }
+        entries
     }
 
     fn resolve_location(&self, session_id: &str) -> ReadResult<(String, PathBuf)> {
@@ -697,11 +768,11 @@ impl RolloutAdapter for OpenCodeAdapter {
         Ok((full_id, self.db_path.clone()))
     }
 
-    fn shadow_index_root(&self) -> PathBuf {
+    fn cache_root(&self) -> PathBuf {
         self.db_path
             .parent()
             .unwrap_or(Path::new("."))
-            .join(".tantivy")
+            .join(".tr_cache")
     }
 
     fn list_sessions(&self) -> Vec<SessionSummary> {
@@ -849,7 +920,6 @@ impl RolloutAdapter for OpenCodeAdapter {
                 directory,
                 parent_session_id: parent_id,
                 child_sessions: children.remove(&id).unwrap_or_default(),
-                has_tantivy_index: false,
                 backend_kind: Some(BackendKind::Database),
                 ctime: None,
                 mtime: None,
@@ -919,25 +989,12 @@ impl RolloutAdapter for OpenCodeAdapter {
             .collect()
     }
 
-    fn profile_session_opts(&self, session_id: &str, cache: bool) -> ReadResult<SessionProfile> {
+    fn profile_session(&self, session_id: &str) -> ReadResult<SessionProfile> {
         let conn = self.connect()?;
         let full_id = self
             .resolve_session_id(&conn, session_id)
             .ok_or_else(|| no_session_error(&self.db_path, session_id))?;
-
-        let cache_path = crate::profile_cache::cache_path(&self.shadow_index_root(), &full_id);
-        if cache
-            && let Some(time_updated) = session_time_updated(&conn, &full_id)
-            && let Some(cached) = crate::profile_cache::read_fresh(&cache_path, time_updated)
-        {
-            return Ok(cached);
-        }
-
-        let profile = profile_session_sqlite(&conn, &full_id)?;
-        if cache {
-            crate::profile_cache::write(&cache_path, &profile);
-        }
-        Ok(profile)
+        profile_session_sqlite(&conn, &full_id)
     }
 
     fn extract_user_messages(&self, session_id: &str) -> ReadResult<Vec<String>> {
@@ -1035,6 +1092,57 @@ impl RolloutAdapter for OpenCodeAdapter {
 
     fn resolve_pointer(&self, pointer: &crate::sid_uri::SidUri) -> ReadResult<ResolvedRecord> {
         self.resolve_part_pointer(pointer)
+    }
+
+    /// The record-level seam for the columnar build and the `sid://` keys:
+    /// layout-native record keys — `part.id` on a legacy store,
+    /// `session_message.id` on a 2.2+ store — so every emitted pointer
+    /// resolves through [`Self::resolve_pointer`] to the exact source row.
+    fn record_stream(&self, session_id: &str) -> ReadResult<Vec<super::RecordRef>> {
+        let conn = self.connect()?;
+        let full_id = self
+            .resolve_session_id(&conn, session_id)
+            .ok_or_else(|| no_session_error(&self.db_path, session_id))?;
+        let (sql, layout) = match store_layout(&conn) {
+            StoreLayout::Legacy => (
+                "SELECT p.id, json_extract(m.data, '$.role'), p.time_created
+                   FROM part p JOIN message m ON m.id = p.message_id
+                  WHERE p.session_id = ?1
+                  ORDER BY m.time_created ASC, m.id ASC, p.time_created ASC, p.id ASC",
+                "part",
+            ),
+            StoreLayout::V2 => (
+                "SELECT id, type, time_created
+                   FROM session_message
+                  WHERE session_id = ?1
+                  ORDER BY seq ASC",
+                "session_message",
+            ),
+        };
+        let mut stmt = conn
+            .prepare(sql)
+            .map_err(|e| format!("cannot prepare record stream ({layout}): {e}"))?;
+        let rows = stmt
+            .query_map([&full_id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            })
+            .map_err(|e| format!("cannot read record stream for {full_id}: {e}"))?;
+        let mut out = Vec::new();
+        for (i, row) in rows.flatten().enumerate() {
+            let (key, role, ts) = row;
+            out.push(super::RecordRef {
+                seq: i as u64,
+                record_key: key,
+                role: role.to_lowercase(),
+                ts: Some(ts),
+                kind: role,
+            });
+        }
+        Ok(out)
     }
 }
 
@@ -1215,7 +1323,6 @@ fn scoped_listing_sqlite(
             directory,
             parent_session_id: parent_id,
             child_sessions: Vec::new(),
-            has_tantivy_index: false,
             backend_kind: Some(BackendKind::Database),
             ctime: None,
             mtime: None,
@@ -1313,7 +1420,6 @@ fn v2_summary_from_row(row: V2Row) -> SessionSummary {
         directory,
         parent_session_id: parent_id,
         child_sessions: Vec::new(),
-        has_tantivy_index: false,
         backend_kind: Some(BackendKind::Database),
         ctime: None,
         mtime: None,
@@ -2018,7 +2124,6 @@ fn profile_session_sqlite(conn: &Connection, full_id: &str) -> ReadResult<Sessio
         first_ts,
         last_ts,
         role_counts,
-        has_tantivy_index: false,
         model: session_model(conn, full_id),
         interesting_events,
     })

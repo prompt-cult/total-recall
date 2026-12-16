@@ -46,7 +46,7 @@ Three lossy MCP tools can call an external LLM:
 |---|---|---|
 | `summarise_from` | `summarise-from` | Compiled-in default provider |
 | `prior_period_summary` | `prior-period-summary` | Compiled-in default provider |
-| `chat_with_summary_llm` | `chat-with-summary-llm` | MCP `provider` or CLI `--provider`; compiled-in default when omitted |
+| `chat` | `chat` | MCP `provider` or CLI `--provider`; compiled-in default when omitted |
 
 These tools send the selected text to the provider. Do not call them for history
 that must remain local. Common secret patterns are redacted before requests, but
@@ -74,8 +74,8 @@ environment block. A `.env` in the working directory or an ancestor is also
 loaded by provider-enabled builds. Because an MCP client controls the server's
 working directory, the registration environment is the reliable route.
 
-On the CLI, global `--provider mercury|mistral` applies to `chat-with-summary-llm`,
-`summarise-from`, and `prior-period-summary`. MCP `chat_with_summary_llm` accepts
+On the CLI, global `--provider mercury|mistral` applies to `chat`,
+`summarise-from`, and `prior-period-summary`. MCP `chat` accepts
 the equivalent `provider` field. `summarise_from` and `prior_period_summary`
 have no MCP provider selector and use the compiled-in default. The MCP server
 does not read the CLI's `--provider` flag.
@@ -86,8 +86,8 @@ is not compiled in; use a provider-enabled release or rebuild from source. This
 does not affect the local log-mining tools.
 
 To verify a provider without reading session history, call
-`total-recall chat-with-summary-llm "hello"` or MCP
-`chat_with_summary_llm` with `{"message":"hello"}`. The key guard runs before
+`total-recall chat "hello"` or MCP
+`chat` with `{"message":"hello"}`. The key guard runs before
 provider construction and any network request.
 
 ## Generated files
@@ -95,17 +95,18 @@ provider construction and any network request.
 Session stores are never written. Disposable indexes and caches are stored
 separately:
 
-| Harness | Shadow root | Contents |
-|---|---|---|
-| `opencode` | `~/.local/share/opencode/.tantivy/` | Search indexes, profile caches, summary ledgers and parts |
-| `vibe` | `~/.vibe/logs/.tantivy/` | Same |
-| `codex` | `~/.codex/.tantivy/` | Same |
-| `pi` | `~/.pi/agent/.tantivy/` | Same |
+| Harness | Cache root | Intermediate root | Contents |
+|---|---|---|---|
+| `opencode` | `~/.local/share/opencode/.tr_cache/` | `~/.local/share/opencode/.tr_intermediates/` | Summary ledgers and parts; per-session parquet |
+| `vibe` | `~/.vibe/logs/.tr_cache/` | `~/.vibe/logs/.tr_intermediates/` | Same |
+| `codex` | `~/.codex/.tr_cache/` | `~/.codex/.tr_intermediates/` | Same |
+| `pi` | `~/.pi/agent/.tr_cache/` | `~/.pi/agent/.tr_intermediates/` | Same |
 
-Temporary index-staging files sit beside the shadow root. Overflow files live
-under `$TMPDIR/total-recall/` as mode-600 JSONL on Unix and are pruned after 24
-hours by later capped calls. All of these files are disposable; do not commit a
-shadow root that falls inside a Git repository. See
+Intermediates are written to a unique temporary file beside the artifact and
+published by atomic rename. Overflow files live
+under `$TMPDIR/total-recall/` as mode-600 plain-text `.txt` on Unix and are
+pruned after 24 hours by later capped calls. All of these files are disposable; do not commit a
+cache or intermediate root that falls inside a Git repository. See
 [Output and overflow](tools.md#output-and-overflow) for paging and marker rules.
 
 `TOTAL_RECALL_SKILL_PATH` points the `skill` command and MCP tool at a specific

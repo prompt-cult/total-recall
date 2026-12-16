@@ -15,7 +15,6 @@ fn de<T: serde::de::DeserializeOwned>(body: &str) -> T {
 fn an_omitted_session_id_defaults_to_empty_everywhere() {
     let p: ProfileParams = de("{}");
     assert_eq!(p.session_id, "");
-    assert!(p.cache, "the profile cache is on by default");
     let p: ExtractParams = de("{}");
     assert_eq!(p.session_id, "");
     let p: UserMessagesParams = de("{}");

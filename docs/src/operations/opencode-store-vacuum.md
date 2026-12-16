@@ -1,15 +1,15 @@
 # Operations
 
 total-recall does not compact, prune, vacuum, or otherwise modify harness session
-stores. It reads them and writes only disposable indexes, caches, staging files,
-and response overflow files.
+stores. It reads them and writes only disposable columnar intermediates, caches,
+staging files, and response overflow files.
 
 ## Reclaim generated data
 
 To discard generated data for a harness, stop total-recall processes using it
-and delete that harness's [shadow root](../configuration.md#generated-files). The
+and delete that harness's [cache and intermediate roots](../configuration.md#generated-files). The
 next profile or search recreates what it needs. Summary caches are lost when
-their shadow root is deleted; source sessions are unaffected.
+their cache root is deleted; source sessions are unaffected.
 
 Overflow files under the system temporary directory's `total-recall/` directory
 are removed by later capped calls once they are older than 24 hours. They can

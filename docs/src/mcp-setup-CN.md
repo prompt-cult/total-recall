@@ -88,7 +88,7 @@ env = { HARNESS = "vibe", INCEPTION_API_KEY = "your-key" }
 
 在 OpenCode 中，把 `"INCEPTION_API_KEY": "your-key"` 添加到 `environment`；在 Codex 中，把它添加到 `[mcp_servers.total-recall-codex.env]`；在 Pi 中，在 `--` 之前再传一个 `--env INCEPTION_API_KEY=your-key`。
 
-对于仅含 Mistral 的构建，请改为设置 `MISTRAL_API_KEY`。新出现的三个工具是 `summarise_from`、`prior_period_summary` 和 `chat_with_summary_llm`。没有有效密钥时，它们保持隐藏，直接调用会在任何请求之前被拒绝。`chat_with_summary_llm` 接受 MCP 的 `provider` 字段；另外两个使用编译内置默认提供商。MCP 服务器不会读取 CLI 的 `--provider` 标志。哪些工具需要密钥、会发送什么数据，参见[配置](configuration-CN.md#可选-llm-摘要)。
+对于仅含 Mistral 的构建，请改为设置 `MISTRAL_API_KEY`。新出现的三个工具是 `summarise_from`、`prior_period_summary` 和 `chat`。没有有效密钥时，它们保持隐藏，直接调用会在任何请求之前被拒绝。`chat` 接受 MCP 的 `provider` 字段；另外两个使用编译内置默认提供商。MCP 服务器不会读取 CLI 的 `--provider` 标志。哪些工具需要密钥、会发送什么数据，参见[配置](configuration-CN.md#可选-llm-摘要)。
 
 ## 确认绑定
 

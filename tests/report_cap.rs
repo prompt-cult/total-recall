@@ -1,26 +1,14 @@
-//! Flood control for the TEXT path: `skill` (the skill markdown) and
-//! `line_histogram` (the awk table) keep the text cap — every record-shaped
-//! tool streams through the JSONL sink instead. An overflowing text response
-//! is written whole to a private file under the user's temp directory, the
-//! returned text is cut at a line boundary (a `{`-starting text gets the cut
-//! too — the JSON-never-torn rule is dead), and the marker names the tool,
-//! byte counts, line count, the full file's path, the prune policy, and the
-//! file's line histogram (the vendored line_histogram.awk).
+//! Flood control for the TEXT path (laws 3-5): every tool's output is text,
+//! capped by `cap_text`. Over the cap the whole text is published to a
+//! private overflow file and the return is cut at a line boundary with an
+//! EOF marker carrying the `file://` pointer and the `next_offset`
+//! continuation (#148/#149). Publication is fail-closed.
 //!
-//! File-system-coupled assertions live in ONE test (`overflow_file_lifecycle`)
-//! because the temp root is shared, tests run concurrently in one process,
-//! and a prune in one test must never delete another test's overflow file
-//! mid-assertion. Every other test asserts on the returned text alone.
+//! File-system-coupled assertions live in tests that own their scratch dir.
 
 mod common;
 
 use common::scratch::scratch;
-use total_recall::report_cap::{
-    DEFAULT_MAX_BYTES, cap_report, prune_older_than, prune_older_than_in, temp_root,
-};
-
-use std::time::{Duration, SystemTime};
-
 fn input() -> String {
     let mut s = String::new();
     for i in 0..40 {
@@ -31,261 +19,104 @@ fn input() -> String {
     s
 }
 
-fn json_input() -> String {
-    let mut json = String::from("[\n");
-    for i in 0..40 {
-        json.push_str(&format!(
-            "  {{\"row\": {i}, \"pad\": \"{}\"}},\n",
-            "x".repeat(60)
-        ));
-    }
-    json.push_str("  {\"row\": 40}\n]\n");
-    json
+// --- slice 4 (laws 3/4/0, #148/#149): the text cap is fail-closed and every
+// truncation carries a resolvable pointer plus an explicit continuation. ---
+
+/// #148: when the overflow file cannot be published, the call is an ERROR —
+/// never a marker pointing at a missing or partial "complete" file.
+/// Written RED.
+#[test]
+fn overflow_publication_fails_closed_when_the_file_cannot_be_written() {
+    let dir = scratch("cap_text_fail_closed");
+    // A FILE where the overflow root should be: create_dir_all fails.
+    let blocker = dir.join("blocker");
+    std::fs::write(&blocker, "not a dir").unwrap();
+    let content = input();
+    let result = total_recall::report_cap::cap_text_at("test_tool", "scope", content, 64, &blocker);
+    assert!(
+        result.is_err(),
+        "a failed overflow write must be an error, not a marker: {result:?}"
+    );
+    let err = result.unwrap_err();
+    assert!(
+        err.contains("overflow") || err.contains("failed"),
+        "the error names the failed publication: {err}"
+    );
+    assert!(
+        !blocker.join("test_tool").exists(),
+        "no partial overflow file may be left behind"
+    );
 }
 
-fn cap(content: String, max: usize) -> String {
-    cap_report("test_tool", "scope", content, max)
-}
-
-fn path_from_marker(out: &str) -> std::path::PathBuf {
-    let line = out
+/// Laws 3/4 + #149: an over-cap text response is cut at a line boundary and
+/// the marker carries the `file://` pointer to the whole file (a truncation
+/// without a pointer is illegal) plus `next_offset`, the explicit 1-based
+/// line in the full report where continuation resumes. Written RED.
+#[test]
+fn overflow_marker_carries_file_pointer_and_next_offset() {
+    let dir = scratch("cap_text_marker");
+    let content = input(); // 40 lines
+    let out =
+        total_recall::report_cap::cap_text_at("test_tool", "scope", content.clone(), 200, &dir)
+            .expect("publication succeeds");
+    let marker_pos = out
+        .find("--- [EOF-TRUNCATED] ---")
+        .expect("the marker: {out}");
+    let head = &out[..marker_pos];
+    let marker = &out[marker_pos..];
+    assert!(
+        head.len() <= 200,
+        "the cut is at or under the cap: {}",
+        head.len()
+    );
+    assert!(head.ends_with('\n'), "the cut is at a line boundary");
+    let full_line = marker
         .lines()
         .find(|l| l.starts_with("full_report: "))
-        .expect("marker names the full report path");
-    std::path::PathBuf::from(line.trim_start_matches("full_report: ").trim())
-}
-
-fn md_count_matching(prefix: &str) -> usize {
-    std::fs::read_dir(temp_root())
-        .map(|d| {
-            d.flatten()
-                .filter(|e| {
-                    e.path().extension().is_some_and(|x| x == "md")
-                        && e.file_name().to_string_lossy().starts_with(prefix)
-                })
-                .count()
-        })
-        .unwrap_or(0)
-}
-
-#[test]
-fn under_the_cap_the_response_is_returned_untouched() {
-    let content = "short\nreport\n".to_string();
-    // A scope unique to this test: concurrent tests write their own overflow
-    // files; only THIS call's name counts.
-    let prefix = "test_tool_undercap_";
-    let before = md_count_matching(prefix);
-    let out = cap_report("test_tool", "undercap", content.clone(), 1024);
-    assert_eq!(out, content);
+        .expect("the marker names the full report");
+    let pointer = full_line.trim_start_matches("full_report: ").trim();
+    assert!(
+        pointer.starts_with("file://"),
+        "the pointer is a file:// URL to the real overflow file: {pointer}"
+    );
+    let file = std::path::PathBuf::from(pointer.trim_start_matches("file://"));
+    assert!(file.is_file(), "the pointer resolves: {pointer}");
     assert_eq!(
-        md_count_matching(prefix),
-        before,
-        "an under-the-cap call writes no overflow report"
-    );
-}
-
-#[test]
-fn the_default_window_is_model_sensible() {
-    assert_eq!(DEFAULT_MAX_BYTES, 16_384, "the default window is 16 KiB");
-}
-
-#[test]
-fn overflow_cuts_at_a_line_boundary_at_or_under_the_cap() {
-    let out = cap(input(), 64);
-    let head = out.split("--- [EOF-TRUNCATED] ---").next().unwrap();
-    assert!(
-        !head.is_empty() && head.len() <= 64,
-        "the returned head must be cut at or under the cap, got {} bytes",
-        head.len()
-    );
-    assert!(head.ends_with('\n'), "the cut must fall on a line boundary");
-}
-
-#[test]
-fn the_marker_names_the_stats_the_path_and_the_policy() {
-    let out = cap(input(), 64);
-    for needle in [
-        "--- [EOF-TRUNCATED] ---",
-        "tool: test_tool",
-        "returned_bytes:",
-        "total_bytes:",
-        "total_lines:",
-        "full_report:",
-        "24 hours",
-        "page the file with the line_histogram tool (mode=extract)",
-    ] {
-        assert!(
-            out.contains(needle),
-            "the marker must name `{needle}`:\n{out}"
-        );
-    }
-}
-
-#[test]
-fn the_marker_carries_the_line_histogram() {
-    let out = cap(input(), 64);
-    assert!(
-        out.contains("Bucket Distribution"),
-        "the marker must carry the overflow file's line histogram:\n{out}"
-    );
-}
-
-/// The JSON-never-torn rule is DEAD: a text response that happens to start
-/// with `{` gets the line-boundary cut like any text — the marker never
-/// returns alone on the text path. (The record-shaped tools stream through
-/// the sink; nothing routed here is JSON any more.)
-#[test]
-fn a_json_looking_text_response_gets_the_line_cut_not_the_marker_alone() {
-    let out = cap(json_input(), 64);
-    let head = out.split("--- [EOF-TRUNCATED] ---").next().unwrap();
-    assert!(
-        !head.is_empty() && head.len() <= 64,
-        "a {{-starting text gets the cut at or under the cap, got {} bytes",
-        head.len()
-    );
-    assert!(head.ends_with('\n'), "the cut falls on a line boundary");
-    assert!(
-        out.contains("--- [EOF-TRUNCATED] ---"),
-        "the marker follows the cut head: {out}"
-    );
-}
-
-/// The single owner of every file-system assertion: a text report and a
-/// json-looking text response overflow, their files carry the whole content,
-/// the files are private (mode 600), a past cutoff prunes nothing, a future
-/// cutoff prunes the overflow reports but never the vendored awk script.
-/// ctime cannot be backdated portably, so the cutoff moves, not the files.
-#[test]
-fn overflow_file_lifecycle() {
-    let content = input();
-    let json = json_input();
-
-    let out_text = cap(content.clone(), 64);
-    let text_path = path_from_marker(&out_text);
-    assert!(text_path.exists(), "the text overflow file exists");
-    assert_eq!(
-        std::fs::read_to_string(&text_path).unwrap(),
+        std::fs::read_to_string(&file).unwrap(),
         content,
-        "the overflow file carries the FULL text response, byte for byte"
+        "the overflow file carries the WHOLE content"
     );
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(&text_path).unwrap().permissions().mode();
-        assert_eq!(
-            mode & 0o777,
-            0o600,
-            "private (mode 600), got {:o}",
-            mode & 0o777
-        );
-    }
-
-    let out_json = cap(json.clone(), 64);
-    let json_path = path_from_marker(&out_json);
-    assert!(
-        json_path.exists(),
-        "the json-looking text overflow file exists"
-    );
-    let written = std::fs::read_to_string(&json_path).unwrap();
+    let next = marker
+        .lines()
+        .find(|l| l.starts_with("next_offset: "))
+        .expect("the marker states the continuation offset: {marker}");
+    let next: usize = next
+        .trim_start_matches("next_offset: ")
+        .trim()
+        .parse()
+        .unwrap();
+    let head_lines = head.lines().count();
     assert_eq!(
-        written, json,
-        "the overflow file carries the whole json-looking text"
+        next,
+        head_lines + 1,
+        "next_offset is the first full_report line NOT returned"
     );
-
-    // precondition for the script-survival assertion below: the histogram
-    // ran while capping, so the vendored script was staged.
-    assert!(
-        out_text.contains("Bucket Distribution"),
-        "precondition: the histogram ran, so the script was staged"
-    );
-
-    // A cutoff in the past prunes nothing.
-    prune_older_than(SystemTime::now() - Duration::from_secs(3600));
-    assert!(
-        text_path.exists(),
-        "a past cutoff keeps fresh overflow files"
-    );
-    assert!(
-        json_path.exists(),
-        "a past cutoff keeps fresh overflow files"
-    );
-
-    // A cutoff in the future treats fresh files as older than it: the
-    // overflow reports go, the staged awk scripts never do (prune only
-    // ever removes `.md`/`.jsonl`). That half of the contract is asserted
-    // against a root this test owns. Sweeping the shared `temp_root` with
-    // a future cutoff to prove it deletes every report every other caller
-    // has just written — including a sibling test's file that is mid-flight
-    // into its own histogram, which is how CI caught this: `awk: cannot
-    // open file ... for reading` and a marker with no histogram.
-    let owned = scratch("prune_future_cutoff");
-    let owned_report = owned.join("tool_scope_1.md");
-    std::fs::write(&owned_report, "report\n").expect("the owned report is written");
-    let owned_other = owned.join("tool_scope_2.md");
-    std::fs::write(&owned_other, "report\n").expect("the second owned report is written");
-    let owned_script = owned.join(".line_histogram.awk.4242.7");
-    std::fs::write(&owned_script, "# staged script\n").expect("the owned script is written");
-
-    let future = SystemTime::now() + Duration::from_secs(3600);
-    prune_older_than_in(&owned, future);
-    assert!(
-        !owned_report.exists(),
-        "an older-than-cutoff overflow report is pruned"
-    );
-    assert!(
-        !owned_other.exists(),
-        "every older-than-cutoff overflow report is pruned, not just one"
-    );
-    assert!(
-        owned_script.exists(),
-        "prune must never remove a staged awk script, only overflow reports"
-    );
+    assert!(marker.contains("total_bytes: ") && marker.contains("returned_bytes: "));
 }
 
-/// Concurrent histograms must never see a half-written script.
-///
-/// `line_histogram` stages the vendored awk script and then executes it. The
-/// staged path is shared by every caller — in one process and across the
-/// processes cargo runs test binaries in — so publishing the script by
-/// truncating and rewriting it in place lets one caller's `awk` read the file
-/// while another caller has truncated it and not yet written it back. The
-/// symptom is a histogram call that returns no histogram at all: the response
-/// silently loses its bucket distribution, which is the whole point of the
-/// overflow marker.
-///
-/// The fixture lives in this test's own scratch directory, outside
-/// [`temp_root`], so the concurrent pruning in `overflow_file_lifecycle`
-/// cannot delete it mid-test.
+/// Under the cap the text is returned untouched and no overflow file is
+/// written. Written RED.
 #[test]
-fn concurrent_histograms_never_see_a_partial_script() {
-    let dir = scratch("concurrent_histogram");
-    let fixture = dir.join("fixture.txt");
-    std::fs::write(&fixture, input()).expect("the histogram fixture is written");
-
-    let mut handles = Vec::new();
-    for _ in 0..8 {
-        let path = fixture.clone();
-        handles.push(std::thread::spawn(move || {
-            let mut blank = 0usize;
-            for _ in 0..12 {
-                let out = total_recall::report_cap::line_histogram(&path, None, None, None, None)
-                    .unwrap_or_default();
-                if !out.contains("Bucket Distribution") {
-                    blank += 1;
-                }
-            }
-            blank
-        }));
-    }
-
-    let blank: usize = handles
-        .into_iter()
-        .map(|h| h.join().expect("no histogram thread panicked"))
-        .sum();
-
-    assert_eq!(
-        blank, 0,
-        "{blank} of 96 concurrent histogram calls returned without a bucket distribution: \
-         the staged awk script was published non-atomically"
+fn cap_text_under_the_cap_returns_untouched_and_writes_nothing() {
+    let dir = scratch("cap_text_under");
+    let content = "short text\n".to_string();
+    let out =
+        total_recall::report_cap::cap_text_at("test_tool", "scope", content.clone(), 4096, &dir)
+            .expect("under the cap is not an error");
+    assert_eq!(out, content);
+    let leftovers: Vec<_> = std::fs::read_dir(&*dir).unwrap().collect();
+    assert!(
+        leftovers.is_empty(),
+        "no overflow file under the cap: {leftovers:?}"
     );
 }
