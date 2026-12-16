@@ -5,6 +5,42 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.33.0] - 2026-12-16
+
+### Added
+
+- One `ChatModel` trait over OpenAI-compatible chat models, with an impl per
+  vendor; the vendor, endpoint, model id and reasoning behaviour live in the
+  impl, not in a caller-side branch.
+- Zero-preference provider selection from the environment: an explicit
+  `provider` (MCP) or `--provider` (CLI) wins, otherwise whichever vendor key
+  is configured is used (`INCEPTION_API_KEY` before `MISTRAL_API_KEY`).
+- `summarise_from` and `prior_period_summary` accept an MCP `provider`, so all
+  three lossy tools work with any configured vendor (#156).
+
+### Changed
+
+- The chat surface is one command and one tool: `chat` (CLI) and `chat`
+  (MCP). It is the one-call provider key check.
+- The three lossy tools are discoverable whenever any vendor key is
+  configured, instead of the summary tools requiring the default vendor's key.
+
+### Removed
+
+- `chat-with-summary-llm` (CLI) and `chat_with_summary_llm` (MCP); the name is
+  now `chat`.
+- The single-struct provider with a vendor-string discriminator, its URL
+  sniffing for `reasoning_effort`, and the compiled-in vendor cargo features.
+
+### Fixed
+
+- Overflow publication used the scope verbatim in the filename, so a Windows
+  path scope (`line_histogram`'s `file_path`) produced `os error 123`. The
+  scope is now sanitised to `[A-Za-z0-9._-]`, bounded to 80 characters.
+- The #142 clock test derived its stamp from the meta file's mtime rather than
+  the `written_at` the pipeline compares, failing intermittently on a
+  filesystem whose timestamps round down.
+
 ## [0.32.0] - 2026-12-07
 
 ### Added
