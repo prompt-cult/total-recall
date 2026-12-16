@@ -1,5 +1,6 @@
 pub mod bound;
 pub mod harness;
+pub mod llm;
 pub mod mcp;
 pub mod mercury;
 pub mod output;
