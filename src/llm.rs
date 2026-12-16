@@ -161,10 +161,7 @@ pub trait ChatModel: Send + Sync {
     fn compact<'a>(&'a self, system: &'a str, user: &'a str) -> ChatFut<'a, String>;
     /// Run several prompts under bounded concurrency, one system prompt each.
     /// Results come back in input order; all-or-error.
-    fn compact_batch_pairs<'a>(
-        &'a self,
-        calls: Vec<(String, String)>,
-    ) -> ChatFut<'a, Vec<String>>;
+    fn compact_batch_pairs<'a>(&'a self, calls: Vec<(String, String)>) -> ChatFut<'a, Vec<String>>;
     /// Batch with a shared system prompt (default: forwards to
     /// [`ChatModel::compact_batch_pairs`]).
     fn compact_batch<'a>(
@@ -569,18 +566,20 @@ pub fn pick_vendor(
             )),
         };
     }
-    let has = |k: Option<&str>| k.map_or(false, |k| !k.trim().is_empty());
+    let has = |k: Option<&str>| k.is_some_and(|k| !k.trim().is_empty());
     if has(inception_key) {
         return Ok(VENDOR_MERCURY);
     }
     if has(mistral_key) {
         return Ok(VENDOR_MISTRAL);
     }
-    Err("no LLM API key configured. Set INCEPTION_API_KEY (mercury) or MISTRAL_API_KEY \
+    Err(
+        "no LLM API key configured. Set INCEPTION_API_KEY (mercury) or MISTRAL_API_KEY \
 (mistral) in one of three places: (1) the MCP client config's environment block; \
 (2) an export in the shell; (3) a .env file at or above the working directory. \
 Pass the provider explicitly (CLI --provider / MCP provider argument) to choose."
-        .to_string())
+            .to_string(),
+    )
 }
 
 /// The default provider given the current environment: whichever vendor's
@@ -682,7 +681,11 @@ mod tests {
         let m = MercuryChat::with_endpoint("k".into(), "mercury-3".into(), "http://x".into());
         assert_eq!(m.vendor(), "mercury");
         assert_eq!(m.model(), "mercury-3");
-        let s = MistralChat::with_endpoint("k".into(), "mistral-small-latest".into(), "http://x".into());
+        let s = MistralChat::with_endpoint(
+            "k".into(),
+            "mistral-small-latest".into(),
+            "http://x".into(),
+        );
         assert_eq!(s.vendor(), "mistral");
         assert_eq!(s.model(), "mistral-small-latest");
     }
@@ -715,9 +718,6 @@ mod tests {
             Duration::from_secs(3)
         );
         let empty = reqwest::header::HeaderMap::new();
-        assert_eq!(
-            retry_after_or(&empty, Duration::from_secs(60)),
-            MAX_BACKOFF
-        );
+        assert_eq!(retry_after_or(&empty, Duration::from_secs(60)), MAX_BACKOFF);
     }
 }

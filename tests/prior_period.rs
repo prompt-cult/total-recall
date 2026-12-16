@@ -737,7 +737,10 @@ mod served {
         let schema = mcp.schema("prior_period_summary");
         let mut fields: Vec<&str> = schema.keys().map(String::as_str).collect();
         fields.sort_unstable();
-        assert_eq!(fields, vec!["hours_back", "max_bytes", "session_id"]);
+        assert_eq!(
+            fields,
+            vec!["hours_back", "max_bytes", "provider", "session_id"]
+        );
         reap(&mut mcp);
     }
 
@@ -747,8 +750,8 @@ mod served {
         let (err, text) = mcp.call("prior_period_summary", json!({"fulls": true}));
         assert!(err && text.contains("unrecognised field `fulls`"), "{text}",);
         assert!(
-            text.contains("session_id|hours_back|max_bytes")
-                || text.contains("hours_back|max_bytes|session_id"),
+            text.contains("session_id|hours_back|max_bytes|provider")
+                || text.contains("hours_back|max_bytes|provider|session_id"),
             "{text}"
         );
 
