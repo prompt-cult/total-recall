@@ -653,20 +653,57 @@ pub fn check_provider_key(provider: Option<&str>) -> Result<(), String> {
     load_dotenv();
     let inc = std::env::var("GROQ_API_KEY").ok();
     let mis = std::env::var("MISTRAL_API_KEY").ok();
-    let vendor = pick_vendor(provider, inc.as_deref(), mis.as_deref())?;
-    let (env_var, key) = match vendor {
-        VENDOR_GROQ => ("GROQ_API_KEY", inc),
-        _ => ("MISTRAL_API_KEY", mis),
-    };
+    match provider {
+        // An explicit provider: that vendor's key is the one required.
+        Some(p) => {
+            let vendor = pick_vendor(Some(p), inc.as_deref(), mis.as_deref())?;
+            key_state(vendor, if vendor == VENDOR_GROQ { inc } else { mis })
+        }
+        // No provider: prefer whichever key variable is PRESENT, even a blank
+        // one, so a whitespace key is reported as EMPTY for the vendor it was
+        // meant for rather than as "no key anywhere".
+        None => {
+            if inc.is_some() {
+                key_state(VENDOR_GROQ, inc)
+            } else if mis.is_some() {
+                key_state(VENDOR_MISTRAL, mis)
+            } else {
+                Err(no_key_error())
+            }
+        }
+    }
+}
+
+/// One vendor's key state. An EMPTY value is the same as missing, and the
+/// error says which of the two it is (#143).
+fn key_state(vendor: &str, key: Option<String>) -> Result<(), String> {
+    let env_var = key_env_var(vendor).unwrap_or("GROQ_API_KEY");
     match key {
         Some(k) if !k.trim().is_empty() => Ok(()),
-        _ => Err(format!(
-            "{env_var} is not set or empty for the selected provider `{vendor}`. Set it in one of three places, then retry: \
-(1) the MCP client config's mcp environment block; \
-(2) export {env_var}=… in the shell; \
-(3) a .env file at or above the working directory."
-        )),
+        Some(_) => Err(missing_key_error(env_var, "set but EMPTY")),
+        None => Err(missing_key_error(env_var, "not set")),
     }
+}
+
+/// The three-setup-places check for one provider's key.
+fn missing_key_error(env_var: &str, state: &str) -> String {
+    format!(
+        "{env_var} is {state}. Set it in one of three places, then retry: \
+(1) the MCP client config's mcp environment block — see docs/src/mcp-setup.md; \
+(2) export {env_var}=… in the shell (zshenv) — for the CLI; \
+(3) a .env file at or above the working directory. \
+Use `chat` (CLI: `chat`) to verify."
+    )
+}
+
+/// No key variable is set for any vendor: name both, and the three places.
+fn no_key_error() -> String {
+    "No LLM API key configured. Set one in the MCP client config's environment block, \
+export GROQ_API_KEY=… (groq) or export MISTRAL_API_KEY=… (mistral) in the shell, \
+or a .env file at or above the working directory. \
+Pass the provider explicitly (CLI --provider / MCP provider) to choose. \
+Use `chat` to verify."
+        .to_string()
 }
 
 #[cfg(test)]
