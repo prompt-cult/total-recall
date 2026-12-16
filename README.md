@@ -21,7 +21,7 @@ Choose the mode by fidelity, not convenience:
 |---|---|---|
 | In the now | `he_said_she_said_they_did` / `he-said-she-said-they-did`, with `extract_messages` or `extract_by_type` | **Lossless.** Read the current conversation: user text, assistant text, actions, and compaction boundaries. Use extraction for verbatim records. No LLM. |
 | Retrospective | `search` / `search`, then extraction | **Lossless.** Find where something was said across sessions, then read the source record. Ranking selects records; it does not rewrite them. No LLM. |
-| Context booting | `summarise_from`, `prior_period_summary`, `chat_with_summary_llm` / `summarise-from`, `prior-period-summary`, `chat-with-summary-llm` | **Lossy.** Optional LLM summaries compress history for orientation and can omit detail. Use a lossless tool when exact wording, evidence, or completeness matters. |
+| Context booting | `summarise_from`, `prior_period_summary`, `chat` / `summarise-from`, `prior-period-summary`, `chat` | **Lossy.** Optional LLM summaries compress history for orientation and can omit detail. Use a lossless tool when exact wording, evidence, or completeness matters. |
 
 Start with the two lossless modes by default. The summary-LLM tools are
 opt-in: the default build has no LLM vendor, and an MCP server exposes those
@@ -150,7 +150,7 @@ should read. See [MCP setup](https://prompt-cult.github.io/total-recall/mcp-setu
 |---|---|---|
 | 当下读取 | `he_said_she_said_they_did` / `he-said-she-said-they-did`，以及 `extract_messages` 或 `extract_by_type` | **无损。** 读取当前对话：用户文本、助手文本、动作和压缩边界。逐字记录请用提取工具。不调用 LLM。 |
 | 回溯检索 | `search` / `search`，然后提取 | **无损。** 跨会话历史定位某段话，再读取源记录。排序只选择记录，不改写内容。不调用 LLM。 |
-| 上下文启动 | `summarise_from`、`prior_period_summary`、`chat_with_summary_llm` / `summarise-from`、`prior-period-summary`、`chat-with-summary-llm` | **有损。** 可选的 LLM 摘要压缩历史以帮助定位，可能遗漏细节。需要准确措辞、证据或完整性时，请使用无损工具。 |
+| 上下文启动 | `summarise_from`、`prior_period_summary`、`chat` / `summarise-from`、`prior-period-summary`、`chat` | **有损。** 可选的 LLM 摘要压缩历史以帮助定位，可能遗漏细节。需要准确措辞、证据或完整性时，请使用无损工具。 |
 
 默认从两种无损模式开始。摘要 LLM 工具需要显式选择启用：默认构建不含 LLM 提供商，MCP 服务器只有在其编译内置提供商的密钥已配置时才会暴露这些工具。密钥、提供商和隐私详情参见[配置](https://prompt-cult.github.io/total-recall/configuration-CN.html#可选-llm-摘要)。
 

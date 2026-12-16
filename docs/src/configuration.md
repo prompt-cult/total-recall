@@ -46,7 +46,7 @@ Three lossy MCP tools can call an external LLM:
 |---|---|---|
 | `summarise_from` | `summarise-from` | Compiled-in default provider |
 | `prior_period_summary` | `prior-period-summary` | Compiled-in default provider |
-| `chat_with_summary_llm` | `chat-with-summary-llm` | MCP `provider` or CLI `--provider`; compiled-in default when omitted |
+| `chat` | `chat` | MCP `provider` or CLI `--provider`; compiled-in default when omitted |
 
 These tools send the selected text to the provider. Do not call them for history
 that must remain local. Common secret patterns are redacted before requests, but
@@ -74,8 +74,8 @@ environment block. A `.env` in the working directory or an ancestor is also
 loaded by provider-enabled builds. Because an MCP client controls the server's
 working directory, the registration environment is the reliable route.
 
-On the CLI, global `--provider mercury|mistral` applies to `chat-with-summary-llm`,
-`summarise-from`, and `prior-period-summary`. MCP `chat_with_summary_llm` accepts
+On the CLI, global `--provider mercury|mistral` applies to `chat`,
+`summarise-from`, and `prior-period-summary`. MCP `chat` accepts
 the equivalent `provider` field. `summarise_from` and `prior_period_summary`
 have no MCP provider selector and use the compiled-in default. The MCP server
 does not read the CLI's `--provider` flag.
@@ -86,8 +86,8 @@ is not compiled in; use a provider-enabled release or rebuild from source. This
 does not affect the local log-mining tools.
 
 To verify a provider without reading session history, call
-`total-recall chat-with-summary-llm "hello"` or MCP
-`chat_with_summary_llm` with `{"message":"hello"}`. The key guard runs before
+`total-recall chat "hello"` or MCP
+`chat` with `{"message":"hello"}`. The key guard runs before
 provider construction and any network request.
 
 ## Generated files

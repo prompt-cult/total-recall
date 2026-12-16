@@ -1,4 +1,4 @@
-//! `chat_with_summary_llm` + CLI `chat-with-summary-llm` — THE one-call key
+//! `chat` + CLI `chat` — THE one-call key
 //! check. The key guard runs FIRST: the selected provider's key (`INCEPTION_API_KEY`
 //! for the compiled-in default Mercury, `MISTRAL_API_KEY` for Mistral) missing or
 //! EMPTY and a direct call is refused with the house error naming the three setup
@@ -148,7 +148,7 @@ fn reap(mcp: &mut Mcp) {
 fn missing_key_refuses_at_the_front_door_naming_the_setup_places() {
     let mut mcp = spawn_mcp();
     let started = std::time::Instant::now();
-    let (is_error, text) = mcp.call("chat_with_summary_llm", json!({"message": "hello"}));
+    let (is_error, text) = mcp.call("chat", json!({"message": "hello"}));
     reap(&mut mcp);
     assert!(is_error, "missing key must be a tool error");
     assert!(
@@ -164,7 +164,7 @@ fn missing_key_refuses_at_the_front_door_naming_the_setup_places() {
         "the error must name the shell export: {text}"
     );
     assert!(
-        text.contains("chat_with_summary_llm") && text.contains("chat-with-summary-llm"),
+        text.contains("chat") && text.contains("chat"),
         "the error must name the verifying endpoint: {text}"
     );
     // The guard runs before anything network-shaped: a denial is instant.
@@ -205,7 +205,7 @@ fn empty_key_is_the_same_as_missing() {
     }));
     let _ = mcp.read_until_id(0);
     mcp.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
-    let (is_error, text) = mcp.call("chat_with_summary_llm", json!({"message": "hello"}));
+    let (is_error, text) = mcp.call("chat", json!({"message": "hello"}));
     reap(&mut mcp);
     assert!(is_error, "a whitespace-only key must be refused");
     assert!(
@@ -219,7 +219,7 @@ fn empty_key_is_the_same_as_missing() {
 fn mistral_selection_without_a_key_names_the_mistral_key() {
     let mut mcp = spawn_mcp();
     let (is_error, text) = mcp.call(
-        "chat_with_summary_llm",
+        "chat",
         json!({"message": "hello", "provider": "mistral"}),
     );
     reap(&mut mcp);
@@ -239,7 +239,7 @@ fn unknown_provider_is_refused_naming_the_known_providers() {
     let mut mcp = spawn_mcp();
     let started = std::time::Instant::now();
     let (is_error, text) = mcp.call(
-        "chat_with_summary_llm",
+        "chat",
         json!({"message": "hello", "provider": "bogus"}),
     );
     reap(&mut mcp);
@@ -271,7 +271,7 @@ fn tool_is_hidden_without_a_key_and_appears_with_one_when_compiled() {
         .filter_map(|tool| tool["name"].as_str())
         .collect();
     assert!(
-        !names.contains(&"chat_with_summary_llm"),
+        !names.contains(&"chat"),
         "the lossy chat tool must be hidden without a key: {names:?}"
     );
     for lossless in ["help", "skill", "line_histogram", "list_sessions"] {
@@ -283,9 +283,9 @@ fn tool_is_hidden_without_a_key_and_appears_with_one_when_compiled() {
 
     if !total_recall::llm::VENDORS.is_empty() {
         let mut keyed = spawn_mcp_with_key(true);
-        let tool = keyed.tool("chat_with_summary_llm");
+        let tool = keyed.tool("chat");
         reap(&mut keyed);
-        assert_eq!(tool["name"], "chat_with_summary_llm");
+        assert_eq!(tool["name"], "chat");
     }
 }
 
@@ -295,8 +295,8 @@ fn tool_is_registered_describes_the_key_check_and_serves_the_provider_selector()
         return;
     }
     let mut mcp = spawn_mcp_with_key(true);
-    let tool = mcp.tool("chat_with_summary_llm");
-    let schema = mcp.schema("chat_with_summary_llm");
+    let tool = mcp.tool("chat");
+    let schema = mcp.schema("chat");
     reap(&mut mcp);
     let description = tool["description"].as_str().unwrap_or_default();
     assert!(
@@ -333,13 +333,13 @@ mod cli {
 }
 
 /// The CLI subcommand parses:
-/// `chat-with-summary-llm <message> [--max-tokens N] [--system …]`.
+/// `chat <message> [--max-tokens N] [--system …]`.
 #[test]
-fn cli_chat_with_summary_llm_subcommand_parses() {
+fn cli_chat_subcommand_parses() {
     use clap::Parser;
     match cli::Cli::try_parse_from([
         "bin",
-        "chat-with-summary-llm",
+        "chat",
         "hello",
         "--max-tokens",
         "128",
@@ -352,7 +352,7 @@ fn cli_chat_with_summary_llm_subcommand_parses() {
                 "no provider means the compiled-in default"
             );
             match parsed.command {
-                cli::Command::ChatWithSummaryLlm {
+                cli::Command::Chat {
                     message,
                     max_tokens,
                     system,
@@ -361,21 +361,21 @@ fn cli_chat_with_summary_llm_subcommand_parses() {
                     assert_eq!(max_tokens, Some(128));
                     assert_eq!(system.as_deref(), Some("s"));
                 }
-                other => panic!("expected ChatWithSummaryLlm, got {other:?}"),
+                other => panic!("expected Chat, got {other:?}"),
             }
         }
-        Err(e) => panic!("chat-with-summary-llm subcommand must parse: {e}"),
+        Err(e) => panic!("chat subcommand must parse: {e}"),
     }
 }
 
 /// The provider selector is the global `--provider` flag, before or after the
 /// subcommand, and it reaches the chat command.
 #[test]
-fn cli_chat_with_summary_llm_takes_the_provider_selector() {
+fn cli_chat_takes_the_provider_selector() {
     use clap::Parser;
     let parsed = cli::Cli::try_parse_from([
         "bin",
-        "chat-with-summary-llm",
+        "chat",
         "hello",
         "--provider",
         "mistral",
@@ -384,34 +384,36 @@ fn cli_chat_with_summary_llm_takes_the_provider_selector() {
     assert_eq!(parsed.provider.as_deref(), Some("mistral"));
     assert!(matches!(
         parsed.command,
-        cli::Command::ChatWithSummaryLlm { .. }
+        cli::Command::Chat { .. }
     ));
 
     let parsed = cli::Cli::try_parse_from([
         "bin",
         "--provider",
         "mistral",
-        "chat-with-summary-llm",
+        "chat",
         "hello",
     ])
     .expect("global --provider parses before the subcommand");
     assert_eq!(parsed.provider.as_deref(), Some("mistral"));
 }
 
-/// The retired names are gone: neither the CLI word nor the MCP tool name
-/// parses/serves any more.
+/// The retired names are gone: neither the old CLI word nor the old MCP tool
+/// name parses/serves any more.
 #[test]
 fn the_mercury_only_names_are_retired() {
     use clap::Parser;
-    let err = match cli::Cli::try_parse_from(["bin", "chat", "hello"]) {
-        Ok(_) => panic!("the retired `chat` alias must not parse"),
-        Err(e) => e,
-    };
-    assert!(
-        matches!(
-            err.kind(),
-            clap::error::ErrorKind::InvalidSubcommand | clap::error::ErrorKind::UnknownArgument
-        ),
-        "`chat` must be an invalid subcommand, got: {err}"
-    );
+    for retired in ["chat-with-summary-llm", "chat_with_summary_llm"] {
+        let err = match cli::Cli::try_parse_from(["bin", retired, "hello"]) {
+            Ok(_) => panic!("the retired `{retired}` alias must not parse"),
+            Err(e) => e,
+        };
+        assert!(
+            matches!(
+                err.kind(),
+                clap::error::ErrorKind::InvalidSubcommand | clap::error::ErrorKind::UnknownArgument
+            ),
+            "`{retired}` must be an invalid subcommand, got: {err}"
+        );
+    }
 }

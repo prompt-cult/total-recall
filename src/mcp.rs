@@ -213,11 +213,16 @@ pub struct SummariseFromParams {
         range(min = 1)
     )]
     pub from_id: i64,
+    #[schemars(
+        description = "Optional LLM provider name: `mercury` or `mistral`. Omit for the provider selected from the environment (whichever vendor key is configured)."
+    )]
+    #[serde(default)]
+    pub provider: String,
 }
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ChatWithSummaryLlmParams {
+pub struct ChatParams {
     #[schemars(description = "The text to send to the summary LLM.")]
     pub message: String,
     #[schemars(
@@ -230,7 +235,7 @@ pub struct ChatWithSummaryLlmParams {
     #[serde(default)]
     pub system: String,
     #[schemars(
-        description = "Optional summary-LLM provider name: `mercury` or `mistral`. Omit for the compiled-in default provider."
+        description = "Optional summary-LLM provider name: `mercury` or `mistral`. Omit for the provider selected from the environment."
     )]
     #[serde(default)]
     pub provider: String,
@@ -256,6 +261,11 @@ pub struct PriorPeriodSummaryParams {
     )]
     #[serde(default = "default_hours")]
     pub hours_back: i64,
+    #[schemars(
+        description = "Optional LLM provider name: `mercury` or `mistral`. Omit for the provider selected from the environment (whichever vendor key is configured)."
+    )]
+    #[serde(default)]
+    pub provider: String,
     #[schemars(
         description = "Flood-control cap on the returned record stream, bytes: 1 or more, up to the 8 MiB ceiling. Default: 16384. The array is cut at a record boundary; on overflow the fitting prefix is followed by an EOF marker naming the pure-JSONL overflow file that carries every record, with its line histogram.",
         range(min = 1, max = "crate::bound::MAX_BYTES_CEILING")
@@ -438,7 +448,7 @@ harness, skill, help, list_sessions, profile_session, extract_messages, \
 extract_user_messages, extract_by_type, search, he_said_she_said_they_did, \
 summary_cache, \
 summarise_from, cache_delete_latest, prior_period_summary, line_histogram, \
-and chat_with_summary_llm.
+and chat.
 
 Run the `skill` tool (or `total-recall skill` on the CLI) for the full usage guide.
 ";
@@ -611,36 +621,23 @@ fn capped_text(
 
 #[tool_router(router = tool_router_all)]
 impl TotalRecallServer {
-    /// The lossy, key-bearing tools, split by how they pick a provider (#139):
-    /// `summarise_from`/`prior_period_summary` use the compiled-in DEFAULT
-    /// provider, so they need THAT vendor's key; `chat_with_summary_llm` takes
-    /// a `provider` argument, so it is discoverable when ANY compiled vendor's
-    /// key is configured. Discovery is provider-aware: with both vendors
-    /// compiled and only MISTRAL_API_KEY set, chat is listed (provider:
-    /// "mistral") while the default-only summary tools stay hidden.
-    const DEFAULT_ONLY_LLM_TOOLS: &'static [&'static str] =
-        &["summarise_from", "prior_period_summary"];
-    const PROVIDER_SELECTABLE_LLM_TOOLS: &'static [&'static str] = &["chat_with_summary_llm"];
-
-    fn default_vendor_key_ok() -> bool {
-        crate::llm::check_provider_key(None).is_ok()
-    }
+    /// The lossy, key-bearing tools (#139, #156): every one of them selects its
+    /// provider from the environment (any configured key works for all), so all
+    /// three are discoverable as soon as ANY vendor key is configured.
+    const LLM_TOOLS: &'static [&'static str] =
+        &["summarise_from", "prior_period_summary", "chat"];
 
     fn any_vendor_key_ok() -> bool {
         crate::llm::VENDORS
             .iter()
             .any(|v| crate::llm::check_provider_key(Some(v)).is_ok())
+            || crate::llm::check_provider_key(None).is_ok()
     }
 
     fn tool_router() -> rmcp::handler::server::router::tool::ToolRouter<Self> {
         let mut router = Self::tool_router_all();
-        if !Self::default_vendor_key_ok() {
-            for name in Self::DEFAULT_ONLY_LLM_TOOLS {
-                router.disable_route(*name);
-            }
-        }
         if !Self::any_vendor_key_ok() {
-            for name in Self::PROVIDER_SELECTABLE_LLM_TOOLS {
+            for name in Self::LLM_TOOLS {
                 router.disable_route(*name);
             }
         }
@@ -1174,7 +1171,7 @@ impl TotalRecallServer {
 
     #[tool(
         name = "summarise_from",
-        description = "Total-recall MCP tool: summarise a session from an explicit 1-based message id, returning a compact JSON record array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"summarise_from\",\"session_id\":\"…\",\"from_id\":N}, followed by one {\"type\":\"section\",\"name\":\"part N: from_ts → to_ts (ids from..to)\",\"text\":\"…\"} record per composed part and the cache footer as a named section (name summary_cache) stating per part the raw slice figures, the prompt bytes/tokens actually sent, the clipping policy, and the part size. Read through the columnar pipeline. The guard: from_id must be the first unsummarised id — one past the last valid cached block's to_id, or 1 with no valid blocks — anything else is an error naming the expected id, so run summary_cache first. On success the messages from from_id to the session's end are size-bounded into chunks (one LLM call per chunk, one append-only block per chunk — an over-cap slice is chunked, never a dead-end error); a tail that is already covered serves the cache without an LLM call. Uses the compiled-in default summary-LLM provider; the MCP tool has no provider selector. It is lossy and is advertised only when summary-LLM support is explicitly enabled and configured."
+        description = "Total-recall MCP tool: summarise a session from an explicit 1-based message id, returning a compact JSON record array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"summarise_from\",\"session_id\":\"…\",\"from_id\":N}, followed by one {\"type\":\"section\",\"name\":\"part N: from_ts → to_ts (ids from..to)\",\"text\":\"…\"} record per composed part and the cache footer as a named section (name summary_cache) stating per part the raw slice figures, the prompt bytes/tokens actually sent, the clipping policy, and the part size. Read through the columnar pipeline. The guard: from_id must be the first unsummarised id — one past the last valid cached block's to_id, or 1 with no valid blocks — anything else is an error naming the expected id, so run summary_cache first. On success the messages from from_id to the session's end are size-bounded into chunks (one LLM call per chunk, one append-only block per chunk — an over-cap slice is chunked, never a dead-end error); a tail that is already covered serves the cache without an LLM call. Uses the `provider` argument when given, otherwise the provider selected from the environment (whichever vendor key is configured). It is lossy and is advertised only when an LLM API key is configured."
     )]
     async fn summarise_from(
         &self,
@@ -1200,11 +1197,12 @@ impl TotalRecallServer {
                 "No sessions found".to_string(),
             )]));
         }
+        let provider_name = (!params.provider.is_empty()).then_some(params.provider.as_str());
         match crate::summary_cache::summarise_from_sections(
             adapter.as_ref(),
             &session_id,
             from_id,
-            None,
+            provider_name,
         )
         .await
         {
@@ -1219,12 +1217,12 @@ impl TotalRecallServer {
     }
 
     #[tool(
-        name = "chat_with_summary_llm",
-        description = "Total-recall MCP tool: THE one-call key check — chat once with the selected summary-LLM provider and get the response, the speed and the tokens as a compact JSON record array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"chat_with_summary_llm\",\"model\":\"…\",\"max_tokens\":N}, followed by {\"type\":\"reply\",\"text\":\"…\",\"elapsed_s\":F,\"prompt_tokens\":N,\"completion_tokens\":N,\"total_tokens\":N,\"finish_reason\":\"…\"}. The key guard runs FIRST: the selected provider's key (INCEPTION_API_KEY for Mercury, MISTRAL_API_KEY for Mistral) missing or empty and the call is refused with the setup places named — the MCP environment block (docs/src/mcp-setup.md), an export in the shell, or a .env at/above the working directory — and the request is never attempted. Params: message (required), max_tokens (default 4000, ceiling 32000), system (optional), provider (optional; mercury|mistral; default = the provider compiled into this build)."
+        name = "chat",
+        description = "Total-recall MCP tool: THE one-call key check — chat once with the selected summary-LLM provider and get the response, the speed and the tokens as a compact JSON record array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"chat\",\"model\":\"…\",\"max_tokens\":N}, followed by {\"type\":\"reply\",\"text\":\"…\",\"elapsed_s\":F,\"prompt_tokens\":N,\"completion_tokens\":N,\"total_tokens\":N,\"finish_reason\":\"…\"}. The key guard runs FIRST: the selected provider's key (INCEPTION_API_KEY for Mercury, MISTRAL_API_KEY for Mistral) missing or empty and the call is refused with the setup places named — the MCP environment block (docs/src/mcp-setup.md), an export in the shell, or a .env at/above the working directory — and the request is never attempted. Params: message (required), max_tokens (default 4000, ceiling 32000), system (optional), provider (optional; mercury|mistral; default = the provider selected from the environment)."
     )]
-    async fn chat_with_summary_llm(
+    async fn chat(
         &self,
-        Parameters(params): Parameters<ChatWithSummaryLlmParams>,
+        Parameters(params): Parameters<ChatParams>,
     ) -> Result<CallToolResult, McpError> {
         // The provider selector first: a typo'd name is answered as unknown,
         // a vendor this build lacks as a build error, both before any key or
@@ -1236,7 +1234,7 @@ impl TotalRecallServer {
             return Ok(CallToolResult::error(vec![ContentBlock::text(e)]));
         }
         let max_tokens = match number(
-            "chat_with_summary_llm",
+            "chat",
             "max_tokens",
             params.max_tokens.unwrap_or(4000),
             1,
@@ -1267,7 +1265,7 @@ impl TotalRecallServer {
                     usage.as_ref().map(|u| u.total_tokens).unwrap_or(0),
                 );
                 capped_text(
-                    "chat_with_summary_llm",
+                    "chat",
                     "chat",
                     crate::output::render_chat(
                         provider.model(),
@@ -1481,8 +1479,9 @@ impl TotalRecallServer {
         });
         let prompt_stats = prompt_stats.as_object().cloned().unwrap_or_default();
 
-        // Create provider
-        let provider = match provider_for(None) {
+        // Create provider: explicit `provider` argument, else env-selected.
+        let provider_name = (!params.provider.is_empty()).then_some(params.provider.as_str());
+        let provider = match provider_for(provider_name) {
             Ok(provider) => provider,
             Err(e) => {
                 return Ok(CallToolResult::error(vec![ContentBlock::text(format!(

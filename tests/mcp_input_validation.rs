@@ -173,7 +173,7 @@ impl Mcp {
         for hidden in [
             "summarise_from",
             "prior_period_summary",
-            "chat_with_summary_llm",
+            "chat",
         ] {
             assert!(
                 !names.iter().any(|name| name == hidden),

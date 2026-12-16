@@ -19,7 +19,7 @@
 |---|---|---|
 | **当下读取** | `he_said_she_said_they_did`、`extract_messages`、`extract_by_type` | 无损读取当前对话：逐字的用户/助手文本、动作和压缩边界。不调用 LLM。 |
 | **回溯检索** | `search`（`search`），然后提取 | 无损历史查找。搜索排序用于定位源记录；提取读取记录，不做摘要。不调用 LLM。 |
-| **上下文启动** | `summarise_from`、`prior_period_summary`、`chat_with_summary_llm` | 有损的 LLM 定位。摘要压缩历史，可能遗漏细节；需要准确措辞或完整性时，请使用无损模式。 |
+| **上下文启动** | `summarise_from`、`prior_period_summary`、`chat` | 有损的 LLM 定位。摘要压缩历史，可能遗漏细节；需要准确措辞或完整性时，请使用无损模式。 |
 
 前两种模式是默认选择。摘要 LLM 工具需要显式启用：默认构建不含 LLM 提供商，MCP 在其编译内置提供商的密钥配置好之前会隐藏这三个有损工具。参见[配置](configuration-CN.md#可选-llm-摘要)。
 

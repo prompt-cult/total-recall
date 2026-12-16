@@ -22,7 +22,7 @@ Choose by fidelity:
 |---|---|---|
 | **In the now** | `he_said_she_said_they_did`, `extract_messages`, `extract_by_type` | Lossless current-conversation reading: verbatim user/assistant text, actions, and compaction boundaries. No LLM. |
 | **Retrospective** | `search` (`search`), then extraction | Lossless historical lookup. Search ranking finds source records; extraction reads them without summarising. No LLM. |
-| **Context booting** | `summarise_from`, `prior_period_summary`, `chat_with_summary_llm` | Lossy LLM orientation. Summaries compress history and may omit detail; use a lossless mode when exact wording or completeness matters. |
+| **Context booting** | `summarise_from`, `prior_period_summary`, `chat` | Lossy LLM orientation. Summaries compress history and may omit detail; use a lossless mode when exact wording or completeness matters. |
 
 The first two modes are the default. Summary-LLM tools are opt-in: the default
 build has no LLM vendor, and MCP hides the three lossy tools until its

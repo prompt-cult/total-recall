@@ -52,7 +52,7 @@ MCP publishes bare tool names. A client may display them with a
 | `search` | `search` | Lossless retrospective retrieval: search session content and thinking through the columnar read pipeline, then extract the source record. |
 | `summary_cache` | `summary-cache` | Inspect summary-cache blocks (raw AND prompt figures + clipping policy) and the unsummarised tail without calling an LLM. Ledger validity is the law-2 clock check. |
 | `summarise_from` | `summarise-from` | Lossy context booting: summarise from the first unsummarised 1-based message id, size-bounded into one chunk per LLM call (one append-only block each). Opt-in LLM tool. |
-| `chat_with_summary_llm` | `chat-with-summary-llm` | Lossy context booting: one-call summary-LLM key check and chat completion. Opt-in LLM tool. |
+| `chat` | `chat` | Lossy context booting: one-call summary-LLM key check and chat completion. Opt-in LLM tool. |
 | `cache_delete_latest` | `cache-delete-latest` | Roll the summary cache back one block. |
 | `he_said_she_said_they_did` | `he-said-she-said-they-did` | Lossless in-the-now report: user text, assistant text, actions, and compaction boundaries. |
 | `prior_period_summary` | `prior-period-summary` | Lossy context booting: orientation summary of a prior period. Opt-in LLM tool. |
@@ -66,7 +66,7 @@ Choose by fidelity, not convenience:
 |---|---|---|
 | **In the now** | `he_said_she_said_they_did` for the full current-conversation report; `extract_messages` or `extract_by_type` for verbatim source records. | **Lossless.** User text, assistant text, actions, and compaction boundaries. No LLM. |
 | **Retrospective** | `search` to locate where something was said, then extraction to read the source. | **Lossless.** Search ranking selects records; it does not summarise them. No LLM. |
-| **Context booting** | `summarise_from`, `prior_period_summary`, or `chat_with_summary_llm` when the user asks for orientation. | **Lossy.** LLM summaries compress history and can omit detail. Never substitute them for exact wording or evidence. |
+| **Context booting** | `summarise_from`, `prior_period_summary`, or `chat` when the user asks for orientation. | **Lossy.** LLM summaries compress history and can omit detail. Never substitute them for exact wording or evidence. |
 
 Start with the two lossless modes. Summary-LLM tools are opt-in: the default
 build has no LLM vendor, and MCP hides all three lossy tools until the
@@ -75,7 +75,7 @@ compiled-in provider's key is configured. `summary_cache` and
 
 The CLI equivalents are `he-said-she-said-they-did`,
 `search`, `summarise-from`, `prior-period-summary`, and
-`chat-with-summary-llm`.
+`chat`.
 
 ### Per-call cost and which mode to choose
 
@@ -198,13 +198,13 @@ path; do not run `total-recall line-histogram`, which is not a CLI command.
 
 The default build has no LLM vendor. Build with `--features mercury`,
 `--features mistral`, or both to enable summary-LLM tools. MCP hides
-`summarise_from`, `prior_period_summary`, and `chat_with_summary_llm` from
+`summarise_from`, `prior_period_summary`, and `chat` from
 `tools/list` until the compiled-in default provider's key is valid:
 `INCEPTION_API_KEY` for a Mercury-first build, `MISTRAL_API_KEY` for a
 Mistral-only build. A vendor-free build exposes none of them. The lossless
 tool inventory is unchanged.
 
-The CLI keeps `chat-with-summary-llm`, `summarise-from`, and
+The CLI keeps `chat`, `summarise-from`, and
 `prior-period-summary` available, but guards them before any request: an
 unknown provider, a provider missing from the build, or a missing/empty key
 produces a setup error. Put keys in the process environment, the MCP
@@ -212,7 +212,7 @@ registration's environment block, or a `.env` at or above the working directory.
 No key and no configured provider means no outbound request.
 
 On the CLI, `--provider mercury|mistral` selects the vendor for all three
-commands. `chat_with_summary_llm` accepts the same MCP `provider` parameter;
+commands. `chat` accepts the same MCP `provider` parameter;
 `summarise_from` and `prior_period_summary` use the compiled-in default provider.
 Only call these lossy tools when the user wants a summary or orientation and the
 selected session text may be sent to that provider. See `SECURITY.md` for the
@@ -221,11 +221,11 @@ redaction and privacy limits.
 Key check:
 
 ```bash
-total-recall chat-with-summary-llm "hello"
+total-recall chat "hello"
 # Or select a compiled vendor explicitly:
-total-recall --provider mistral chat-with-summary-llm "hello"
+total-recall --provider mistral chat "hello"
 ```
 
-Or call MCP `chat_with_summary_llm` with `{"message":"hello"}` (optionally
+Or call MCP `chat` with `{"message":"hello"}` (optionally
 `"provider":"mistral"`). This command is harness-free. `skill`, `help`,
 `line_histogram`, and all lossless log-mining tools need no API key.

@@ -24,11 +24,11 @@ harness 未设置或未知。在服务器环境中设置 `HARNESS`，或运行 `
 
 ## LLM 工具被隐藏或拒绝缺少密钥
 
-`chat_with_summary_llm`、`summarise_from` 和 `prior_period_summary` 需要显式启用，而且是有损的。默认构建不含 LLM 提供商。请用 `--features mercury`、`--features mistral` 或两者构建，然后配置编译内置默认提供商的密钥：Mercury 优先的构建使用 `INCEPTION_API_KEY`，仅含 Mistral 的构建使用 `MISTRAL_API_KEY`。
+`chat`、`summarise_from` 和 `prior_period_summary` 需要显式启用，而且是有损的。默认构建不含 LLM 提供商。请用 `--features mercury`、`--features mistral` 或两者构建，然后配置编译内置默认提供商的密钥：Mercury 优先的构建使用 `INCEPTION_API_KEY`，仅含 Mistral 的构建使用 `MISTRAL_API_KEY`。
 
 没有该密钥时，MCP 不会在 `tools/list` 中列出这三个工具。直接调用 CLI 命令会在任何请求之前失败。把密钥放入 MCP 注册环境，或在启动服务器的 shell 中导出它。工作目录或其父目录中的 `.env` 对支持提供商的构建也有效，但客户端控制该目录。无损日志挖掘工具不需要密钥。
 
-CLI 的 `--provider mercury|mistral` 为三个命令选择提供商。MCP 的 `chat_with_summary_llm` 有 `provider` 字段；`summarise_from` 和 `prior_period_summary` 使用编译内置默认提供商。未知提供商或未编译进构建的提供商属于设置错误，而不是缺少密钥错误。
+CLI 的 `--provider mercury|mistral` 为三个命令选择提供商。MCP 的 `chat` 有 `provider` 字段；`summarise_from` 和 `prior_period_summary` 使用编译内置默认提供商。未知提供商或未编译进构建的提供商属于设置错误，而不是缺少密钥错误。
 
 ## "LLM provider is not compiled into this build"（LLM 提供商未编译进本构建）
 
@@ -36,7 +36,7 @@ CLI 的 `--provider mercury|mistral` 为三个命令选择提供商。MCP 的 `c
 
 ## "unknown LLM provider"（未知 LLM 提供商）
 
-已知的 CLI 提供商是 `mercury` 和 `mistral`。`--provider` 适用于 `chat-with-summary-llm`、`summarise-from` 和 `prior-period-summary`。提供商还必须编译进构建。MCP 的 `chat_with_summary_llm` 接受自己的 `provider` 字段；另外两个 MCP 摘要工具使用编译内置默认提供商。
+已知的 CLI 提供商是 `mercury` 和 `mistral`。`--provider` 适用于 `chat`、`summarise-from` 和 `prior-period-summary`。提供商还必须编译进构建。MCP 的 `chat` 接受自己的 `provider` 字段；另外两个 MCP 摘要工具使用编译内置默认提供商。
 
 ## `skill` 找不到 `SKILL.md`
 

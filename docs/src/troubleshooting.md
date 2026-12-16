@@ -40,7 +40,7 @@ errors rather than creating a misleading empty index.
 
 ## An LLM tool is hidden or refuses a missing key
 
-`chat_with_summary_llm`, `summarise_from`, and `prior_period_summary` are
+`chat`, `summarise_from`, and `prior_period_summary` are
 opt-in and lossy. The default build has no LLM vendor. Build with
 `--features mercury`, `--features mistral`, or both, then configure the
 compiled-in default provider's key: `INCEPTION_API_KEY` for a Mercury-first
@@ -53,7 +53,7 @@ or an ancestor also works for provider-enabled builds, but the client controls
 that directory. The lossless log-mining tools need no key.
 
 CLI `--provider mercury|mistral` selects a vendor for all three commands.
-MCP `chat_with_summary_llm` has a `provider` field; `summarise_from` and
+MCP `chat` has a `provider` field; `summarise_from` and
 `prior_period_summary` use the compiled-in default. An unknown provider or one
 not compiled into the build is a setup error, not a missing-key error.
 
@@ -65,8 +65,8 @@ The local log-mining tools remain usable without it.
 ## "unknown LLM provider"
 
 The known CLI providers are `mercury` and `mistral`. `--provider` applies to
-`chat-with-summary-llm`, `summarise-from`, and `prior-period-summary`. The
-provider must also be compiled into the build. MCP `chat_with_summary_llm`
+`chat`, `summarise-from`, and `prior-period-summary`. The
+provider must also be compiled into the build. MCP `chat`
 accepts its own `provider` field; the other two MCP summary tools use the
 compiled-in default.
 

@@ -102,8 +102,8 @@ add it under `[mcp_servers.total-recall-codex.env]`; in Pi, pass another
 
 For a Mistral-only build, set `MISTRAL_API_KEY` instead. The three newly
 visible tools are `summarise_from`, `prior_period_summary`, and
-`chat_with_summary_llm`. Without a valid key, they stay hidden and direct calls
-are refused before any request. `chat_with_summary_llm` accepts an MCP
+`chat`. Without a valid key, they stay hidden and direct calls
+are refused before any request. `chat` accepts an MCP
 `provider` field; the other two use the compiled-in default provider. The MCP
 server does not read the CLI's `--provider` flag. See
 [Configuration](configuration.md#optional-llm-summaries) for which tools need a

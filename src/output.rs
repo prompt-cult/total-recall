@@ -392,7 +392,7 @@ pub fn render_prior_period(
     out
 }
 
-/// `chat_with_summary_llm`: the reply text with the usage line under it.
+/// `chat`: the reply text with the usage line under it.
 pub fn render_chat(
     model: &str,
     max_tokens: u32,
@@ -402,7 +402,7 @@ pub fn render_chat(
     finish_reason: &str,
 ) -> String {
     format!(
-        "# chat_with_summary_llm — model: {model} | max_tokens: {max_tokens}\n\n{text}\n\n---\nelapsed_s: {elapsed_s:.3} | tokens: {usage} | finish_reason: {finish_reason}\n"
+        "# chat — model: {model} | max_tokens: {max_tokens}\n\n{text}\n\n---\nelapsed_s: {elapsed_s:.3} | tokens: {usage} | finish_reason: {finish_reason}\n"
     )
 }
 

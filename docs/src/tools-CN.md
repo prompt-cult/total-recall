@@ -19,7 +19,7 @@ MCP 发布下面这些裸名称。客户端可能显示一个由服务器注册�
 | `search` | 无损回溯检索：通过列式读取管道搜索会话的内容与思考，再提取源记录。 | `search` |
 | `summary_cache` | 检查缓存的摘要块与未摘要的尾部，不调用 LLM。 | `summary-cache` |
 | `summarise_from` | 有损上下文启动：从第一个未摘要的消息 ID 开始摘要。需显式启用的 LLM 工具。 | `summarise-from` |
-| `chat_with_summary_llm` | 有损上下文启动：调用一次摘要 LLM 来检查密钥并聊天。需显式启用的 LLM 工具。 | `chat-with-summary-llm` |
+| `chat` | 有损上下文启动：调用一次摘要 LLM 来检查密钥并聊天。需显式启用的 LLM 工具。 | `chat` |
 | `cache_delete_latest` | 删除最新的摘要缓存块，不调用 LLM。 | `cache-delete-latest` |
 | `he_said_she_said_they_did` | 无损当下读取：用户文本、助手文本、动作和压缩边界。 | `he-said-she-said-they-did` |
 | `prior_period_summary` | 有损上下文启动：摘要上一周期并为下一个会话定位。需显式启用的 LLM 工具。 | `prior-period-summary` |
@@ -35,10 +35,10 @@ MCP 发布下面这些裸名称。客户端可能显示一个由服务器注册�
 |---|---|---|
 | **当下读取** | `he_said_she_said_they_did`；逐字记录使用 `extract_messages` 或 `extract_by_type` | **无损。** 读取当前对话：用户文本、助手文本、动作和压缩边界。不调用 LLM。 |
 | **回溯检索** | `search`，然后提取 | **无损。** 在会话历史中定位某段话，再读取源记录。搜索排序只选择记录，不改写内容。不调用 LLM。 |
-| **上下文启动** | `summarise_from`、`prior_period_summary`、`chat_with_summary_llm` | **有损。** 可选的 LLM 摘要压缩历史以帮助定位，可能遗漏细节。需要准确措辞、证据或完整性时，请使用无损工具。 |
+| **上下文启动** | `summarise_from`、`prior_period_summary`、`chat` | **有损。** 可选的 LLM 摘要压缩历史以帮助定位，可能遗漏细节。需要准确措辞、证据或完整性时，请使用无损工具。 |
 
 CLI 等价命令为 `he-said-she-said-they-did`、`search`、
-`summarise-from`、`prior-period-summary` 和 `chat-with-summary-llm`。默认从两种无损模式开始；摘要 LLM 工具需要显式启用。`summary_cache` 和 `cache_delete_latest` 无需 LLM 也可使用，因为它们只在本地检查或修改缓存摘要。
+`summarise-from`、`prior-period-summary` 和 `chat`。默认从两种无损模式开始；摘要 LLM 工具需要显式启用。`summary_cache` 和 `cache_delete_latest` 无需 LLM 也可使用，因为它们只在本地检查或修改缓存摘要。
 
 ## 选择会话与时间窗口
 
@@ -107,11 +107,11 @@ CLI 输出与 MCP 工具提供的文本相同：
 
 ## 可选摘要
 
-`summarise_from`、`prior_period_summary` 和 `chat_with_summary_llm` 是三个有损、由 LLM 支持的读取工具。它们需要显式启用：默认构建不编译任何 LLM 提供商，MCP 在其编译内置默认提供商的密钥配置好之前，不会在 `tools/list` 中列出这三个工具。无损工具清单保持不变。
+`summarise_from`、`prior_period_summary` 和 `chat` 是三个有损、由 LLM 支持的读取工具。它们需要显式启用：默认构建不编译任何 LLM 提供商，MCP 在其编译内置默认提供商的密钥配置好之前，不会在 `tools/list` 中列出这三个工具。无损工具清单保持不变。
 
 使用 `--features mercury`、`--features mistral` 或同时使用两者来编译提供商。在 Mercury 优先的构建中，`INCEPTION_API_KEY` 会启用 MCP 发现；在仅含 Mistral 的构建中，则由 `MISTRAL_API_KEY` 启用。无提供商的构建不会暴露这三个工具。CLI 命令仍列在帮助中，但在提供商未知、未编译或缺少/密钥为空时，会在任何请求之前失败。
 
-密钥可以来自进程环境、MCP 注册的环境块，或工作目录及其父目录中的 `.env`。CLI 的全局 `--provider mercury|mistral` 为三个命令选择提供商。`chat_with_summary_llm` 还接受 MCP 的 `provider` 参数；`summarise_from` 和 `prior_period_summary` 使用编译内置默认提供商。未配置提供商或密钥时不会发出外部请求。
+密钥可以来自进程环境、MCP 注册的环境块，或工作目录及其父目录中的 `.env`。CLI 的全局 `--provider mercury|mistral` 为三个命令选择提供商。`chat` 还接受 MCP 的 `provider` 参数；`summarise_from` 和 `prior_period_summary` 使用编译内置默认提供商。未配置提供商或密钥时不会发出外部请求。
 
 在 `summarise_from` 之前运行 `summary_cache`；`from_id` 必须等于尾部第一个未摘要消息 ID。两者都通过列式管道读取，且摘要账本仅在会话源时钟被账本写入时钟覆盖时有效——过期的账本视为不存在，覆盖范围从 ID 1 重新开始。`summarise_from` 将切片按大小切块（每块一次 LLM 调用、一条仅追加的块记录，超限切片自动分块而非报错卡死），每个块记录、页脚和账本行都会同时给出两组数字：原始切片的字符数/预估词元，以及实际发送的提示字节数/词元，外加生效的截断策略（`tool->500B, text->1500B, thinking dropped`）。`cache_delete_latest` 在本地回滚一个已缓存块，不是 LLM 调用。
 

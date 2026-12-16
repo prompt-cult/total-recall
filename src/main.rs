@@ -62,10 +62,10 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub verbose: bool,
 
-    /// LLM provider for the summary-LLM commands (`chat-with-summary-llm`,
+    /// LLM provider for the summary-LLM commands (`chat`,
     /// `summarise-from`, `prior-period-summary`): `mercury` or `mistral`.
-    /// The default is the provider compiled into this build. Providers not
-    /// compiled into this build fail with an explicit error.
+    /// The default is the provider selected from the environment: whichever
+    /// vendor key (INCEPTION_API_KEY or MISTRAL_API_KEY) is configured.
     #[arg(long, global = true)]
     pub provider: Option<String>,
 
@@ -157,10 +157,10 @@ pub enum Command {
     ///
     /// Prints the reply, elapsed time, and token counts. A missing or empty
     /// key for the selected provider (the global `--provider` flag; default
-    /// is the provider compiled into this build) fails before any request is
+    /// is the provider selected from the environment) fails before any request is
     /// attempted.
-    #[command(name = "chat-with-summary-llm")]
-    ChatWithSummaryLlm {
+    #[command(name = "chat")]
+    Chat {
         /// The text to send to the summary LLM
         message: String,
         /// The completion budget for the reply, tokens (default 4000,
@@ -319,10 +319,10 @@ async fn main() -> Result<()> {
         return Ok(());
     }
 
-    // `chat-with-summary-llm` is harness-free: it never touches the rollout
+    // `chat` is harness-free: it never touches the rollout
     // stores, so it sits beside `mcp` and ahead of the --harness requirement.
     if let Some((message, max_tokens, system)) = match &cli.command {
-        Command::ChatWithSummaryLlm {
+        Command::Chat {
             message,
             max_tokens,
             system,
@@ -425,7 +425,7 @@ async fn main() -> Result<()> {
         cli.command,
         Command::SummariseFrom { .. }
             | Command::PriorPeriodSummary
-            | Command::ChatWithSummaryLlm { .. }
+            | Command::Chat { .. }
     ) && let Err(e) = total_recall::llm::check_provider_key(cli.provider.as_deref())
     {
         eprintln!("error: {e}");
@@ -908,7 +908,7 @@ async fn main() -> Result<()> {
         }
 
         Command::Mcp => {}
-        Command::ChatWithSummaryLlm { .. } => {}
+        Command::Chat { .. } => {}
         // Parity placeholders (GH #135): the CLI surfaces of the MCP
         // `extract_messages` and `line_histogram` tools are deliberately
         // unimplemented `todo!()` stubs until the selector parity work

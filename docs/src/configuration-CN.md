@@ -36,7 +36,7 @@ total-recall --root /path/to/opencode-copy mcp --harness opencode
 |---|---|---|
 | `summarise_from` | `summarise-from` | 编译内置默认提供商 |
 | `prior_period_summary` | `prior-period-summary` | 编译内置默认提供商 |
-| `chat_with_summary_llm` | `chat-with-summary-llm` | MCP `provider` 或 CLI `--provider`；省略时使用编译内置默认提供商 |
+| `chat` | `chat` | MCP `provider` 或 CLI `--provider`；省略时使用编译内置默认提供商 |
 
 这些工具会把选定的文本发送给提供商。不要对必须保持本地的历史调用它们。常见的密钥模式在请求前会被脱敏，但脱敏并不保证所有敏感内容都被移除。
 
@@ -54,13 +54,13 @@ cargo build --release --features mercury,mistral
 
 通过进程环境或 MCP 注册的环境块提供密钥。工作目录或其父目录中的 `.env` 也会被支持提供商的构建加载。由于 MCP 客户端控制服务器的工作目录，注册环境才是最可靠的途径。
 
-在 CLI 上，全局 `--provider mercury|mistral` 适用于 `chat-with-summary-llm`、
-`summarise-from` 和 `prior-period-summary`。MCP 的 `chat_with_summary_llm` 接受等价的 `provider` 字段。`summarise_from` 和 `prior_period_summary` 没有 MCP 提供商选择器，使用编译内置默认提供商。MCP 服务器不会读取 CLI 的 `--provider` 标志。
+在 CLI 上，全局 `--provider mercury|mistral` 适用于 `chat`、
+`summarise-from` 和 `prior-period-summary`。MCP 的 `chat` 接受等价的 `provider` 字段。`summarise_from` 和 `prior_period_summary` 没有 MCP 提供商选择器，使用编译内置默认提供商。MCP 服务器不会读取 CLI 的 `--provider` 标志。
 
 在 <https://platform.inceptionlabs.ai> 获取 Inception 密钥。Mistral 密钥由 Mistral 签发。未包含提供商的构建会报告该提供商未被编译进来；请使用支持提供商的发布版或从源码重建。这不影响本地日志挖掘工具。
 
 要验证提供商而不读取会话历史，请调用
-`total-recall chat-with-summary-llm "hello"`，或用 `{"message":"hello"}` 调用 MCP 的 `chat_with_summary_llm`。密钥检查会在构建提供商和发出任何网络请求之前运行。
+`total-recall chat "hello"`，或用 `{"message":"hello"}` 调用 MCP 的 `chat`。密钥检查会在构建提供商和发出任何网络请求之前运行。
 
 ## 生成的文件
 

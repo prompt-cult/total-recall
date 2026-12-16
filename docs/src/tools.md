@@ -22,7 +22,7 @@ prefix derived from the server registration name.
 | `search` | Lossless retrospective retrieval: search session content and thinking through the columnar read pipeline, then extract source records. | `search` |
 | `summary_cache` | Inspect cached summary blocks and the unsummarised tail without calling an LLM. | `summary-cache` |
 | `summarise_from` | Lossy context booting: summarise from the first unsummarised message ID. Opt-in LLM tool. | `summarise-from` |
-| `chat_with_summary_llm` | Lossy context booting: one-call summary-LLM key check and chat completion. Opt-in LLM tool. | `chat-with-summary-llm` |
+| `chat` | Lossy context booting: one-call summary-LLM key check and chat completion. Opt-in LLM tool. | `chat` |
 | `cache_delete_latest` | Delete the newest summary-cache block without calling an LLM. | `cache-delete-latest` |
 | `he_said_she_said_they_did` | Lossless current reading: user text, assistant text, actions, and compaction boundaries. | `he-said-she-said-they-did` |
 | `prior_period_summary` | Lossy context booting: summarise a prior period and orient the next session. Opt-in LLM tool. | `prior-period-summary` |
@@ -39,10 +39,10 @@ Choose the mode by fidelity:
 |---|---|---|
 | **In the now** | `he_said_she_said_they_did`; `extract_messages` or `extract_by_type` for verbatim records | **Lossless.** Read the current conversation: user text, assistant text, actions, and compaction boundaries. No LLM. |
 | **Retrospective** | `search`, then extraction | **Lossless.** Locate where something was said across session history, then read the source record. Search ranking selects records; it does not rewrite them. No LLM. |
-| **Context booting** | `summarise_from`, `prior_period_summary`, `chat_with_summary_llm` | **Lossy.** Optional LLM summaries compress history for orientation and can omit detail. Use a lossless tool when exact wording, evidence, or completeness matters. |
+| **Context booting** | `summarise_from`, `prior_period_summary`, `chat` | **Lossy.** Optional LLM summaries compress history for orientation and can omit detail. Use a lossless tool when exact wording, evidence, or completeness matters. |
 
 CLI equivalents are `he-said-she-said-they-did`, `search`,
-`summarise-from`, `prior-period-summary`, and `chat-with-summary-llm`. Start with
+`summarise-from`, `prior-period-summary`, and `chat`. Start with
 the two lossless modes; summary-LLM tools are opt-in. `summary_cache` and
 `cache_delete_latest` remain available without an LLM because they only inspect
 or modify cached summaries locally.
@@ -178,7 +178,7 @@ Intermediates and caches are disposable. Their locations are listed in
 
 ## Optional summaries
 
-`summarise_from`, `prior_period_summary`, and `chat_with_summary_llm` are the
+`summarise_from`, `prior_period_summary`, and `chat` are the
 three lossy, LLM-backed read tools. They are opt-in: the default build compiles
 no LLM vendor, and MCP keeps all three out of `tools/list` until its
 compiled-in default provider's key is configured. The lossless inventory is
@@ -193,7 +193,7 @@ when the provider is unknown, not compiled in, or missing/empty its key.
 Keys may come from the process environment, the MCP registration's environment
 block, or a `.env` at or above the working directory. The CLI's global
 `--provider mercury|mistral` selects the vendor for all three commands.
-`chat_with_summary_llm` also accepts an MCP `provider` parameter;
+`chat` also accepts an MCP `provider` parameter;
 `summarise_from` and `prior_period_summary` use the compiled-in default provider.
 No configured provider or key means no outbound request.
 
