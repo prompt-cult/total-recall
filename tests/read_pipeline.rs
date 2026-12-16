@@ -425,25 +425,48 @@ fn same_second_later_millisecond_edit_invalidates_the_intermediate() {
     );
 
     // Rewrite the payload within the SAME second as the write, one ms later.
-    let written_ms = std::fs::metadata(first.artifact.with_extension("meta.json"))
-        .and_then(|m| m.modified())
+    //
+    // The stamp to derive from is `written_at` AS STORED IN THE META JSON: it
+    // is the exact value `is_valid` compares against. Reading the meta FILE's
+    // mtime instead is wrong on a filesystem whose timestamps round down —
+    // there `meta_mtime` can sit below `written_at`, so `meta_mtime + 1ms` is
+    // still `<= written_at` and the intermediate correctly reads as valid,
+    // failing this test for a reason that has nothing to do with the contract
+    // (observed as an intermittent ubuntu-latest failure, PR #158).
+    let meta_path = first.artifact.with_extension("meta.json");
+    let written_at: i64 = serde_json::from_slice::<Value>(&std::fs::read(&meta_path).unwrap())
         .unwrap()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_millis() as i64;
+        .get("written_at")
+        .and_then(Value::as_i64)
+        .expect("meta.json states written_at");
     let same_second =
-        std::time::UNIX_EPOCH + std::time::Duration::from_millis(written_ms as u64 + 1);
+        std::time::UNIX_EPOCH + std::time::Duration::from_millis(written_at as u64 + 1);
     std::fs::File::options()
         .write(true)
         .open(&path)
         .unwrap()
         .set_modified(same_second)
         .unwrap();
+    // The filesystem must be able to represent the stamp the test set; if it
+    // rounds it away, say so plainly instead of reporting a contract failure.
+    let observed = std::fs::metadata(&path)
+        .and_then(|m| m.modified())
+        .unwrap()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    assert_eq!(
+        observed,
+        written_at + 1,
+        "this filesystem cannot represent written_at+1ms (requested {}, observed {observed}, written_at {written_at}); the #142 sub-second contract is untestable here",
+        written_at + 1
+    );
     let third = pipeline
         .read_through("")
         .expect("read-through after the edit");
     assert!(
         third.rebuilt,
-        "a same-second-but-later-millisecond source stamp must invalidate (#142)"
+        "a same-second-but-later-millisecond source stamp must invalidate (#142): source_max {}, written_at {written_at}",
+        observed
     );
 }
