@@ -423,9 +423,7 @@ async fn main() -> Result<()> {
     // rather than an unrelated "No sessions found" or a mid-flow API error.
     if matches!(
         cli.command,
-        Command::SummariseFrom { .. }
-            | Command::PriorPeriodSummary
-            | Command::Chat { .. }
+        Command::SummariseFrom { .. } | Command::PriorPeriodSummary | Command::Chat { .. }
     ) && let Err(e) = total_recall::llm::check_provider_key(cli.provider.as_deref())
     {
         eprintln!("error: {e}");

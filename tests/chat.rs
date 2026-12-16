@@ -218,10 +218,7 @@ fn empty_key_is_the_same_as_missing() {
 #[test]
 fn mistral_selection_without_a_key_names_the_mistral_key() {
     let mut mcp = spawn_mcp();
-    let (is_error, text) = mcp.call(
-        "chat",
-        json!({"message": "hello", "provider": "mistral"}),
-    );
+    let (is_error, text) = mcp.call("chat", json!({"message": "hello", "provider": "mistral"}));
     reap(&mut mcp);
     assert!(is_error, "a missing Mistral key must be a tool error");
     assert!(
@@ -238,10 +235,7 @@ fn mistral_selection_without_a_key_names_the_mistral_key() {
 fn unknown_provider_is_refused_naming_the_known_providers() {
     let mut mcp = spawn_mcp();
     let started = std::time::Instant::now();
-    let (is_error, text) = mcp.call(
-        "chat",
-        json!({"message": "hello", "provider": "bogus"}),
-    );
+    let (is_error, text) = mcp.call("chat", json!({"message": "hello", "provider": "bogus"}));
     reap(&mut mcp);
     assert!(is_error, "an unknown provider must be a tool error");
     assert!(
@@ -373,28 +367,13 @@ fn cli_chat_subcommand_parses() {
 #[test]
 fn cli_chat_takes_the_provider_selector() {
     use clap::Parser;
-    let parsed = cli::Cli::try_parse_from([
-        "bin",
-        "chat",
-        "hello",
-        "--provider",
-        "mistral",
-    ])
-    .expect("global --provider parses after the subcommand");
+    let parsed = cli::Cli::try_parse_from(["bin", "chat", "hello", "--provider", "mistral"])
+        .expect("global --provider parses after the subcommand");
     assert_eq!(parsed.provider.as_deref(), Some("mistral"));
-    assert!(matches!(
-        parsed.command,
-        cli::Command::Chat { .. }
-    ));
+    assert!(matches!(parsed.command, cli::Command::Chat { .. }));
 
-    let parsed = cli::Cli::try_parse_from([
-        "bin",
-        "--provider",
-        "mistral",
-        "chat",
-        "hello",
-    ])
-    .expect("global --provider parses before the subcommand");
+    let parsed = cli::Cli::try_parse_from(["bin", "--provider", "mistral", "chat", "hello"])
+        .expect("global --provider parses before the subcommand");
     assert_eq!(parsed.provider.as_deref(), Some("mistral"));
 }
 

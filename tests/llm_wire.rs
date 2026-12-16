@@ -55,13 +55,8 @@ impl MockServer {
                             let headers = String::from_utf8_lossy(&buf[..pos]);
                             for line in headers.lines() {
                                 if line.to_ascii_lowercase().starts_with("content-length:") {
-                                    content_length = line
-                                        .split(':')
-                                        .nth(1)
-                                        .unwrap()
-                                        .trim()
-                                        .parse()
-                                        .unwrap_or(0);
+                                    content_length =
+                                        line.split(':').nth(1).unwrap().trim().parse().unwrap_or(0);
                                 }
                             }
                         }
@@ -110,9 +105,7 @@ impl Drop for MockServer {
 }
 
 fn find_subsequence(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack
-        .windows(needle.len())
-        .position(|w| w == needle)
+    haystack.windows(needle.len()).position(|w| w == needle)
 }
 
 fn chat_json(content: &str) -> String {
@@ -144,12 +137,24 @@ async fn reasoning_effort_is_sent_only_by_the_reasoning_model() {
     let server = MockServer::start(vec![(200, chat_json("ok"))]).await;
     let mercury = MercuryChat::with_endpoint("k".into(), "mercury-3".into(), server.url.clone());
     mercury.chat_once("", "hi", 100).await.unwrap();
-    let mistral = MistralChat::with_endpoint("k".into(), "mistral-small-latest".into(), server.url.clone());
+    let mistral = MistralChat::with_endpoint(
+        "k".into(),
+        "mistral-small-latest".into(),
+        server.url.clone(),
+    );
     mistral.chat_once("", "hi", 100).await.unwrap();
     let bodies = server.request_bodies();
     assert_eq!(bodies.len(), 2);
-    assert!(bodies[0].contains("\"reasoning_effort\":\"low\""), "mercury sends it: {}", bodies[0]);
-    assert!(!bodies[1].contains("reasoning_effort"), "mistral omits it: {}", bodies[1]);
+    assert!(
+        bodies[0].contains("\"reasoning_effort\":\"low\""),
+        "mercury sends it: {}",
+        bodies[0]
+    );
+    assert!(
+        !bodies[1].contains("reasoning_effort"),
+        "mistral omits it: {}",
+        bodies[1]
+    );
     assert!(bodies[0].contains("mercury-3"));
     assert!(bodies[1].contains("mistral-small-latest"));
 }
@@ -178,7 +183,11 @@ async fn secrets_are_redacted_on_the_wire() {
         .await
         .unwrap();
     let bodies = server.request_bodies();
-    assert!(!bodies[0].contains(secret), "raw secret leaked: {}", bodies[0]);
+    assert!(
+        !bodies[0].contains(secret),
+        "raw secret leaked: {}",
+        bodies[0]
+    );
     assert!(bodies[0].contains("REDACTED"), "{}", bodies[0]);
 }
 

@@ -624,8 +624,7 @@ impl TotalRecallServer {
     /// The lossy, key-bearing tools (#139, #156): every one of them selects its
     /// provider from the environment (any configured key works for all), so all
     /// three are discoverable as soon as ANY vendor key is configured.
-    const LLM_TOOLS: &'static [&'static str] =
-        &["summarise_from", "prior_period_summary", "chat"];
+    const LLM_TOOLS: &'static [&'static str] = &["summarise_from", "prior_period_summary", "chat"];
 
     fn any_vendor_key_ok() -> bool {
         crate::llm::VENDORS

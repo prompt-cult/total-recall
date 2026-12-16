@@ -170,11 +170,7 @@ impl Mcp {
             .iter()
             .filter_map(|t| t["name"].as_str().map(String::from))
             .collect();
-        for hidden in [
-            "summarise_from",
-            "prior_period_summary",
-            "chat",
-        ] {
+        for hidden in ["summarise_from", "prior_period_summary", "chat"] {
             assert!(
                 !names.iter().any(|name| name == hidden),
                 "{hidden} must be hidden without a summary provider key: {names:?}"
