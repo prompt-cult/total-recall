@@ -654,7 +654,7 @@ async fn summarise_delta_sections(
     // #143: the centralized key guard runs BEFORE provider construction on
     // every summary path — unknown name, uncompiled vendor, and
     // missing/EMPTY key all fail here with the setup text, never mid-flow.
-    crate::mercury::check_provider_key(requested_provider)?;
+    crate::llm::check_provider_key(requested_provider)?;
     let provider = crate::provider_for(requested_provider).map_err(|e| format!("{e:#}"))?;
     let calls: Vec<(String, String)> = ranges
         .iter()

@@ -102,7 +102,7 @@ fn spawn_mcp_with_key(keyed: bool) -> Mcp {
         .env_remove("INCEPTION_API_KEY")
         .env_remove("MISTRAL_API_KEY");
     if keyed {
-        match total_recall::mercury::VENDORS.first() {
+        match total_recall::llm::VENDORS.first() {
             Some(&"mercury") => command.env("INCEPTION_API_KEY", "test-key-not-used-for-network"),
             Some(&"mistral") => command.env("MISTRAL_API_KEY", "test-key-not-used-for-network"),
             _ => panic!("a keyed fixture needs a compiled vendor"),
@@ -281,7 +281,7 @@ fn tool_is_hidden_without_a_key_and_appears_with_one_when_compiled() {
         );
     }
 
-    if !total_recall::mercury::VENDORS.is_empty() {
+    if !total_recall::llm::VENDORS.is_empty() {
         let mut keyed = spawn_mcp_with_key(true);
         let tool = keyed.tool("chat_with_summary_llm");
         reap(&mut keyed);
@@ -291,7 +291,7 @@ fn tool_is_hidden_without_a_key_and_appears_with_one_when_compiled() {
 
 #[test]
 fn tool_is_registered_describes_the_key_check_and_serves_the_provider_selector() {
-    if total_recall::mercury::VENDORS.is_empty() {
+    if total_recall::llm::VENDORS.is_empty() {
         return;
     }
     let mut mcp = spawn_mcp_with_key(true);

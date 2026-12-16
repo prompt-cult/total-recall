@@ -2,7 +2,6 @@ pub mod bound;
 pub mod harness;
 pub mod llm;
 pub mod mcp;
-pub mod mercury;
 pub mod output;
 pub mod prompt;
 pub mod read_pipeline;
@@ -18,11 +17,10 @@ pub mod version;
 
 pub use version::VERSION;
 
-pub use mercury::{
-    KNOWN_VENDORS, MAX_5XX_RETRIES, MAX_429_RETRIES, MAX_BACKOFF, MAX_CONCURRENCY,
-    MAX_INPUT_TOKENS_PER_CALL, MercuryProvider, VENDORS, check_provider_key, default_provider,
-    estimate_tokens, provider_for, retry_after_or, unknown_provider_error,
-    vendor_not_compiled_error,
+pub use llm::{
+    ChatModel, KNOWN_VENDORS, MAX_5XX_RETRIES, MAX_429_RETRIES, MAX_BACKOFF, MAX_CONCURRENCY,
+    MAX_INPUT_TOKENS_PER_CALL, VENDORS, check_provider_key, default_provider, estimate_tokens,
+    from_env, provider_for, retry_after_or,
 };
 pub use prompt::{
     CLIP_POLICY, CLIP_POLICY_HUMAN, PromptStats, SYSTEM_PROMPT, build_structured_prompt,

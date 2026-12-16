@@ -8,7 +8,7 @@ use tracing_subscriber::EnvFilter;
 use total_recall::{
     LISTING_ROW_CAP, ListingRow, RolloutAdapter, RolloutMessage,
     harness::{make_adapter, resolve_harness, resolve_session},
-    mercury::provider_for,
+    llm::provider_for,
     recall::{
         CHURN_STEER_COUNT, GOALS_SYSTEM_PROMPT, STATE_SYSTEM_PROMPT, build_commits_section,
         build_compaction_footer, build_goals_prompt, build_plan_files_section,
@@ -342,7 +342,7 @@ async fn main() -> Result<()> {
             }
             other => other.unwrap_or(4000),
         };
-        if let Err(e) = total_recall::mercury::check_provider_key(cli.provider.as_deref()) {
+        if let Err(e) = total_recall::llm::check_provider_key(cli.provider.as_deref()) {
             eprintln!("error: {e}");
             std::process::exit(2);
         }
@@ -426,7 +426,7 @@ async fn main() -> Result<()> {
         Command::SummariseFrom { .. }
             | Command::PriorPeriodSummary
             | Command::ChatWithSummaryLlm { .. }
-    ) && let Err(e) = total_recall::mercury::check_provider_key(cli.provider.as_deref())
+    ) && let Err(e) = total_recall::llm::check_provider_key(cli.provider.as_deref())
     {
         eprintln!("error: {e}");
         std::process::exit(2);

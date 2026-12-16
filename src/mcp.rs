@@ -15,7 +15,7 @@ use rmcp::{
 use crate::{
     RolloutAdapter,
     harness::{canonical_session_id, make_adapter},
-    mercury::provider_for,
+    llm::provider_for,
     recall::{
         CHURN_STEER_COUNT, GOALS_SYSTEM_PROMPT, MAX_GOALS_BYTES, MAX_STATE_BYTES,
         STATE_SYSTEM_PROMPT, build_commits_section, build_compaction_footer,
@@ -623,13 +623,13 @@ impl TotalRecallServer {
     const PROVIDER_SELECTABLE_LLM_TOOLS: &'static [&'static str] = &["chat_with_summary_llm"];
 
     fn default_vendor_key_ok() -> bool {
-        crate::mercury::check_provider_key(None).is_ok()
+        crate::llm::check_provider_key(None).is_ok()
     }
 
     fn any_vendor_key_ok() -> bool {
-        crate::mercury::VENDORS
+        crate::llm::VENDORS
             .iter()
-            .any(|v| crate::mercury::check_provider_key(Some(v)).is_ok())
+            .any(|v| crate::llm::check_provider_key(Some(v)).is_ok())
     }
 
     fn tool_router() -> rmcp::handler::server::router::tool::ToolRouter<Self> {
@@ -1232,7 +1232,7 @@ impl TotalRecallServer {
         let provider_name = (!params.provider.is_empty()).then_some(params.provider.as_str());
         // The key guard next: the request is never built without the key, so
         // the failure is always the front-door setup help, never mid-flow.
-        if let Err(e) = crate::mercury::check_provider_key(provider_name) {
+        if let Err(e) = crate::llm::check_provider_key(provider_name) {
             return Ok(CallToolResult::error(vec![ContentBlock::text(e)]));
         }
         let max_tokens = match number(
