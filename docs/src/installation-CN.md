@@ -54,7 +54,7 @@ cargo build --release
 默认构建不含提供商，并保留所有无损日志挖掘工具。要编译可选的有损摘要 LLM 工具，请选择提供商：
 
 ```sh
-cargo build --release --features mercury
+cargo build --release --features groq
 cargo build --release --features mistral
 ```
 

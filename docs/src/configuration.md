@@ -57,13 +57,13 @@ redaction is not a guarantee that all sensitive content is removed.
 The default build has no LLM vendor. Compile one explicitly:
 
 ```sh
-cargo build --release --features mercury
+cargo build --release --features groq
 cargo build --release --features mistral
-cargo build --release --features mercury,mistral
+cargo build --release --features groq,mistral
 ```
 
 MCP exposes the three lossy tools in `tools/list` only when the compiled-in
-default provider has a valid key: `INCEPTION_API_KEY` for a Mercury-first build,
+default provider has a valid key: `GROQ_API_KEY` for a Groq-first build,
 or `MISTRAL_API_KEY` for a Mistral-only build. A vendor-free build exposes none
 of them. The lossless log-mining tools remain visible in every build. CLI
 commands remain listed in help but fail before making a request when the
@@ -74,13 +74,13 @@ environment block. A `.env` in the working directory or an ancestor is also
 loaded by provider-enabled builds. Because an MCP client controls the server's
 working directory, the registration environment is the reliable route.
 
-On the CLI, global `--provider mercury|mistral` applies to `chat`,
+On the CLI, global `--provider groq|mistral` applies to `chat`,
 `summarise-from`, and `prior-period-summary`. MCP `chat` accepts
 the equivalent `provider` field. `summarise_from` and `prior_period_summary`
 have no MCP provider selector and use the compiled-in default. The MCP server
 does not read the CLI's `--provider` flag.
 
-Get an Inception key at <https://platform.inceptionlabs.ai>. Mistral keys are
+Get a Groq key at <https://console.groq.com/keys>. Mistral keys are
 issued by Mistral. A binary built without a provider reports that the provider
 is not compiled in; use a provider-enabled release or rebuild from source. This
 does not affect the local log-mining tools.

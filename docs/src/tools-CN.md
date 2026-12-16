@@ -109,9 +109,9 @@ CLI 输出与 MCP 工具提供的文本相同：
 
 `summarise_from`、`prior_period_summary` 和 `chat` 是三个有损、由 LLM 支持的读取工具。它们需要显式启用：默认构建不编译任何 LLM 提供商，MCP 在其编译内置默认提供商的密钥配置好之前，不会在 `tools/list` 中列出这三个工具。无损工具清单保持不变。
 
-使用 `--features mercury`、`--features mistral` 或同时使用两者来编译提供商。在 Mercury 优先的构建中，`INCEPTION_API_KEY` 会启用 MCP 发现；在仅含 Mistral 的构建中，则由 `MISTRAL_API_KEY` 启用。无提供商的构建不会暴露这三个工具。CLI 命令仍列在帮助中，但在提供商未知、未编译或缺少/密钥为空时，会在任何请求之前失败。
+使用 `--features groq`、`--features mistral` 或同时使用两者来编译提供商。在 Groq 优先的构建中，`GROQ_API_KEY` 会启用 MCP 发现；在仅含 Mistral 的构建中，则由 `MISTRAL_API_KEY` 启用。无提供商的构建不会暴露这三个工具。CLI 命令仍列在帮助中，但在提供商未知、未编译或缺少/密钥为空时，会在任何请求之前失败。
 
-密钥可以来自进程环境、MCP 注册的环境块，或工作目录及其父目录中的 `.env`。CLI 的全局 `--provider mercury|mistral` 为三个命令选择提供商。`chat` 还接受 MCP 的 `provider` 参数；`summarise_from` 和 `prior_period_summary` 使用编译内置默认提供商。未配置提供商或密钥时不会发出外部请求。
+密钥可以来自进程环境、MCP 注册的环境块，或工作目录及其父目录中的 `.env`。CLI 的全局 `--provider groq|mistral` 为三个命令选择提供商。`chat` 还接受 MCP 的 `provider` 参数；`summarise_from` 和 `prior_period_summary` 使用编译内置默认提供商。未配置提供商或密钥时不会发出外部请求。
 
 在 `summarise_from` 之前运行 `summary_cache`；`from_id` 必须等于尾部第一个未摘要消息 ID。两者都通过列式管道读取，且摘要账本仅在会话源时钟被账本写入时钟覆盖时有效——过期的账本视为不存在，覆盖范围从 ID 1 重新开始。`summarise_from` 将切片按大小切块（每块一次 LLM 调用、一条仅追加的块记录，超限切片自动分块而非报错卡死），每个块记录、页脚和账本行都会同时给出两组数字：原始切片的字符数/预估词元，以及实际发送的提示字节数/词元，外加生效的截断策略（`tool->500B, text->1500B, thinking dropped`）。`cache_delete_latest` 在本地回滚一个已缓存块，不是 LLM 调用。
 

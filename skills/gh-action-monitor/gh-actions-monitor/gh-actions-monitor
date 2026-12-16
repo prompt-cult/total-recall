@@ -1,0 +1,106 @@
+#!/usr/bin/env sh
+
+# Optional POSIX entry point. The Lua tool remains the canonical implementation.
+
+set -u
+
+case $0 in
+  */*) script_dir=${0%/*} ;;
+  *) script_dir=. ;;
+esac
+if [ -z "$script_dir" ]; then
+  script_dir=/
+fi
+tool=$script_dir/gh-actions-monitor.lua
+
+if command -v luajit >/dev/null 2>&1; then
+  lua=luajit
+elif command -v lua >/dev/null 2>&1; then
+  lua=lua
+else
+  printf '%s\n' 'gh-actions-monitor: luajit or lua is required' >&2
+  exit 5
+fi
+
+timeout_seconds=${GH_ACTIONS_MONITOR_TIMEOUT-}
+log_path=${GH_ACTIONS_MONITOR_LOG-}
+log_dir=${GH_ACTIONS_MONITOR_LOG_DIR-}
+
+if [ -z "$timeout_seconds" ] && [ -z "$log_path" ] && [ -z "$log_dir" ]; then
+  exec "$lua" "$tool" "$@"
+fi
+
+timeout_cmd=
+if [ -n "$timeout_seconds" ]; then
+  if command -v timeout >/dev/null 2>&1; then
+    timeout_cmd=timeout
+  elif command -v gtimeout >/dev/null 2>&1; then
+    timeout_cmd=gtimeout
+  else
+    printf '%s\n' 'gh-actions-monitor: GH_ACTIONS_MONITOR_TIMEOUT requires timeout or gtimeout' >&2
+    exit 5
+  fi
+fi
+
+if [ -n "$log_path" ] || [ -n "$log_dir" ]; then
+  if ! command -v tee >/dev/null 2>&1; then
+    printf '%s\n' 'gh-actions-monitor: GH_ACTIONS_MONITOR_LOG or GH_ACTIONS_MONITOR_LOG_DIR requires tee' >&2
+    exit 5
+  fi
+fi
+
+if [ -z "$log_path" ] && [ -n "$log_dir" ]; then
+  case $log_dir in
+    -*) log_dir=./$log_dir ;;
+  esac
+  if ! command -v mktemp >/dev/null 2>&1; then
+    printf '%s\n' 'gh-actions-monitor: GH_ACTIONS_MONITOR_LOG_DIR requires mktemp' >&2
+    exit 5
+  fi
+  if ! (umask 077; mkdir -p "$log_dir"); then
+    printf '%s\n' "gh-actions-monitor: cannot create log directory: $log_dir" >&2
+    exit 5
+  fi
+  if ! log_path=$(mktemp "$log_dir/gh-actions-monitor.$$.XXXXXX"); then
+    printf '%s\n' "gh-actions-monitor: cannot create log file in: $log_dir" >&2
+    exit 5
+  fi
+fi
+
+if [ -n "$log_path" ]; then
+  case $log_path in
+    -*) log_path=./$log_path ;;
+  esac
+fi
+
+run_tool() {
+  if [ -n "$timeout_cmd" ]; then
+    "$timeout_cmd" "$timeout_seconds" "$lua" "$tool" "$@"
+  else
+    "$lua" "$tool" "$@"
+  fi
+}
+
+if [ -z "$log_path" ]; then
+  exec "$timeout_cmd" "$timeout_seconds" "$lua" "$tool" "$@"
+fi
+
+status_file=$log_path.status.$$
+if ! (umask 077; set -C; : > "$status_file") 2>/dev/null; then
+  printf '%s\n' "gh-actions-monitor: cannot create status file: $status_file" >&2
+  exit 5
+fi
+trap 'rm -f "$status_file"' 0
+trap 'exit 5' HUP INT TERM
+
+{
+  run_tool "$@"
+  status=$?
+  printf '%s\n' "$status" > "$status_file"
+} 2>&1 | tee "$log_path"
+
+IFS= read -r status < "$status_file" || {
+  printf '%s\n' 'gh-actions-monitor: cannot read captured exit status' >&2
+  exit 5
+}
+exit "$status"

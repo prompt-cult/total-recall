@@ -47,7 +47,7 @@ fn spawn_mcp(
         .args(["--harness", "vibe", "mcp"])
         .current_dir(&cwd)
         .env("TOTAL_RECALL_VIBE_ROOT", root)
-        .env_remove("INCEPTION_API_KEY")
+        .env_remove("GROQ_API_KEY")
         .env_remove("MISTRAL_API_KEY")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())

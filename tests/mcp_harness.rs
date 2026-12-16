@@ -188,7 +188,7 @@ fn spawn_mcp_server(
     let mut child = command
         .arg("mcp")
         .current_dir(&cwd)
-        .env_remove("INCEPTION_API_KEY")
+        .env_remove("GROQ_API_KEY")
         .env_remove("MISTRAL_API_KEY")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())

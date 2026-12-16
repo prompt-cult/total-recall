@@ -241,7 +241,7 @@ fn spawn() -> (Mcp, common::scratch::ScratchRoot) {
         .args(["--harness", "opencode", "mcp"])
         .current_dir(&cwd)
         .env("TOTAL_RECALL_OPENCODE_ROOT", dir.join("fixture.db"))
-        .env_remove("INCEPTION_API_KEY")
+        .env_remove("GROQ_API_KEY")
         .env_remove("MISTRAL_API_KEY")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -558,7 +558,7 @@ fn cli_action_mirrors_the_mcp_report() {
         ])
         .current_dir(child_cwd("he-said-cli"))
         .env("TOTAL_RECALL_CODEX_ROOT", &root)
-        .env_remove("INCEPTION_API_KEY")
+        .env_remove("GROQ_API_KEY")
         .env_remove("MISTRAL_API_KEY")
         .output()
         .expect("binary ran");

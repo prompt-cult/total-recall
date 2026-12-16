@@ -523,9 +523,9 @@ fn the_scratch_fixture_supports_the_boundary_test_isolation() {
 
 mod served {
     use rusqlite::Connection;
-    #[cfg(any(feature = "mercury", feature = "mistral"))]
+    #[cfg(any(feature = "groq", feature = "mistral"))]
     use serde_json::{Map, Value, json};
-    #[cfg(not(any(feature = "mercury", feature = "mistral")))]
+    #[cfg(not(any(feature = "groq", feature = "mistral")))]
     use serde_json::{Value, json};
     use std::io::{BufRead, Write};
 
@@ -577,7 +577,7 @@ mod served {
             )
         }
 
-        #[cfg(any(feature = "mercury", feature = "mistral"))]
+        #[cfg(any(feature = "groq", feature = "mistral"))]
         fn tools_list(&mut self) -> Value {
             let id = self.next;
             self.next += 1;
@@ -585,7 +585,7 @@ mod served {
             self.read_until_id(id)["result"]["tools"].clone()
         }
 
-        #[cfg(any(feature = "mercury", feature = "mistral"))]
+        #[cfg(any(feature = "groq", feature = "mistral"))]
         fn schema(&mut self, name: &str) -> Map<String, Value> {
             let tools = self.tools_list();
             let tool = tools
@@ -648,14 +648,14 @@ mod served {
             .args(["--harness", "opencode", "mcp"])
             .current_dir(&cwd)
             .env("TOTAL_RECALL_OPENCODE_ROOT", dir.join("fixture.db"))
-            .env_remove("INCEPTION_API_KEY")
+            .env_remove("GROQ_API_KEY")
             .env_remove("MISTRAL_API_KEY")
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null());
         if summary_key {
             command
-                .env("INCEPTION_API_KEY", "schema-test-only")
+                .env("GROQ_API_KEY", "schema-test-only")
                 .env("MISTRAL_API_KEY", "schema-test-only");
         }
         let mut child = command.spawn().expect("spawn mcp");
@@ -684,7 +684,7 @@ mod served {
         let _ = std::fs::remove_dir_all(&mcp.cwd);
     }
 
-    #[cfg(any(feature = "mercury", feature = "mistral"))]
+    #[cfg(any(feature = "groq", feature = "mistral"))]
     #[test]
     fn the_deleted_tool_is_gone_and_the_new_tool_registered() {
         let (mut mcp, _db) = spawn_with_summary_key(true);
@@ -730,7 +730,7 @@ mod served {
         reap(&mut mcp);
     }
 
-    #[cfg(any(feature = "mercury", feature = "mistral"))]
+    #[cfg(any(feature = "groq", feature = "mistral"))]
     #[test]
     fn the_served_schema_states_exactly_the_fields_the_handler_accepts() {
         let (mut mcp, _db) = spawn_with_summary_key(true);

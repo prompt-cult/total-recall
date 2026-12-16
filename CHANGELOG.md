@@ -5,6 +5,54 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.33.0] - 2026-12-16
+
+### Added
+
+- One `ChatModel` trait over OpenAI-compatible chat models, with an impl per
+  vendor; the vendor, endpoint, model id and reasoning behaviour live in the
+  impl, not in a caller-side branch.
+- Groq as the default provider (`--provider groq`): `GROQ_API_KEY`, the
+  OpenAI-compatible `api.groq.com/openai/v1` endpoint, and `openai/gpt-oss-20b`
+  as the default model — chosen for speed. The model is overridable from the
+  environment (`TOTAL_RECALL_LLM_MODEL`, fallback `GROQ_MODEL`) so the
+  catalogue can be tried without a rebuild; `openai/gpt-oss-120b` is verified
+  working on a standard key, and models the key has no access to return the
+  vendor's own `model_not_found` (Groq's `/v1/models` lists more than a given
+  tier can call).
+- Zero-preference provider selection from the environment: an explicit
+  `provider` (MCP) or `--provider` (CLI) wins, otherwise whichever vendor key
+  is configured is used (`GROQ_API_KEY` before `MISTRAL_API_KEY`).
+- `summarise_from` and `prior_period_summary` accept an MCP `provider`, so all
+  three lossy tools work with any configured vendor (#156).
+
+### Changed
+
+- The chat surface is one command and one tool: `chat` (CLI) and `chat`
+  (MCP). It is the one-call provider key check.
+- The three lossy tools are discoverable whenever any vendor key is
+  configured, instead of the summary tools requiring the default vendor's key.
+
+### Removed
+
+- The Inception Mercury provider. Inception Labs has been acquired by Nvidia
+  and the Mercury API is being wound down, so `INCEPTION_API_KEY` and
+  `--provider mercury` are gone; Groq replaces it and every Mercury reference
+  is deleted from the tree (#160).
+- `chat-with-summary-llm` (CLI) and `chat_with_summary_llm` (MCP); the name is
+  now `chat`.
+- The single-struct provider with a vendor-string discriminator, its URL
+  sniffing for `reasoning_effort`, and the compiled-in vendor cargo features.
+
+### Fixed
+
+- Overflow publication used the scope verbatim in the filename, so a Windows
+  path scope (`line_histogram`'s `file_path`) produced `os error 123`. The
+  scope is now sanitised to `[A-Za-z0-9._-]`, bounded to 80 characters.
+- The #142 clock test derived its stamp from the meta file's mtime rather than
+  the `written_at` the pipeline compares, failing intermittently on a
+  filesystem whose timestamps round down.
+
 ## [0.32.0] - 2026-12-07
 
 ### Added

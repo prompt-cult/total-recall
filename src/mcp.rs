@@ -214,7 +214,7 @@ pub struct SummariseFromParams {
     )]
     pub from_id: i64,
     #[schemars(
-        description = "Optional LLM provider name: `mercury` or `mistral`. Omit for the provider selected from the environment (whichever vendor key is configured)."
+        description = "Optional LLM provider name: `groq` or `mistral`. Omit for the provider selected from the environment (whichever vendor key is configured)."
     )]
     #[serde(default)]
     pub provider: String,
@@ -235,7 +235,7 @@ pub struct ChatParams {
     #[serde(default)]
     pub system: String,
     #[schemars(
-        description = "Optional summary-LLM provider name: `mercury` or `mistral`. Omit for the provider selected from the environment."
+        description = "Optional summary-LLM provider name: `groq` or `mistral`. Omit for the provider selected from the environment."
     )]
     #[serde(default)]
     pub provider: String,
@@ -262,7 +262,7 @@ pub struct PriorPeriodSummaryParams {
     #[serde(default = "default_hours")]
     pub hours_back: i64,
     #[schemars(
-        description = "Optional LLM provider name: `mercury` or `mistral`. Omit for the provider selected from the environment (whichever vendor key is configured)."
+        description = "Optional LLM provider name: `groq` or `mistral`. Omit for the provider selected from the environment (whichever vendor key is configured)."
     )]
     #[serde(default)]
     pub provider: String,
@@ -1217,7 +1217,7 @@ impl TotalRecallServer {
 
     #[tool(
         name = "chat",
-        description = "Total-recall MCP tool: THE one-call key check — chat once with the selected summary-LLM provider and get the response, the speed and the tokens as a compact JSON record array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"chat\",\"model\":\"…\",\"max_tokens\":N}, followed by {\"type\":\"reply\",\"text\":\"…\",\"elapsed_s\":F,\"prompt_tokens\":N,\"completion_tokens\":N,\"total_tokens\":N,\"finish_reason\":\"…\"}. The key guard runs FIRST: the selected provider's key (INCEPTION_API_KEY for Mercury, MISTRAL_API_KEY for Mistral) missing or empty and the call is refused with the setup places named — the MCP environment block (docs/src/mcp-setup.md), an export in the shell, or a .env at/above the working directory — and the request is never attempted. Params: message (required), max_tokens (default 4000, ceiling 32000), system (optional), provider (optional; mercury|mistral; default = the provider selected from the environment)."
+        description = "Total-recall MCP tool: THE one-call key check — chat once with the selected summary-LLM provider and get the response, the speed and the tokens as a compact JSON record array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"chat\",\"model\":\"…\",\"max_tokens\":N}, followed by {\"type\":\"reply\",\"text\":\"…\",\"elapsed_s\":F,\"prompt_tokens\":N,\"completion_tokens\":N,\"total_tokens\":N,\"finish_reason\":\"…\"}. The key guard runs FIRST: the selected provider's key (GROQ_API_KEY for Groq, MISTRAL_API_KEY for Mistral) missing or empty and the call is refused with the setup places named — the MCP environment block (docs/src/mcp-setup.md), an export in the shell, or a .env at/above the working directory — and the request is never attempted. Params: message (required), max_tokens (default 4000, ceiling 32000), system (optional), provider (optional; groq|mistral; default = the provider selected from the environment)."
     )]
     async fn chat(
         &self,

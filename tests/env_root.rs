@@ -148,7 +148,7 @@ fn run_list(
         .args(["--harness", harness])
         .current_dir(&cwd)
         .env("HOME", home)
-        .env_remove("INCEPTION_API_KEY")
+        .env_remove("GROQ_API_KEY")
         .env_remove("MISTRAL_API_KEY");
     for (_, var) in ROOT_ENV_VARS {
         command.env_remove(var);

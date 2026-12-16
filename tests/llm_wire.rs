@@ -1,6 +1,6 @@
 //! Wire/guardrail tests for the `ChatModel` trait impls — everything runs
 //! against a `TcpListener` mock on 127.0.0.1:0, never the real API.
-//! Replaces the purged MercuryProvider guardrail/redaction suites.
+//! Replaces the purged GroqChat guardrail/redaction suites.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -9,7 +9,7 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
-use total_recall::llm::{ChatModel, MAX_INPUT_TOKENS_PER_CALL, MercuryChat, MistralChat};
+use total_recall::llm::{ChatModel, GroqChat, MAX_INPUT_TOKENS_PER_CALL, MistralChat};
 
 struct MockServer {
     url: String,
@@ -135,8 +135,8 @@ async fn chat_once_round_trips_through_the_trait() {
 #[tokio::test]
 async fn reasoning_effort_is_sent_only_by_the_reasoning_model() {
     let server = MockServer::start(vec![(200, chat_json("ok"))]).await;
-    let mercury = MercuryChat::with_endpoint("k".into(), "mercury-3".into(), server.url.clone());
-    mercury.chat_once("", "hi", 100).await.unwrap();
+    let groq = GroqChat::with_endpoint("k".into(), "groq-3".into(), server.url.clone());
+    groq.chat_once("", "hi", 100).await.unwrap();
     let mistral = MistralChat::with_endpoint(
         "k".into(),
         "mistral-small-latest".into(),
@@ -147,7 +147,7 @@ async fn reasoning_effort_is_sent_only_by_the_reasoning_model() {
     assert_eq!(bodies.len(), 2);
     assert!(
         bodies[0].contains("\"reasoning_effort\":\"low\""),
-        "mercury sends it: {}",
+        "groq sends it: {}",
         bodies[0]
     );
     assert!(
@@ -155,7 +155,7 @@ async fn reasoning_effort_is_sent_only_by_the_reasoning_model() {
         "mistral omits it: {}",
         bodies[1]
     );
-    assert!(bodies[0].contains("mercury-3"));
+    assert!(bodies[0].contains("groq-3"));
     assert!(bodies[1].contains("mistral-small-latest"));
 }
 
@@ -176,7 +176,7 @@ async fn http_error_is_labelled_with_the_vendor() {
 #[tokio::test]
 async fn secrets_are_redacted_on_the_wire() {
     let server = MockServer::start(vec![(200, chat_json("ok"))]).await;
-    let model = MercuryChat::with_endpoint("k".into(), "m".into(), server.url.clone());
+    let model = GroqChat::with_endpoint("k".into(), "m".into(), server.url.clone());
     let secret = "sk-abc123def456ghi789jkl012mno345pqr678stu901vwx234yz567";
     model
         .chat_once("", &format!("my key is {secret} please help"), 100)
@@ -204,7 +204,7 @@ async fn input_cap_is_enforced_before_any_request() {
 #[tokio::test]
 async fn compact_batch_pairs_runs_all_calls_in_order() {
     let server = MockServer::start(vec![(200, chat_json("ok"))]).await;
-    let model = MercuryChat::with_endpoint("k".into(), "m".into(), server.url.clone());
+    let model = GroqChat::with_endpoint("k".into(), "m".into(), server.url.clone());
     let out = model
         .compact_batch_pairs(vec![
             ("s".into(), "p1".into()),

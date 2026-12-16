@@ -63,9 +63,9 @@ pub struct Cli {
     pub verbose: bool,
 
     /// LLM provider for the summary-LLM commands (`chat`,
-    /// `summarise-from`, `prior-period-summary`): `mercury` or `mistral`.
+    /// `summarise-from`, `prior-period-summary`): `groq` or `mistral`.
     /// The default is the provider selected from the environment: whichever
-    /// vendor key (INCEPTION_API_KEY or MISTRAL_API_KEY) is configured.
+    /// vendor key (GROQ_API_KEY or MISTRAL_API_KEY) is configured.
     #[arg(long, global = true)]
     pub provider: Option<String>,
 

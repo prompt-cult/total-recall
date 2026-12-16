@@ -15,7 +15,7 @@
       "interface": {
         "displayName": "Total Recall",
         "shortDescription": "Mining and search of agent session rollouts",
-        "longDescription": "Total-recall reads agent session rollouts as a long-term memory store across OpenCode, Vibe, Codex, and Pi. It lists, profiles, extracts, indexes, and searches sessions, with optional Inception Mercury 3 summaries.",
+        "longDescription": "Total-recall reads agent session rollouts as a long-term memory store across OpenCode, Vibe, Codex, and Pi. It lists, profiles, extracts, indexes, and searches sessions, with optional Groq summaries (openai/gpt-oss, fast).",
         "developerName": "prompt-cult",
         "category": "Developer Tools",
         "capabilities": ["Read", "Write"],

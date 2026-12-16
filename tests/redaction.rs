@@ -47,9 +47,9 @@ fn assert_redacted(haystack: &str, needle: &str, marker: &str) {
 // --- Vendor key shapes this tool itself uses ---
 
 #[test]
-fn inception_sk_underscore_key_is_redacted() {
+fn groq_sk_underscore_key_is_redacted() {
     let key = "sk_test0000000000000000000000000000";
-    let out = redact_secrets(&format!("export INCEPTION_API_KEY={key}"));
+    let out = redact_secrets(&format!("export GROQ_API_KEY={key}"));
     assert_redacted(&out, key, "[REDACTED:vendor-key]");
 }
 
@@ -142,7 +142,7 @@ fn key_equals_value_forms_are_redacted() {
         ("api_key=abcdefghijklmnop", "abcdefghijklmnop"),
         ("apikey = abcdefghijklmnop", "abcdefghijklmnop"),
         ("api-key: abcdefghijklmnop", "abcdefghijklmnop"),
-        ("INCEPTION_API_KEY=abcdefghijklmnop", "abcdefghijklmnop"),
+        ("GROQ_API_KEY=abcdefghijklmnop", "abcdefghijklmnop"),
         ("token: abcdefghijklmnop", "abcdefghijklmnop"),
         ("secret=abcdefghijklmnop", "abcdefghijklmnop"),
         ("password=abcdefghijklmnop", "abcdefghijklmnop"),
@@ -156,7 +156,7 @@ fn key_equals_value_forms_are_redacted() {
 
 #[test]
 fn json_key_value_is_redacted_and_stays_balanced() {
-    let json = r#"{"api_key":"abcdefghijklmnop","model":"mercury-2.5"}"#;
+    let json = r#"{"api_key":"abcdefghijklmnop","model":"groq-2.5"}"#;
     let out = redact_secrets(json);
     assert_redacted(&out, "abcdefghijklmnop", "[REDACTED:secret]");
     assert_eq!(
@@ -165,7 +165,7 @@ fn json_key_value_is_redacted_and_stays_balanced() {
         "redaction must not disturb the JSON quoting: {out}"
     );
     assert!(
-        out.contains(r#""model":"mercury-2.5""#),
+        out.contains(r#""model":"groq-2.5""#),
         "siblings survive: {out}"
     );
 }
@@ -312,13 +312,13 @@ fn prose_password_without_a_separator_is_not_matched() {
 fn tool_call_summary_is_redacted() {
     let mut tool = msg("assistant", "");
     tool.tool_calls_summary = vec![
-        "bash(export INCEPTION_API_KEY=abcdefghijklmnop)".to_string(),
-        "read_file(src/mercury.rs)".to_string(),
+        "bash(export GROQ_API_KEY=abcdefghijklmnop)".to_string(),
+        "read_file(src/groq.rs)".to_string(),
     ];
     let prompt = build_structured_prompt(&[tool]);
     assert_redacted(&prompt, "abcdefghijklmnop", "[REDACTED:");
     assert!(
-        prompt.contains("read_file(src/mercury.rs)"),
+        prompt.contains("read_file(src/groq.rs)"),
         "harmless tool calls must survive: {prompt}"
     );
 }
