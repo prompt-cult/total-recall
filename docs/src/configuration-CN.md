@@ -45,19 +45,19 @@ total-recall --root /path/to/opencode-copy mcp --harness opencode
 默认构建不含 LLM 提供商。显式编译一个：
 
 ```sh
-cargo build --release --features mercury
+cargo build --release --features groq
 cargo build --release --features mistral
-cargo build --release --features mercury,mistral
+cargo build --release --features groq,mistral
 ```
 
-只有在编译内置默认提供商拥有有效密钥时，MCP 才会在 `tools/list` 中暴露这三个有损工具：Mercury 优先的构建使用 `INCEPTION_API_KEY`，仅含 Mistral 的构建使用 `MISTRAL_API_KEY`。无提供商的构建不会暴露它们。无损日志挖掘工具在所有构建中保持可见。CLI 命令仍列在帮助中，但在所选提供商未知、未编译进构建或缺少/密钥为空时，会在发出请求之前失败。
+只有在编译内置默认提供商拥有有效密钥时，MCP 才会在 `tools/list` 中暴露这三个有损工具：Groq 优先的构建使用 `GROQ_API_KEY`，仅含 Mistral 的构建使用 `MISTRAL_API_KEY`。无提供商的构建不会暴露它们。无损日志挖掘工具在所有构建中保持可见。CLI 命令仍列在帮助中，但在所选提供商未知、未编译进构建或缺少/密钥为空时，会在发出请求之前失败。
 
 通过进程环境或 MCP 注册的环境块提供密钥。工作目录或其父目录中的 `.env` 也会被支持提供商的构建加载。由于 MCP 客户端控制服务器的工作目录，注册环境才是最可靠的途径。
 
-在 CLI 上，全局 `--provider mercury|mistral` 适用于 `chat`、
+在 CLI 上，全局 `--provider groq|mistral` 适用于 `chat`、
 `summarise-from` 和 `prior-period-summary`。MCP 的 `chat` 接受等价的 `provider` 字段。`summarise_from` 和 `prior_period_summary` 没有 MCP 提供商选择器，使用编译内置默认提供商。MCP 服务器不会读取 CLI 的 `--provider` 标志。
 
-在 <https://platform.inceptionlabs.ai> 获取 Inception 密钥。Mistral 密钥由 Mistral 签发。未包含提供商的构建会报告该提供商未被编译进来；请使用支持提供商的发布版或从源码重建。这不影响本地日志挖掘工具。
+在 <https://platform.groqlabs.ai> 获取 Inception 密钥。Mistral 密钥由 Mistral 签发。未包含提供商的构建会报告该提供商未被编译进来；请使用支持提供商的发布版或从源码重建。这不影响本地日志挖掘工具。
 
 要验证提供商而不读取会话历史，请调用
 `total-recall chat "hello"`，或用 `{"message":"hello"}` 调用 MCP 的 `chat`。密钥检查会在构建提供商和发出任何网络请求之前运行。

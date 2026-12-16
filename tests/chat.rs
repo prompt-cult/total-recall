@@ -1,6 +1,6 @@
 //! `chat` + CLI `chat` — THE one-call key
-//! check. The key guard runs FIRST: the selected provider's key (`INCEPTION_API_KEY`
-//! for the compiled-in default Mercury, `MISTRAL_API_KEY` for Mistral) missing or
+//! check. The key guard runs FIRST: the selected provider's key (`GROQ_API_KEY`
+//! for the compiled-in default Groq, `MISTRAL_API_KEY` for Mistral) missing or
 //! EMPTY and a direct call is refused with the house error naming the three setup
 //! places, and the request is never attempted (there is no network in the test
 //! env; the guard's error must not depend on one). Written RED, before the
@@ -99,11 +99,11 @@ fn spawn_mcp_with_key(keyed: bool) -> Mcp {
     command
         .args(["--harness", "opencode", "mcp"])
         .current_dir(&cwd)
-        .env_remove("INCEPTION_API_KEY")
+        .env_remove("GROQ_API_KEY")
         .env_remove("MISTRAL_API_KEY");
     if keyed {
         match total_recall::llm::VENDORS.first() {
-            Some(&"mercury") => command.env("INCEPTION_API_KEY", "test-key-not-used-for-network"),
+            Some(&"groq") => command.env("GROQ_API_KEY", "test-key-not-used-for-network"),
             Some(&"mistral") => command.env("MISTRAL_API_KEY", "test-key-not-used-for-network"),
             _ => panic!("a keyed fixture needs a compiled vendor"),
         };
@@ -143,7 +143,7 @@ fn reap(mcp: &mut Mcp) {
     let _ = std::fs::remove_dir_all(&mcp.cwd);
 }
 
-#[cfg(feature = "mercury")]
+#[cfg(feature = "groq")]
 #[test]
 fn missing_key_refuses_at_the_front_door_naming_the_setup_places() {
     let mut mcp = spawn_mcp();
@@ -152,7 +152,7 @@ fn missing_key_refuses_at_the_front_door_naming_the_setup_places() {
     reap(&mut mcp);
     assert!(is_error, "missing key must be a tool error");
     assert!(
-        text.contains("INCEPTION_API_KEY"),
+        text.contains("GROQ_API_KEY"),
         "the error must name the key: {text}"
     );
     assert!(
@@ -160,7 +160,7 @@ fn missing_key_refuses_at_the_front_door_naming_the_setup_places() {
         "the error must name the MCP environment block and the .env walk-up: {text}"
     );
     assert!(
-        text.contains("export INCEPTION_API_KEY"),
+        text.contains("export GROQ_API_KEY"),
         "the error must name the shell export: {text}"
     );
     assert!(
@@ -175,14 +175,14 @@ fn missing_key_refuses_at_the_front_door_naming_the_setup_places() {
     );
 }
 
-#[cfg(feature = "mercury")]
+#[cfg(feature = "groq")]
 #[test]
 fn empty_key_is_the_same_as_missing() {
     let cwd = child_cwd("chat_summary_llm_empty");
     let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_total-recall"))
         .args(["--harness", "opencode", "mcp"])
         .current_dir(&cwd)
-        .env("INCEPTION_API_KEY", "   ")
+        .env("GROQ_API_KEY", "   ")
         .env_remove("MISTRAL_API_KEY")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -243,7 +243,7 @@ fn unknown_provider_is_refused_naming_the_known_providers() {
         "the error must name the failure and the bad value: {text}"
     );
     assert!(
-        text.contains("mercury") && text.contains("mistral"),
+        text.contains("groq") && text.contains("mistral"),
         "the error must name the known providers: {text}"
     );
     assert!(
@@ -294,7 +294,7 @@ fn tool_is_registered_describes_the_key_check_and_serves_the_provider_selector()
     reap(&mut mcp);
     let description = tool["description"].as_str().unwrap_or_default();
     assert!(
-        description.contains("key check") && description.contains("INCEPTION_API_KEY"),
+        description.contains("key check") && description.contains("GROQ_API_KEY"),
         "the tool description must name the key check: {description}"
     );
     assert!(
@@ -302,8 +302,8 @@ fn tool_is_registered_describes_the_key_check_and_serves_the_provider_selector()
         "the tool description must name every provider key: {description}"
     );
     assert!(
-        !description.contains("chat_with_mercury"),
-        "the Mercury-only tool name is retired: {description}"
+        !description.contains("chat_with_groq"),
+        "the Groq-only tool name is retired: {description}"
     );
     assert!(
         !description.contains("--provider"),
@@ -380,7 +380,7 @@ fn cli_chat_takes_the_provider_selector() {
 /// The retired names are gone: neither the old CLI word nor the old MCP tool
 /// name parses/serves any more.
 #[test]
-fn the_mercury_only_names_are_retired() {
+fn the_groq_only_names_are_retired() {
     use clap::Parser;
     for retired in ["chat-with-summary-llm", "chat_with_summary_llm"] {
         let err = match cli::Cli::try_parse_from(["bin", retired, "hello"]) {

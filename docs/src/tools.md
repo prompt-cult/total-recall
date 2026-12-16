@@ -184,15 +184,15 @@ no LLM vendor, and MCP keeps all three out of `tools/list` until its
 compiled-in default provider's key is configured. The lossless inventory is
 unchanged.
 
-Build with `--features mercury`, `--features mistral`, or both to compile a
-vendor. MCP discovery is enabled by `INCEPTION_API_KEY` in a Mercury-first build
+Build with `--features groq`, `--features mistral`, or both to compile a
+vendor. MCP discovery is enabled by `GROQ_API_KEY` in a Groq-first build
 or `MISTRAL_API_KEY` in a Mistral-only build. A vendor-free build exposes none of
 the three tools. CLI commands remain listed in help but fail before any request
 when the provider is unknown, not compiled in, or missing/empty its key.
 
 Keys may come from the process environment, the MCP registration's environment
 block, or a `.env` at or above the working directory. The CLI's global
-`--provider mercury|mistral` selects the vendor for all three commands.
+`--provider groq|mistral` selects the vendor for all three commands.
 `chat` also accepts an MCP `provider` parameter;
 `summarise_from` and `prior_period_summary` use the compiled-in default provider.
 No configured provider or key means no outbound request.

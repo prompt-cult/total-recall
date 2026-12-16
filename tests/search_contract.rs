@@ -95,7 +95,7 @@ fn child_cwd(tag: &str) -> PathBuf {
 
 fn assert_clean_child_env(command: &mut std::process::Command) {
     command
-        .env_remove("INCEPTION_API_KEY")
+        .env_remove("GROQ_API_KEY")
         .env_remove("MISTRAL_API_KEY")
         .env_remove("HARNESS")
         .env_remove("TOTAL_RECALL_VIBE_ROOT");

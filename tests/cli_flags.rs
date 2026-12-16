@@ -23,7 +23,7 @@ type FlagCheck = (Vec<&'static str>, fn(&Cli) -> bool);
 fn bin(cwd: &Path) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_total-recall"));
     cmd.current_dir(cwd)
-        .env_remove("INCEPTION_API_KEY")
+        .env_remove("GROQ_API_KEY")
         .env_remove("MISTRAL_API_KEY");
     cmd
 }

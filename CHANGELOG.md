@@ -12,9 +12,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - One `ChatModel` trait over OpenAI-compatible chat models, with an impl per
   vendor; the vendor, endpoint, model id and reasoning behaviour live in the
   impl, not in a caller-side branch.
+- Groq as the default provider (`--provider groq`): `GROQ_API_KEY`, the
+  OpenAI-compatible `api.groq.com/openai/v1` endpoint, and `openai/gpt-oss-20b`
+  as the default model — chosen for speed. The model is overridable from the
+  environment (`TOTAL_RECALL_LLM_MODEL`, fallback `GROQ_MODEL`) so the
+  catalogue can be tried without a rebuild; `openai/gpt-oss-120b` is verified
+  working on a standard key, and models the key has no access to return the
+  vendor's own `model_not_found` (Groq's `/v1/models` lists more than a given
+  tier can call).
 - Zero-preference provider selection from the environment: an explicit
   `provider` (MCP) or `--provider` (CLI) wins, otherwise whichever vendor key
-  is configured is used (`INCEPTION_API_KEY` before `MISTRAL_API_KEY`).
+  is configured is used (`GROQ_API_KEY` before `MISTRAL_API_KEY`).
 - `summarise_from` and `prior_period_summary` accept an MCP `provider`, so all
   three lossy tools work with any configured vendor (#156).
 
@@ -27,6 +35,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- The Inception Mercury provider. Inception Labs has been acquired by Nvidia
+  and the Mercury API is being wound down, so `INCEPTION_API_KEY` and
+  `--provider mercury` are gone; Groq replaces it and every Mercury reference
+  is deleted from the tree (#160).
 - `chat-with-summary-llm` (CLI) and `chat_with_summary_llm` (MCP); the name is
   now `chat`.
 - The single-struct provider with a vendor-string discriminator, its URL

@@ -196,11 +196,11 @@ path; do not run `total-recall line-histogram`, which is not a CLI command.
 
 ## Opt-in summary-LLM contract
 
-The default build has no LLM vendor. Build with `--features mercury`,
+The default build has no LLM vendor. Build with `--features groq`,
 `--features mistral`, or both to enable summary-LLM tools. MCP hides
 `summarise_from`, `prior_period_summary`, and `chat` from
 `tools/list` until the compiled-in default provider's key is valid:
-`INCEPTION_API_KEY` for a Mercury-first build, `MISTRAL_API_KEY` for a
+`GROQ_API_KEY` for a Groq-first build, `MISTRAL_API_KEY` for a
 Mistral-only build. A vendor-free build exposes none of them. The lossless
 tool inventory is unchanged.
 
@@ -211,7 +211,7 @@ produces a setup error. Put keys in the process environment, the MCP
 registration's environment block, or a `.env` at or above the working directory.
 No key and no configured provider means no outbound request.
 
-On the CLI, `--provider mercury|mistral` selects the vendor for all three
+On the CLI, `--provider groq|mistral` selects the vendor for all three
 commands. `chat` accepts the same MCP `provider` parameter;
 `summarise_from` and `prior_period_summary` use the compiled-in default provider.
 Only call these lossy tools when the user wants a summary or orientation and the

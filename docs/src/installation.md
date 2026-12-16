@@ -64,7 +64,7 @@ The default build is vendor-free and keeps all lossless log-mining tools. To
 compile optional lossy summary-LLM tools, select a vendor:
 
 ```sh
-cargo build --release --features mercury
+cargo build --release --features groq
 cargo build --release --features mistral
 ```
 

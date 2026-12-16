@@ -10,7 +10,7 @@ fn run_cli(args: &[&str]) -> String {
     let output = Command::new(env!("CARGO_BIN_EXE_total-recall"))
         .args(args)
         .current_dir(&cwd)
-        .env_remove("INCEPTION_API_KEY")
+        .env_remove("GROQ_API_KEY")
         .env_remove("MISTRAL_API_KEY")
         .output()
         .expect("failed to run total-recall");
@@ -73,7 +73,7 @@ fn mcp_help_returns_the_same_version_and_help_text() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_total-recall"))
         .args(["--harness", "vibe", "mcp"])
         .current_dir(&cwd)
-        .env_remove("INCEPTION_API_KEY")
+        .env_remove("GROQ_API_KEY")
         .env_remove("MISTRAL_API_KEY")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

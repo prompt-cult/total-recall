@@ -42,8 +42,8 @@ errors rather than creating a misleading empty index.
 
 `chat`, `summarise_from`, and `prior_period_summary` are
 opt-in and lossy. The default build has no LLM vendor. Build with
-`--features mercury`, `--features mistral`, or both, then configure the
-compiled-in default provider's key: `INCEPTION_API_KEY` for a Mercury-first
+`--features groq`, `--features mistral`, or both, then configure the
+compiled-in default provider's key: `GROQ_API_KEY` for a Groq-first
 build, `MISTRAL_API_KEY` for a Mistral-only build.
 
 Without that key, MCP omits all three tools from `tools/list`. Direct CLI calls
@@ -52,7 +52,7 @@ export it in the shell that starts the server. A `.env` in the working directory
 or an ancestor also works for provider-enabled builds, but the client controls
 that directory. The lossless log-mining tools need no key.
 
-CLI `--provider mercury|mistral` selects a vendor for all three commands.
+CLI `--provider groq|mistral` selects a vendor for all three commands.
 MCP `chat` has a `provider` field; `summarise_from` and
 `prior_period_summary` use the compiled-in default. An unknown provider or one
 not compiled into the build is a setup error, not a missing-key error.
@@ -64,7 +64,7 @@ The local log-mining tools remain usable without it.
 
 ## "unknown LLM provider"
 
-The known CLI providers are `mercury` and `mistral`. `--provider` applies to
+The known CLI providers are `groq` and `mistral`. `--provider` applies to
 `chat`, `summarise-from`, and `prior-period-summary`. The
 provider must also be compiled into the build. MCP `chat`
 accepts its own `provider` field; the other two MCP summary tools use the

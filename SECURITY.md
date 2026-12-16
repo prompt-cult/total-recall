@@ -19,8 +19,8 @@ CLI equivalents `chat-with-summary-llm`, `summarise-from`, and
 
 | Variable | Vendor | Read by |
 |----------|--------|---------|
-| `INCEPTION_API_KEY` | Inception Mercury 3 | `src/mercury.rs` |
-| `MISTRAL_API_KEY` | Mistral (`--provider mistral` or MCP `provider`) | `src/mercury.rs` |
+| `GROQ_API_KEY` | Groq | `src/groq.rs` |
+| `MISTRAL_API_KEY` | Mistral (`--provider mistral` or MCP `provider`) | `src/groq.rs` |
 
 The default build compiles no LLM vendor. In a provider-enabled build, MCP
 exposes these three lossy tools only when the compiled-in default provider's
@@ -46,9 +46,9 @@ immediately, then remove it from history.
 
 A **vendor-free build** (`cargo build --release`, or explicitly with
 `--no-default-features`) reads no key at all and does not even load a `.env`:
-`dotenvy` sits behind the opt-in `mercury` and `mistral` features. Every
+`dotenvy` sits behind the opt-in `groq` and `mistral` features. Every
 lossless log-mining tool works in that build; the three lossy tools stay out of
-MCP discovery. Enable a vendor explicitly with `--features mercury`,
+MCP discovery. Enable a vendor explicitly with `--features groq`,
 `--features mistral`, or both.
 
 ## What leaves your machine
@@ -57,7 +57,7 @@ MCP discovery. Enable a vendor explicitly with `--features mercury`,
 ping, no update check. The only outbound requests the binary can make are the
 two LLM chat-completion endpoints, and only when an LLM-backed tool is called:
 
-- `https://api.inceptionlabs.ai/v1/chat/completions`
+- `https://api.groqlabs.ai/v1/chat/completions`
 - `https://api.mistral.ai/v1/chat/completions`
 
 Everything else is local. If no LLM-backed tool is called, nothing is sent
@@ -76,7 +76,7 @@ The classes that are redacted:
 
 | Class | What it covers | Marker |
 |-------|----------------|--------|
-| Vendor keys | `sk_` (Inception), `sk-` (OpenAI), `sk-ant-` (Anthropic), `tvly-` (Tavily), `ctx7sk-` (Context7), plus Slack, GitLab and Google shapes | `[REDACTED:vendor-key]` |
+| Vendor keys | `sk-` (OpenAI), `sk-ant-` (Anthropic), `tvly-` (Tavily), `ctx7sk-` (Context7), plus Slack, GitLab and Google shapes | `[REDACTED:vendor-key]` |
 | GitHub tokens | `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_` | `[REDACTED:github-token]` |
 | Authorization | `Bearer` values and `Authorization` assignments using `Basic` or `Digest` | `[REDACTED:bearer]` or `[REDACTED:secret]` |
 | Assignments | `api_key`, `apikey`, `token`, `secret`, `password`, `passwd`, `passphrase`, `private_key`, `credentials`, `authorization` in `key = value`, `key: value`, `"key":"value"` and query-string forms | `[REDACTED:secret]` |

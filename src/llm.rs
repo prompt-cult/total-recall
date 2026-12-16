@@ -8,7 +8,7 @@
 //!
 //! Selection is by environment, zero preference: [`from_env`] uses the
 //! explicitly requested provider when given, otherwise whichever vendor's key
-//! is configured (`INCEPTION_API_KEY` first, then `MISTRAL_API_KEY`). A user
+//! is configured (`GROQ_API_KEY` first, then `MISTRAL_API_KEY`). A user
 //! signs up to a new provider by adding one impl and one env var read, not by
 //! touching the call sites.
 
@@ -62,23 +62,23 @@ pub fn retry_after_or(headers: &reqwest::header::HeaderMap, fallback: Duration) 
 
 // --- Vendors ---
 
-pub const VENDOR_MERCURY: &str = "mercury";
+pub const VENDOR_GROQ: &str = "groq";
 pub const VENDOR_MISTRAL: &str = "mistral";
 /// Every vendor this build knows about.
-pub const KNOWN_VENDORS: &[&str] = &[VENDOR_MERCURY, VENDOR_MISTRAL];
+pub const KNOWN_VENDORS: &[&str] = &[VENDOR_GROQ, VENDOR_MISTRAL];
 /// The vendors compiled into this build — all of them; selection is by env key.
 pub const VENDORS: &[&str] = KNOWN_VENDORS;
 
-const MERCURY_API_URL: &str = "https://api.inceptionlabs.ai/v1/chat/completions";
-const MERCURY_MODEL: &str = "mercury-3";
+const GROQ_API_URL: &str = "https://api.groq.com/openai/v1/chat/completions";
+const GROQ_MODEL: &str = "openai/gpt-oss-20b";
 const MISTRAL_API_URL: &str = "https://api.mistral.ai/v1/chat/completions";
 const MISTRAL_MODEL: &str = "mistral-small-latest";
 
-#[cfg(any(feature = "mercury", feature = "mistral"))]
+#[cfg(any(feature = "groq", feature = "mistral"))]
 fn load_dotenv() {
     let _ = dotenvy::dotenv();
 }
-#[cfg(not(any(feature = "mercury", feature = "mistral")))]
+#[cfg(not(any(feature = "groq", feature = "mistral")))]
 fn load_dotenv() {}
 
 // --- Wire shapes ---
@@ -146,7 +146,7 @@ pub type ChatFut<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
 /// One chat model behind a single interface. Implementations differ only in
 /// endpoint, model id, key, and whether they send `reasoning_effort`.
 pub trait ChatModel: Send + Sync {
-    /// The vendor name ("mercury" | "mistral") — labels errors only.
+    /// The vendor name ("groq" | "mistral") — labels errors only.
     fn vendor(&self) -> &'static str;
     /// The model id this provider sends.
     fn model(&self) -> &str;
@@ -189,7 +189,7 @@ struct Client {
     model: String,
     api_url: String,
     api_key: String,
-    /// `Some("low")` for reasoning models (Mercury), `None` otherwise.
+    /// `Some("low")` for reasoning models (Groq gpt-oss), `None` otherwise.
     reasoning_effort: Option<&'static str>,
 }
 
@@ -468,23 +468,24 @@ macro_rules! impl_chat_model {
     };
 }
 
-/// Mercury 3 (Inception) — a reasoning model, so it sends `reasoning_effort`.
-pub struct MercuryChat {
+/// Groq — an OpenAI-compatible endpoint running `openai/gpt-oss` (a reasoning
+/// model, so it sends `reasoning_effort`).
+pub struct GroqChat {
     client: Client,
 }
 
-impl MercuryChat {
+impl GroqChat {
     pub fn from_key(api_key: String) -> Result<Self> {
         if api_key.trim().is_empty() {
             return Err(anyhow!(
-                "INCEPTION_API_KEY is not set or empty — set it in the env, an export in the shell, or a .env file at or above the working directory"
+                "GROQ_API_KEY is not set or empty — set it in the env, an export in the shell, or a .env file at or above the working directory"
             ));
         }
         Ok(Self {
             client: Client {
-                vendor: VENDOR_MERCURY,
-                model: MERCURY_MODEL.to_string(),
-                api_url: MERCURY_API_URL.to_string(),
+                vendor: VENDOR_GROQ,
+                model: model_override().unwrap_or_else(|| GROQ_MODEL.to_string()),
+                api_url: GROQ_API_URL.to_string(),
                 api_key,
                 reasoning_effort: Some("low"),
             },
@@ -494,7 +495,7 @@ impl MercuryChat {
     pub fn with_endpoint(api_key: String, model: String, api_url: String) -> Self {
         Self {
             client: Client {
-                vendor: VENDOR_MERCURY,
+                vendor: VENDOR_GROQ,
                 model,
                 api_url,
                 api_key,
@@ -504,7 +505,44 @@ impl MercuryChat {
     }
 }
 
-impl_chat_model!(MercuryChat, VENDOR_MERCURY);
+impl_chat_model!(GroqChat, VENDOR_GROQ);
+
+/// The env var that carries each vendor's key, in the selection-precedence
+/// order [`pick_vendor`] implements. Single source of truth for the env names.
+pub const KEY_ENV: &[(&str, &str)] = &[
+    (VENDOR_GROQ, "GROQ_API_KEY"),
+    (VENDOR_MISTRAL, "MISTRAL_API_KEY"),
+];
+
+/// The key variable for `vendor`, if this build knows it.
+pub fn key_env_var(vendor: &str) -> Option<&'static str> {
+    KEY_ENV
+        .iter()
+        .find(|(v, _)| *v == vendor)
+        .map(|(_, var)| *var)
+}
+
+/// Pure model resolution: an explicit override wins over the vendor-specific
+/// variable, which wins over the built-in default. A blank value is "unset".
+fn resolve_model(preferred: Option<&str>, vendor_specific: Option<&str>) -> String {
+    preferred
+        .or(vendor_specific)
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .unwrap_or(GROQ_MODEL)
+        .to_string()
+}
+
+/// The model to send, when the caller has set one from the environment. Lets
+/// the catalogue be tried (`llama-3.3-70b-versatile`, `openai/gpt-oss-120b`,
+/// `qwen/qwen3-32b`) without a rebuild. An empty value is "unset".
+pub fn model_override() -> Option<String> {
+    load_dotenv();
+    let preferred = std::env::var("TOTAL_RECALL_LLM_MODEL").ok();
+    let vendor_specific = std::env::var("GROQ_MODEL").ok();
+    let resolved = resolve_model(preferred.as_deref(), vendor_specific.as_deref());
+    (resolved != GROQ_MODEL).then_some(resolved)
+}
 
 /// Mistral — an OpenAI-compatible endpoint with no reasoning effort field.
 pub struct MistralChat {
@@ -549,16 +587,16 @@ impl_chat_model!(MistralChat, VENDOR_MISTRAL);
 /// Pure vendor selection, unit-tested without touching the environment.
 ///
 /// `preferred` wins when given. Otherwise the first configured key wins:
-/// `INCEPTION_API_KEY` (mercury) before `MISTRAL_API_KEY` (mistral). With no
+/// `GROQ_API_KEY` (groq) before `MISTRAL_API_KEY` (mistral). With no
 /// key at all the error names both env vars and the three setup places.
 pub fn pick_vendor(
     preferred: Option<&str>,
-    inception_key: Option<&str>,
+    groq_key: Option<&str>,
     mistral_key: Option<&str>,
 ) -> Result<&'static str, String> {
     if let Some(p) = preferred {
         return match p {
-            VENDOR_MERCURY => Ok(VENDOR_MERCURY),
+            VENDOR_GROQ => Ok(VENDOR_GROQ),
             VENDOR_MISTRAL => Ok(VENDOR_MISTRAL),
             other => Err(format!(
                 "unknown LLM provider `{other}`. Known vendors: {}",
@@ -567,14 +605,14 @@ pub fn pick_vendor(
         };
     }
     let has = |k: Option<&str>| k.is_some_and(|k| !k.trim().is_empty());
-    if has(inception_key) {
-        return Ok(VENDOR_MERCURY);
+    if has(groq_key) {
+        return Ok(VENDOR_GROQ);
     }
     if has(mistral_key) {
         return Ok(VENDOR_MISTRAL);
     }
     Err(
-        "no LLM API key configured. Set INCEPTION_API_KEY (mercury) or MISTRAL_API_KEY \
+        "no LLM API key configured. Set GROQ_API_KEY (groq) or MISTRAL_API_KEY \
 (mistral) in one of three places: (1) the MCP client config's environment block; \
 (2) an export in the shell; (3) a .env file at or above the working directory. \
 Pass the provider explicitly (CLI --provider / MCP provider argument) to choose."
@@ -583,22 +621,22 @@ Pass the provider explicitly (CLI --provider / MCP provider argument) to choose.
 }
 
 /// The default provider given the current environment: whichever vendor's
-/// key is set (mercury first), falling back to mercury's name for error text.
+/// key is set (groq first), falling back to groq's name for error text.
 pub fn default_provider() -> &'static str {
     load_dotenv();
-    let inc = std::env::var("INCEPTION_API_KEY").ok();
+    let inc = std::env::var("GROQ_API_KEY").ok();
     let mis = std::env::var("MISTRAL_API_KEY").ok();
-    pick_vendor(None, inc.as_deref(), mis.as_deref()).unwrap_or(VENDOR_MERCURY)
+    pick_vendor(None, inc.as_deref(), mis.as_deref()).unwrap_or(VENDOR_GROQ)
 }
 
 /// Build the chat model for `preferred` (or the env-selected default).
 /// This is the single construction point for the CLI and the MCP server.
 pub fn from_env(preferred: Option<&str>) -> Result<Box<dyn ChatModel>> {
     load_dotenv();
-    let inc = std::env::var("INCEPTION_API_KEY").ok();
+    let inc = std::env::var("GROQ_API_KEY").ok();
     let mis = std::env::var("MISTRAL_API_KEY").ok();
     match pick_vendor(preferred, inc.as_deref(), mis.as_deref()).map_err(|e| anyhow!(e))? {
-        VENDOR_MERCURY => Ok(Box::new(MercuryChat::from_key(inc.unwrap_or_default())?)),
+        VENDOR_GROQ => Ok(Box::new(GroqChat::from_key(inc.unwrap_or_default())?)),
         VENDOR_MISTRAL => Ok(Box::new(MistralChat::from_key(mis.unwrap_or_default())?)),
         other => Err(anyhow!("unknown LLM provider `{other}`")),
     }
@@ -613,11 +651,11 @@ pub fn provider_for(name: Option<&str>) -> Result<Box<dyn ChatModel>> {
 /// its key to be present and non-empty, before any provider is constructed.
 pub fn check_provider_key(provider: Option<&str>) -> Result<(), String> {
     load_dotenv();
-    let inc = std::env::var("INCEPTION_API_KEY").ok();
+    let inc = std::env::var("GROQ_API_KEY").ok();
     let mis = std::env::var("MISTRAL_API_KEY").ok();
     let vendor = pick_vendor(provider, inc.as_deref(), mis.as_deref())?;
     let (env_var, key) = match vendor {
-        VENDOR_MERCURY => ("INCEPTION_API_KEY", inc),
+        VENDOR_GROQ => ("GROQ_API_KEY", inc),
         _ => ("MISTRAL_API_KEY", mis),
     };
     match key {
@@ -641,30 +679,24 @@ mod tests {
             pick_vendor(Some("mistral"), Some("k1"), None).unwrap(),
             "mistral"
         );
-        assert_eq!(
-            pick_vendor(Some("mercury"), None, Some("k2")).unwrap(),
-            "mercury"
-        );
+        assert_eq!(pick_vendor(Some("groq"), None, Some("k2")).unwrap(), "groq");
     }
 
     #[test]
     fn pick_vendor_unknown_is_refused() {
         let e = pick_vendor(Some("bogus"), Some("k"), Some("k")).unwrap_err();
         assert!(e.contains("bogus"), "{e}");
-        assert!(e.contains("mercury") && e.contains("mistral"), "{e}");
+        assert!(e.contains("groq") && e.contains("mistral"), "{e}");
     }
 
     #[test]
     fn pick_vendor_env_fallback_order() {
         // Only mistral key -> mistral.
         assert_eq!(pick_vendor(None, None, Some("k")).unwrap(), "mistral");
-        // Only inception key -> mercury.
-        assert_eq!(pick_vendor(None, Some("k"), None).unwrap(), "mercury");
-        // Both -> mercury first (documented precedence).
-        assert_eq!(
-            pick_vendor(None, Some("k1"), Some("k2")).unwrap(),
-            "mercury"
-        );
+        // Only groq key -> groq.
+        assert_eq!(pick_vendor(None, Some("k"), None).unwrap(), "groq");
+        // Both -> groq first (documented precedence).
+        assert_eq!(pick_vendor(None, Some("k1"), Some("k2")).unwrap(), "groq");
         // Empty strings are not keys.
         assert!(pick_vendor(None, Some("  "), Some("")).is_err());
     }
@@ -672,15 +704,15 @@ mod tests {
     #[test]
     fn pick_vendor_no_keys_names_both_env_vars() {
         let e = pick_vendor(None, None, None).unwrap_err();
-        assert!(e.contains("INCEPTION_API_KEY"), "{e}");
+        assert!(e.contains("GROQ_API_KEY"), "{e}");
         assert!(e.contains("MISTRAL_API_KEY"), "{e}");
     }
 
     #[test]
     fn impls_report_their_identity() {
-        let m = MercuryChat::with_endpoint("k".into(), "mercury-3".into(), "http://x".into());
-        assert_eq!(m.vendor(), "mercury");
-        assert_eq!(m.model(), "mercury-3");
+        let m = GroqChat::with_endpoint("k".into(), "openai/gpt-oss-20b".into(), "http://x".into());
+        assert_eq!(m.vendor(), "groq");
+        assert_eq!(m.model(), "openai/gpt-oss-20b");
         let s = MistralChat::with_endpoint(
             "k".into(),
             "mistral-small-latest".into(),
@@ -692,7 +724,7 @@ mod tests {
 
     #[test]
     fn reasoning_effort_differs_per_impl() {
-        let m = MercuryChat::with_endpoint("k".into(), "m".into(), "http://x".into());
+        let m = GroqChat::with_endpoint("k".into(), "m".into(), "http://x".into());
         let s = MistralChat::with_endpoint("k".into(), "m".into(), "http://x".into());
         assert_eq!(m.client.reasoning_effort, Some("low"));
         assert_eq!(s.client.reasoning_effort, None);
@@ -700,8 +732,68 @@ mod tests {
 
     #[test]
     fn empty_key_is_refused() {
-        assert!(MercuryChat::from_key("  ".into()).is_err());
+        assert!(GroqChat::from_key("  ".into()).is_err());
         assert!(MistralChat::from_key("".into()).is_err());
+    }
+
+    // --- Groq, exercised standalone (no MCP, no CLI, no network) ---
+
+    #[test]
+    fn groq_is_a_known_vendor_and_the_default_one() {
+        assert!(KNOWN_VENDORS.contains(&VENDOR_GROQ));
+        assert_eq!(VENDOR_GROQ, "groq");
+        // Groq leads the precedence list: the default when its key is set.
+        assert_eq!(KEY_ENV[0], ("groq", "GROQ_API_KEY"));
+    }
+
+    #[test]
+    fn groq_from_key_builds_the_documented_endpoint_and_default_model() {
+        let g = GroqChat::from_key("gsk_test".into()).expect("key accepted");
+        assert_eq!(g.vendor(), "groq");
+        // Default model is the fast catalogue entry, unless overridden.
+        let expected = model_override().unwrap_or_else(|| GROQ_MODEL.to_string());
+        assert_eq!(g.model(), expected);
+        assert_eq!(
+            GROQ_API_URL,
+            "https://api.groq.com/openai/v1/chat/completions"
+        );
+        assert_eq!(GROQ_MODEL, "openai/gpt-oss-20b");
+        // gpt-oss reasons: the low effort hint is sent.
+        assert_eq!(g.client.reasoning_effort, Some("low"));
+    }
+
+    #[test]
+    fn groq_refuses_an_empty_key_by_naming_groq_api_key() {
+        let e = match GroqChat::from_key("   ".into()) {
+            Ok(_) => panic!("an empty key must be refused"),
+            Err(e) => e.to_string(),
+        };
+        assert!(e.contains("GROQ_API_KEY"), "{e}");
+        assert!(!e.contains("INCEPTION"), "no stale vendor name: {e}");
+    }
+
+    #[test]
+    fn groq_errors_are_labelled_groq_not_mercury() {
+        let g = GroqChat::with_endpoint("k".into(), "m".into(), "http://127.0.0.1:1/x".into());
+        assert_eq!(g.vendor(), "groq");
+        assert_eq!(g.model(), "m");
+    }
+
+    #[test]
+    fn a_model_override_replaces_the_default() {
+        // The override reader is pure over the environment; assert the
+        // precedence rule it implements without mutating the process env.
+        assert_eq!(resolve_model(None, None), GROQ_MODEL);
+        assert_eq!(
+            resolve_model(Some("llama-3.3-70b-versatile"), None),
+            "llama-3.3-70b-versatile"
+        );
+        // The dedicated name wins over the vendor-specific one.
+        assert_eq!(
+            resolve_model(Some("openai/gpt-oss-120b"), Some("qwen/qwen3-32b")),
+            "openai/gpt-oss-120b"
+        );
+        assert_eq!(resolve_model(Some("  "), None), GROQ_MODEL);
     }
 
     #[test]

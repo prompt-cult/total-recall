@@ -21,7 +21,7 @@
 //! class so a user reading a summary can see that something was removed and
 //! what it was. Redaction is idempotent — running it over its own output
 //! changes nothing — which is what lets the prompt-assembly path redact and
-//! then let [`crate::mercury`] redact again at the wire without
+//! then let [`crate::llm`] redact again at the wire without
 //! double-mangling.
 
 /// The shortest credential body accepted after a known vendor prefix. Long
@@ -102,7 +102,7 @@ const VENDOR_PREFIXES: &[Prefix] = &[
 const GITHUB_PREFIXES: &[&str] = &["github_pat_", "ghp_", "gho_", "ghu_", "ghs_", "ghr_"];
 
 /// The names whose assignment carries a credential. Matched as the tail of an
-/// identifier, so `INCEPTION_API_KEY` and `client_secret` are caught alongside
+/// identifier, so `GROQ_API_KEY` and `client_secret` are caught alongside
 /// the bare word. `-` folds to `_` before comparison, making `api-key` and
 /// `api_key` one name.
 const SECRET_NAMES: &[&str] = &[
@@ -455,7 +455,7 @@ fn parse_assignment(bytes: &[u8], key_start: usize, key_end: usize) -> Option<Hi
 /// Does this identifier run name a credential?
 ///
 /// The name must be the whole run or follow a `_`, `-` or `.` inside it, so
-/// `access_token` and `INCEPTION_API_KEY` match while `tokenizer` and
+/// `access_token` and `GROQ_API_KEY` match while `tokenizer` and
 /// `mytoken` do not.
 fn key_is_secret(key: &str) -> bool {
     let folded: String = key
