@@ -122,12 +122,17 @@ fn build_fixture(root: &std::path::Path) {
              "input":{"command":"git status"},"output":"status output the build was clean"}}).to_string()),
         // an MCP-ish tool call: anything tool-like is an action
         ("apart6", "amsg2", sid, now - 470_000,
-         serde_json::json!({"type":"tool","tool":"do_android_dream_of_electric_sheep",
+         serde_json::json!({"type":"tool","tool":"search",
              "state":{"status":"completed","input":{"query":"branch"},"output":"hits"}}).to_string()),
         // a todo action: also just a tool-like part
         ("apart7", "amsg2", sid, now - 460_000,
          serde_json::json!({"type":"tool","tool":"todowrite",
              "state":{"status":"completed","input":{"todos":["item00: ship"]},"output":"todo list written"}}).to_string()),
+        // OpenCode-native edit input: path/oldString must not render as ?/0.
+        ("apart9", "amsg2", sid, now - 440_000,
+         serde_json::json!({"type":"tool","tool":"edit",
+             "state":{"status":"completed","input":{"path":"src/main.rs","oldString":"before","newString":"after"},
+                      "output":"edit applied"}}).to_string()),
         // compaction part: the boundary, inline in THEY DID
         ("apart8", "amsg2", sid, now - 450_000,
          serde_json::json!({"type":"compaction"}).to_string()),
@@ -154,15 +159,15 @@ fn build_fixture(root: &std::path::Path) {
 /// A pre-seeded summary-cache ledger for alpha: blocks 1..=2 summarised, so
 /// the context section reports the ranges and the high watermark (id 3).
 fn seed_ledger(root: &std::path::Path) {
-    let shadow = root.join(".tantivy");
-    std::fs::create_dir_all(&shadow).unwrap();
-    let ledger = shadow.join("tr_ses_alpha0000000000000000000000aa_summary.csv");
+    let cache = root.join(".tr_cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    let ledger = cache.join("tr_ses_alpha0000000000000000000000aa_summary.csv");
     std::fs::write(
         ledger,
         format!(
             "1,{ts},2,{ts},1,0,0,0,40,10,{part}\n",
             ts = "2020-01-01T00:00:00Z",
-            part = root.join(".tantivy").join("parts_p0.bin").display()
+            part = root.join(".tr_cache").join("parts_p0.bin").display()
         ),
     )
     .unwrap();
@@ -236,7 +241,7 @@ fn spawn() -> (Mcp, common::scratch::ScratchRoot) {
         .args(["--harness", "opencode", "mcp"])
         .current_dir(&cwd)
         .env("TOTAL_RECALL_OPENCODE_ROOT", dir.join("fixture.db"))
-        .env_remove("INCEPTION_API_KEY")
+        .env_remove("GROQ_API_KEY")
         .env_remove("MISTRAL_API_KEY")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -273,31 +278,41 @@ fn call_he_said(mcp: &mut Mcp, args: Value) -> (bool, String) {
 /// The whole record stream, whether it fit under the flood cap or overflowed
 /// into the marker's file.
 fn whole_stream(text: &str) -> String {
-    if let Some(line) = text.lines().find(|l| l.starts_with("full_report: ")) {
-        let path = line.trim_start_matches("full_report: ").trim();
-        std::fs::read_to_string(path).expect("readable overflow file")
+    if let Some(m) = common::text::marker(text) {
+        std::fs::read_to_string(&m.5).expect("readable overflow file")
     } else {
         text.to_string()
     }
 }
 
-/// The record stream, parsed: the response is a bare compact JSON array —
-/// never torn — whose element 0 is the `type=meta` record. Returns
-/// (meta, data records).
-fn parsed_stream(text: &str) -> (Value, Vec<Value>) {
-    let value: Value = serde_json::from_str(text).unwrap_or_else(|e| {
-        panic!("the response must parse as BARE JSON, no prefix ({e}): {text:?}")
-    });
-    let array = value.as_array().unwrap_or_else(|| {
-        panic!("the response must be a bare JSON array — the ## prose sections are dead: {text:?}")
-    });
-    let meta = array.first().expect("record 0 is the meta record").clone();
-    assert_eq!(
-        meta.get("type").and_then(|t| t.as_str()),
-        Some("meta"),
-        "record 0 is the meta record: {meta}"
+/// The text report, parsed into (header lines, HE SAID bullets, SHE SAID
+/// bullets, THEY DID bullets).
+fn parsed_stream(text: &str) -> (String, Vec<String>, Vec<String>, Vec<String>) {
+    let header = common::text::header(text);
+    assert!(
+        header.contains("he_said_she_said_they_did"),
+        "the header names the report: {header}"
     );
-    (meta, array[1..].to_vec())
+    let mut he = Vec::new();
+    let mut she = Vec::new();
+    let mut did = Vec::new();
+    let mut section = "";
+    for line in text.lines() {
+        if let Some(name) = line.strip_prefix("## ") {
+            section = name;
+            continue;
+        }
+        if line.starts_with("- ") {
+            let body = line.trim_start_matches("- ");
+            match section {
+                "HE SAID" => he.push(body.to_string()),
+                "SHE SAID" => she.push(body.to_string()),
+                "THEY DID" => did.push(body.to_string()),
+                _ => {}
+            }
+        }
+    }
+    (header, he, she, did)
 }
 
 #[test]
@@ -322,31 +337,29 @@ fn he_said_is_verbatim_user_text_without_synthetic_parts() {
     let (mut mcp, _dir) = spawn();
     let (err, text) = call_he_said(&mut mcp, serde_json::json!({"session_id": "ses_alpha"}));
     assert!(!err, "call succeeds: {text}");
-    let (meta, records) = parsed_stream(&text);
-    assert_eq!(meta["tool"], "he_said_she_said_they_did", "{meta}");
-    let he_said: Vec<&Value> = records.iter().filter(|r| r["type"] == "he_said").collect();
+    let (header, he_said, _she, _did) = parsed_stream(&text);
+    let _ = header;
     assert!(
         he_said
             .iter()
-            .any(|r| r["text"] == "Please run git status for me"),
+            .any(|r| r.contains("Please run git status for me")),
         "verbatim user text: {he_said:?}"
     );
     assert!(
-        records.iter().all(|r| !r["text"]
-            .as_str()
-            .unwrap_or("")
-            .contains("environment hint injected")),
-        "synthetic part is skipped: {records:?}"
+        he_said
+            .iter()
+            .all(|r| !r.contains("environment hint injected")),
+        "synthetic part is skipped: {he_said:?}"
     );
     assert!(
-        records.iter().all(|r| !r["text"]
-            .as_str()
-            .unwrap_or("")
-            .contains("context compaction")),
-        "the injected compaction marker is not HE SAID content: {records:?}"
+        he_said.iter().all(|r| !r.contains("context compaction")),
+        "the injected compaction marker is not HE SAID content: {he_said:?}"
     );
     for record in &he_said {
-        assert!(record.get("ts").is_some(), "{record}");
+        assert!(
+            record.contains(" | "),
+            "each bullet carries its ts: {record}"
+        );
     }
     reap(&mut mcp);
 }
@@ -356,29 +369,41 @@ fn she_said_is_assistant_text_only() {
     let (mut mcp, _dir) = spawn();
     let (err, text) = call_he_said(&mut mcp, serde_json::json!({"session_id": "ses_alpha"}));
     assert!(!err, "call succeeds: {text}");
-    let (_meta, records) = parsed_stream(&text);
-    let she_said: Vec<&Value> = records.iter().filter(|r| r["type"] == "she_said").collect();
+    let (_header, _he, she_said, _did) = parsed_stream(&text);
     assert!(
         she_said
             .iter()
-            .any(|r| r["text"] == "Here is the branch state for you"),
+            .any(|r| r.contains("Here is the branch state for you")),
         "assistant text: {she_said:?}"
     );
+    let all = whole_stream(&text);
+    let she_section = all
+        .split("## SHE SAID")
+        .nth(1)
+        .unwrap_or("")
+        .split("## ")
+        .next()
+        .unwrap_or("");
     assert!(
-        records.iter().all(|r| !r["text"]
-            .as_str()
-            .unwrap_or("")
-            .contains("reasoning about the branch")),
-        "thinking must never appear in SHE SAID: {records:?}"
+        !she_section.contains("reasoning about the branch"),
+        "thinking must never appear in SHE SAID: {she_section}"
     );
     assert!(
-        records.iter().all(|r| !r["text"]
-            .as_str()
-            .unwrap_or("")
-            .contains("status output the build was clean")),
-        "tool results must never appear in SHE SAID: {records:?}"
+        !she_section.contains("status output the build was clean"),
+        "tool results must never appear in SHE SAID: {she_section}"
     );
     reap(&mut mcp);
+}
+
+#[test]
+fn opencode_edit_summary_retains_native_path_and_replacement_size() {
+    assert_eq!(
+        total_recall::summarize_tool_call(
+            "edit",
+            r#"{"path":"src/main.rs","oldString":"before","newString":"after"}"#,
+        ),
+        "edit(src/main.rs, 6 chars replaced)",
+    );
 }
 
 #[test]
@@ -386,29 +411,30 @@ fn they_did_is_every_action_without_results() {
     let (mut mcp, _dir) = spawn();
     let (err, text) = call_he_said(&mut mcp, serde_json::json!({"session_id": "ses_alpha"}));
     assert!(!err, "call succeeds: {text}");
-    let (_meta, records) = parsed_stream(&text);
-    let they_did: Vec<&Value> = records.iter().filter(|r| r["type"] == "they_did").collect();
-    let calls: Vec<&str> = they_did.iter().filter_map(|r| r["call"].as_str()).collect();
+    let (_header, _he, _she, they_did) = parsed_stream(&text);
     assert!(
-        calls.iter().any(|c| c.contains("bash: git status")),
-        "built-in call by name+args: {calls:?}"
+        they_did.iter().any(|c| c.contains("bash: git status")),
+        "built-in call by name+args: {they_did:?}"
     );
     assert!(
-        calls
+        they_did.iter().any(|c| c.contains("search(")),
+        "MCP-style call: {they_did:?}"
+    );
+    assert!(
+        they_did.iter().any(|c| c.contains("todowrite(")),
+        "todo action: {they_did:?}"
+    );
+    assert!(
+        they_did
             .iter()
-            .any(|c| c.contains("do_android_dream_of_electric_sheep(")),
-        "MCP-style call: {calls:?}"
+            .any(|c| c.contains("edit(src/main.rs, 6 chars replaced)")),
+        "OpenCode-native edit path and replacement size survive: {they_did:?}"
     );
     assert!(
-        calls.iter().any(|c| c.contains("todowrite(")),
-        "todo action: {calls:?}"
-    );
-    assert!(
-        records.iter().all(|r| !r["call"]
-            .as_str()
-            .unwrap_or("")
-            .contains("status output the build was clean")),
-        "tool result never appears in THEY DID: {records:?}"
+        they_did
+            .iter()
+            .all(|c| !c.contains("status output the build was clean")),
+        "tool result never appears in THEY DID: {they_did:?}"
     );
     reap(&mut mcp);
 }
@@ -418,24 +444,15 @@ fn compaction_boundary_is_inline() {
     let (mut mcp, _dir) = spawn();
     let (err, text) = call_he_said(&mut mcp, serde_json::json!({"session_id": "ses_alpha"}));
     assert!(!err, "call succeeds: {text}");
-    let (_meta, records) = parsed_stream(&text);
-    let boundary_at = records
+    let (header, _he, _she, they_did) = parsed_stream(&text);
+    let _ = header;
+    let boundary = they_did
         .iter()
-        .position(|r| r["type"] == "compaction_boundary")
-        .expect("the boundary is a record: {records:?}");
-    let boundary = &records[boundary_at];
+        .find(|c| c.contains("compaction boundary at message"))
+        .expect("the boundary is inline in THEY DID: {they_did:?}");
     assert!(
-        boundary["message"].is_u64(),
+        boundary.contains("compaction boundary at message "),
         "the boundary names its 1-based message id: {boundary}"
-    );
-    assert!(boundary.get("ts").is_some(), "{boundary}");
-    // Inline at the point it occurred: the boundary is a record inside the
-    // THEY DID run — only said/did records precede it, no other boundary.
-    assert!(
-        records[..boundary_at]
-            .iter()
-            .all(|r| r["type"] == "he_said" || r["type"] == "she_said" || r["type"] == "they_did"),
-        "the boundary sits inside the THEY DID run: {records:?}"
     );
     reap(&mut mcp);
 }
@@ -445,38 +462,19 @@ fn context_carries_period_compaction_points_and_cache() {
     let (mut mcp, _dir) = spawn();
     let (err, text) = call_he_said(&mut mcp, serde_json::json!({"session_id": "ses_alpha"}));
     assert!(!err, "call succeeds: {text}");
-    let (meta, _records) = parsed_stream(&text);
+    let (header, _he, _she, _did) = parsed_stream(&text);
     // The period: bounded by first and last message timestamps.
     assert!(
-        meta["period_first"].is_string() && meta["period_last"].is_string(),
-        "the period is stated in the meta: {meta}"
+        header.contains("period: ") && header.contains("messages: "),
+        "the period and message count are stated in the header: {header}"
     );
-    assert!(
-        meta["messages"].is_u64(),
-        "the message count is stated: {meta}"
-    );
-    // The summary-cache ledger was seeded with one block 1..=2, so the meta
+    // The summary-cache ledger was seeded with one block 1..=2, so the header
     // names the block and the high watermark (3): summarise_from id guarded.
-    let points = meta["compaction_points"]
-        .as_array()
-        .expect("the compaction-point ids are stated: {meta}");
-    assert_eq!(
-        points.len(),
-        1,
-        "the compaction-point count is stated: {meta}"
-    );
+    assert!(header.contains("compaction_points: [7]"), "{header}");
+    assert!(header.contains("cache_blocks: [1..=2]"), "{header}");
     assert!(
-        points[0].is_u64(),
-        "the point is a 1-based message id: {meta}"
-    );
-    assert_eq!(
-        meta["cache_blocks"],
-        serde_json::json!(["1..=2"]),
-        "the cached block's id range is stated: {meta}"
-    );
-    assert_eq!(
-        meta["watermark"], 3,
-        "the first unsummarised id is stated: {meta}"
+        header.contains("watermark: 3"),
+        "the first unsummarised id is stated: {header}"
     );
     reap(&mut mcp);
 }
@@ -486,17 +484,14 @@ fn empty_session_id_resolves_the_most_recent_session() {
     let (mut mcp, _dir) = spawn();
     let (err, text) = call_he_said(&mut mcp, serde_json::json!({}));
     assert!(!err, "call succeeds: {text}");
-    let (meta, records) = parsed_stream(&text);
-    assert_eq!(
-        meta["session_id"].as_str(),
-        Some("ses_alpha0000000000000000000000aa"),
-        "the newest session is served by default: {meta}"
+    let (header, _he, _she, _did) = parsed_stream(&text);
+    assert!(
+        header.contains("ses_alpha0000000000000000000000aa"),
+        "the newest session is served by default: {header}"
     );
     assert!(
-        records
-            .iter()
-            .all(|r| !serde_json::to_string(r).unwrap().contains("git in beta")),
-        "one report is one session: {records:?}"
+        !whole_stream(&text).contains("git in beta"),
+        "one report is one session"
     );
     reap(&mut mcp);
 }
@@ -509,22 +504,20 @@ fn flood_control_eof_marker_names_the_overflow_file() {
         serde_json::json!({"session_id": "ses_alpha", "max_bytes": 100}),
     );
     assert!(!err, "overflow is not an error: {text}");
+    let (head, tool, _rb, _tb, _tl, path, next) =
+        common::text::marker(&text).expect("the EOF marker with its file:// pointer");
+    assert_eq!(tool, "he_said_she_said_they_did");
+    assert!(head.len() <= 100, "the cut is at or under the cap");
     assert!(
-        text.contains("EOF-TRUNCATED"),
-        "the EOF marker follows the fitting-prefix array: {}",
-        text
+        std::path::Path::new(&path).is_file(),
+        "the pointer resolves: {path}"
     );
-    assert!(
-        text.contains("full_report"),
-        "the overflow file is named: {}",
-        text
-    );
+    assert!(next > 1, "next_offset stated: {next}");
     let written = whole_stream(&text);
-    for line in written.lines() {
-        serde_json::from_str::<Value>(line).unwrap_or_else(|e| {
-            panic!("every overflow-file line is one JSON object ({e}): {line}")
-        });
-    }
+    assert!(
+        written.contains("## HE SAID"),
+        "the file carries the whole report: {path}"
+    );
     reap(&mut mcp);
 }
 
@@ -565,7 +558,7 @@ fn cli_action_mirrors_the_mcp_report() {
         ])
         .current_dir(child_cwd("he-said-cli"))
         .env("TOTAL_RECALL_CODEX_ROOT", &root)
-        .env_remove("INCEPTION_API_KEY")
+        .env_remove("GROQ_API_KEY")
         .env_remove("MISTRAL_API_KEY")
         .output()
         .expect("binary ran");
@@ -575,20 +568,12 @@ fn cli_action_mirrors_the_mcp_report() {
         String::from_utf8_lossy(&out.stderr)
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
-    let stream: Value =
-        serde_json::from_str(stdout.trim()).expect("report is a bare compact JSON array");
-    let records = stream.as_array().expect("bare compact JSON array");
-    assert!(!records.is_empty(), "report carries the meta record");
-    let meta = &records[0];
-    assert_eq!(meta["type"], "meta");
-    assert_eq!(meta["tool"], "he_said_she_said_they_did");
-    assert_eq!(meta["harness"], "codex");
+    let (header, he, _she, did) = parsed_stream(&stdout);
+    assert!(header.contains("he_said_she_said_they_did"), "{header}");
+    assert!(header.contains("(codex)"), "{header}");
+    assert!(!he.is_empty(), "HE SAID section present");
     assert!(
-        records.iter().skip(1).any(|r| r["type"] == "he_said"),
-        "he_said records present"
-    );
-    assert!(
-        records.iter().any(|r| r["type"] == "compaction_boundary"),
-        "boundary inline"
+        did.iter().any(|c| c.contains("compaction boundary")),
+        "boundary inline: {did:?}"
     );
 }

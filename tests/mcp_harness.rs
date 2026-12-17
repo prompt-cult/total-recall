@@ -188,7 +188,7 @@ fn spawn_mcp_server(
     let mut child = command
         .arg("mcp")
         .current_dir(&cwd)
-        .env_remove("INCEPTION_API_KEY")
+        .env_remove("GROQ_API_KEY")
         .env_remove("MISTRAL_API_KEY")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -312,12 +312,11 @@ fn mcp_explicit_root_overrides_the_environment_root() {
     let text = result["content"][0]["text"]
         .as_str()
         .expect("list_sessions text content");
-    let rows: serde_json::Value = serde_json::from_str(text).expect("list_sessions JSON array");
+    // Law 5: the listing is text — bullets; the scoped session leads.
+    let rows = common::text::bullets(text);
     let session_ids: Vec<&str> = rows
-        .as_array()
-        .expect("list_sessions record array")
         .iter()
-        .filter_map(|row| row["session_id"].as_str())
+        .map(|l| l.trim_start_matches("- ").split(" | ").next().unwrap_or(""))
         .collect();
     assert_eq!(session_ids, vec![explicit_id]);
 
@@ -325,7 +324,7 @@ fn mcp_explicit_root_overrides_the_environment_root() {
 }
 
 #[test]
-fn mcp_tools_list_includes_index_and_sheep() {
+fn mcp_tools_list_includes_index_and_search() {
     let (mut child, mut reader, mut stdin, cwd) = spawn_mcp_server("vibe", None, None);
 
     send_json(
@@ -374,51 +373,39 @@ fn mcp_tools_list_includes_index_and_sheep() {
         .filter_map(|t| t.get("name").and_then(|n| n.as_str()).map(String::from))
         .collect();
     assert!(
-        names.iter().any(|n| n == "index_sessions"),
-        "tools/list must include index_sessions, got: {names:?}"
+        names.iter().any(|n| n == "search"),
+        "tools/list must include search, got: {names:?}"
     );
-    assert!(
-        names
-            .iter()
-            .any(|n| n == "do_android_dream_of_electric_sheep"),
-        "tools/list must include do_android_dream_of_electric_sheep, got: {names:?}"
-    );
+    for retired in [
+        "index_sessions",
+        "rebuild_tantivy_index",
+        "tantivy_ranked_search",
+    ] {
+        assert!(
+            !names.iter().any(|n| n == retired),
+            "tools/list must not include the removed {retired}, got: {names:?}"
+        );
+    }
 
-    let index_tool = tools
+    let search_tool = tools
         .iter()
-        .find(|t| t.get("name").and_then(|n| n.as_str()) == Some("index_sessions"))
-        .expect("index_sessions metadata");
-    let index_desc = index_tool
+        .find(|t| t.get("name").and_then(|n| n.as_str()) == Some("search"))
+        .expect("search tool metadata");
+    let search_desc = search_tool
         .get("description")
         .and_then(|d| d.as_str())
         .unwrap_or("")
         .to_lowercase();
     assert!(
-        index_desc.contains("index"),
-        "index_sessions description must mention indexing, got: {index_desc}"
-    );
-
-    let sheep_tool = tools
-        .iter()
-        .find(|t| {
-            t.get("name").and_then(|n| n.as_str()) == Some("do_android_dream_of_electric_sheep")
-        })
-        .expect("sheep tool metadata");
-    let sheep_desc = sheep_tool
-        .get("description")
-        .and_then(|d| d.as_str())
-        .unwrap_or("")
-        .to_lowercase();
-    assert!(
-        sheep_desc.contains("search") || sheep_desc.contains("full-text"),
-        "sheep tool description must mention search, got: {sheep_desc}"
+        search_desc.contains("search") && search_desc.contains("columnar"),
+        "search description must describe the pipeline search, got: {search_desc}"
     );
 
     reap_mcp(&mut child, &cwd);
 }
 
 #[test]
-fn mcp_sheep_errors_on_empty_query() {
+fn mcp_search_errors_on_empty_query() {
     let (mut child, mut reader, mut stdin, cwd) = spawn_mcp_server("vibe", None, None);
 
     send_json(
@@ -455,10 +442,10 @@ fn mcp_sheep_errors_on_empty_query() {
             "id": 2,
             "method": "tools/call",
             "params": {
-                "name": "do_android_dream_of_electric_sheep",
+                "name": "search",
                 "arguments": {
                     "query": "",
-                    "sessions": [],
+                    "session_id": "",
                     "hours_back": 48,
                     "directory": null
                 }
@@ -562,33 +549,13 @@ fn mcp_harness_tool_returns_the_bare_meta_array() {
                 .join("")
         })
         .unwrap_or_default();
-    let value: serde_json::Value = serde_json::from_str(&content_text).unwrap_or_else(|e| {
-        panic!("the response must parse as BARE JSON, no prefix ({e}): {content_text:?}")
-    });
-    let array = value
-        .as_array()
-        .expect("the response must be a bare JSON array - the old pretty-object shape is dead");
-    assert_eq!(
-        array.len(),
-        1,
-        "the binding is the whole payload: exactly one element, got: {array:?}"
+    // Law 5: the harness tool answers a single text line naming the binding.
+    let line = content_text.trim();
+    assert!(
+        line.starts_with("harness: "),
+        "the binding is the whole payload, one text line: {line}"
     );
-    let meta = &array[0];
-    assert_eq!(
-        meta.get("type").and_then(|t| t.as_str()),
-        Some("meta"),
-        "element 0 carries the type discriminator: {meta}"
-    );
-    assert_eq!(
-        meta.get("tool").and_then(|t| t.as_str()),
-        Some("harness"),
-        "element 0 names the tool: {meta}"
-    );
-    assert_eq!(
-        meta.get("harness").and_then(|h| h.as_str()),
-        Some("opencode"),
-        "element 0 carries the harness name: {meta}"
-    );
+    assert_eq!(line, "harness: opencode", "{line}");
 
     reap_mcp(&mut child, &cwd);
 }

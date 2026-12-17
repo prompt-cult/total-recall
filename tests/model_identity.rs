@@ -33,7 +33,7 @@ fn opencode_session_and_message_models_are_distinct_and_sparse() {
     ] {
         assert_session_model(&summary);
     }
-    let profile = adapter.profile_session_opts(SESSION, false).unwrap();
+    let profile = adapter.profile_session(SESSION).unwrap();
     let session_model = profile.model.as_ref().expect("profile session model");
     assert_eq!(session_model.id.as_deref(), Some("session-model"));
     assert_eq!(
@@ -101,7 +101,7 @@ fn spawn_mcp(
         .args(["--harness", "opencode", "mcp"])
         .current_dir(&cwd)
         .env("TOTAL_RECALL_OPENCODE_ROOT", db)
-        .env_remove("INCEPTION_API_KEY")
+        .env_remove("GROQ_API_KEY")
         .env_remove("MISTRAL_API_KEY")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -172,7 +172,8 @@ fn call_tool(
     read_id(reader, id)
 }
 
-fn result_records(response: &serde_json::Value) -> Vec<serde_json::Value> {
+/// The tool's TEXT payload (laws 4-5), with the error asserted off.
+fn result_text(response: &serde_json::Value) -> String {
     assert!(
         response
             .pointer("/result/isError")
@@ -180,7 +181,7 @@ fn result_records(response: &serde_json::Value) -> Vec<serde_json::Value> {
             != Some(true),
         "tool error: {response}"
     );
-    let text = response
+    response
         .pointer("/result/content")
         .and_then(|value| value.as_array())
         .map(|blocks| {
@@ -189,12 +190,7 @@ fn result_records(response: &serde_json::Value) -> Vec<serde_json::Value> {
                 .filter_map(|block| block.get("text").and_then(|value| value.as_str()))
                 .collect::<String>()
         })
-        .expect("text result");
-    serde_json::from_str::<serde_json::Value>(&text)
-        .expect("bare record array")
-        .as_array()
-        .expect("record array")
-        .to_vec()
+        .expect("text result")
 }
 
 #[test]
@@ -205,50 +201,89 @@ fn mcp_surfaces_expose_session_message_and_model_change_identity() {
     let (mut child, mut reader, mut stdin, cwd) = spawn_mcp(&db);
     init(&mut reader, &mut stdin);
 
-    let listing = result_records(&call_tool(
+    let listing_text = result_text(&call_tool(
         &mut reader,
         &mut stdin,
         2,
         "list_sessions",
         serde_json::json!({"all": true}),
     ));
-    let row = listing
-        .iter()
-        .find(|record| record["type"] == "row")
+    let row = common::text::bullets(&listing_text)
+        .into_iter()
+        .find(|l| l.contains(SESSION))
         .unwrap();
-    assert_eq!(row["model"]["id"], "session-model");
-    assert_eq!(row["model"]["providerID"], "session-provider");
-    assert_eq!(row["model"]["variant"], "default");
+    let model_json = row
+        .split("model: ")
+        .nth(1)
+        .and_then(|rest| rest.split(" | ").next())
+        .unwrap_or("");
+    let model: serde_json::Value = serde_json::from_str(model_json).expect("model JSON in the row");
+    assert_eq!(model["id"], "session-model");
+    assert_eq!(model["providerID"], "session-provider");
+    assert_eq!(model["variant"], "default");
 
-    let profile = result_records(&call_tool(
+    let profile_text = result_text(&call_tool(
         &mut reader,
         &mut stdin,
         3,
         "profile_session",
-        serde_json::json!({"session_id": SESSION, "cache": false}),
+        serde_json::json!({"session_id": SESSION}),
     ));
-    assert_eq!(profile[0]["model"]["id"], "session-model");
-    assert_eq!(profile[0]["model"]["providerID"], "session-provider");
+    let model_line = profile_text
+        .lines()
+        .find(|l| l.starts_with("model: "))
+        .expect("profile header carries the model");
+    let model: serde_json::Value =
+        serde_json::from_str(model_line.trim_start_matches("model: ")).expect("model JSON");
+    assert_eq!(model["id"], "session-model");
+    assert_eq!(model["providerID"], "session-provider");
 
-    let messages = result_records(&call_tool(
+    let messages_text = result_text(&call_tool(
         &mut reader,
         &mut stdin,
         4,
         "extract_messages",
         serde_json::json!({"session_id": SESSION, "full": true, "offset": 0, "limit": 100}),
     ));
+    let messages = common::text::blocks(&messages_text);
     let assistants: Vec<_> = messages
         .iter()
-        .filter(|record| record["type"] == "message" && record["role"] == "assistant")
+        .filter(|b| b.kind == "[ASSISTANT]")
         .collect();
-    assert_eq!(assistants.len(), 3, "{messages:?}");
-    assert_eq!(assistants[0]["model"]["id"], "fixture-model");
-    assert_eq!(assistants[0]["model"]["variant"], "high");
-    assert_eq!(assistants[1]["model"]["id"], "legacy-model");
-    assert!(assistants[1]["model"]["variant"].is_null());
-    assert!(assistants[2].get("model").is_none());
+    assert_eq!(assistants.len(), 3, "{messages_text}");
+    let model_of = |b: &common::text::Block| -> Option<serde_json::Value> {
+        b.body
+            .lines()
+            .find(|l| l.starts_with("model: "))
+            .and_then(|l| serde_json::from_str(l.trim_start_matches("model: ")).ok())
+    };
+    assert_eq!(
+        model_of(assistants[0])
+            .as_ref()
+            .and_then(|m| m["id"].as_str()),
+        Some("fixture-model")
+    );
+    assert_eq!(
+        model_of(assistants[0])
+            .as_ref()
+            .and_then(|m| m["variant"].as_str()),
+        Some("high")
+    );
+    assert_eq!(
+        model_of(assistants[1])
+            .as_ref()
+            .and_then(|m| m["id"].as_str()),
+        Some("legacy-model")
+    );
+    assert!(
+        model_of(assistants[1])
+            .as_ref()
+            .and_then(|m| m["variant"].as_str())
+            .is_none()
+    );
+    assert!(model_of(assistants[2]).is_none());
 
-    let changes = result_records(&call_tool(
+    let changes_text = result_text(&call_tool(
         &mut reader,
         &mut stdin,
         5,
@@ -261,9 +296,11 @@ fn mcp_surfaces_expose_session_message_and_model_change_identity() {
             "limit": 100
         }),
     ));
-    assert_eq!(changes.len(), 2, "{changes:?}");
-    assert_eq!(changes[1]["entry_type"], "model_change");
-    assert_eq!(changes[1]["record"]["model"]["id"], "switched-model");
-    assert_eq!(changes[1]["record"]["previous"]["id"], "legacy-model");
+    let changes = common::text::blocks(&changes_text);
+    assert_eq!(changes.len(), 1, "{changes_text}");
+    assert_eq!(changes[0].kind, "type=model_change");
+    let rec: serde_json::Value = serde_json::from_str(changes[0].body.trim()).unwrap();
+    assert_eq!(rec["model"]["id"], "switched-model");
+    assert_eq!(rec["previous"]["id"], "legacy-model");
     reap(&mut child, &cwd);
 }

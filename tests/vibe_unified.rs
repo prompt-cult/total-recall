@@ -146,7 +146,7 @@ fn unified_profile_reports_real_counters() {
     create_unified_store(&root, UUID);
     let ad = VibeAdapter::with_root(&*root);
 
-    let profile = ad.profile_session_opts(UUID, false).expect("profile");
+    let profile = ad.profile_session(UUID).expect("profile");
     assert_eq!(profile.session_id, UUID);
     assert!(profile.file_size > 0, "size from the journal segments");
     assert_eq!(profile.line_count, 3);

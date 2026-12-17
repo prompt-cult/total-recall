@@ -8,8 +8,7 @@ use tracing_subscriber::EnvFilter;
 use total_recall::{
     LISTING_ROW_CAP, ListingRow, RolloutAdapter, RolloutMessage,
     harness::{make_adapter, resolve_harness, resolve_session},
-    index,
-    mercury::provider_for,
+    llm::provider_for,
     recall::{
         CHURN_STEER_COUNT, GOALS_SYSTEM_PROMPT, STATE_SYSTEM_PROMPT, build_commits_section,
         build_compaction_footer, build_goals_prompt, build_plan_files_section,
@@ -55,14 +54,6 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub session: Option<String>,
 
-    /// Output as JSON where supported. CLI output is command-specific.
-    #[arg(long, global = true)]
-    pub json: bool,
-
-    /// Output as Markdown where supported. CLI output is command-specific.
-    #[arg(long, global = true)]
-    pub markdown: bool,
-
     /// Process the entire rollout
     #[arg(long, global = true)]
     pub full: bool,
@@ -71,8 +62,10 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub verbose: bool,
 
-    /// LLM provider: mercury (default) or mistral. Providers not compiled
-    /// into this build fail with an explicit error.
+    /// LLM provider for the summary-LLM commands (`chat`,
+    /// `summarise-from`, `prior-period-summary`): `groq` or `mistral`.
+    /// The default is the provider selected from the environment: whichever
+    /// vendor key (GROQ_API_KEY or MISTRAL_API_KEY) is configured.
     #[arg(long, global = true)]
     pub provider: Option<String>,
 
@@ -96,13 +89,6 @@ pub struct Cli {
     /// Include injected (synthetic) user records in extract-by-type. Default false.
     #[arg(long, global = true, default_value_t = false)]
     pub include_injected: bool,
-
-    /// On-disk profile cache for `profile`, on by default: serve from
-    /// <shadow_root>/tr_<session-id>_meta.json when fresh (15 s staleness
-    /// tolerance); recompute and rewrite otherwise. --no-cache forces a
-    /// recompute without touching the cache.
-    #[arg(long = "no-cache", global = true)]
-    pub no_cache: bool,
 
     #[command(subcommand)]
     pub command: Command,
@@ -167,12 +153,15 @@ pub enum Command {
     /// compaction boundary, or the whole session when none exists.
     #[command(name = "prior-period-summary")]
     PriorPeriodSummary,
-    /// Chat once with Mercury as a one-call key check.
+    /// Chat once with the summary LLM as a one-call key check.
     ///
     /// Prints the reply, elapsed time, and token counts. A missing or empty
-    /// `INCEPTION_API_KEY` fails before any request is attempted.
+    /// key for the selected provider (the global `--provider` flag; default
+    /// is the provider selected from the environment) fails before any request is
+    /// attempted.
+    #[command(name = "chat")]
     Chat {
-        /// The text to send to Mercury
+        /// The text to send to the summary LLM
         message: String,
         /// The completion budget for the reply, tokens (default 4000,
         /// ceiling 32000 — a reasoning model draws from the budget first)
@@ -182,22 +171,11 @@ pub enum Command {
         #[arg(long)]
         system: Option<String>,
     },
-    /// Build/refresh per-session tantivy shadow indexes
-    Index {
-        /// Session ID (partial match, repeatable). Empty = all rollouts within --hours.
-        #[arg(long, value_name = "id", conflicts_with = "session")]
-        sessions: Vec<String>,
-        /// Hours back when no sessions are given (default 0 = no bound)
-        #[arg(long, default_value_t = 0)]
-        hours: u64,
-        /// Directory substring filter (empty-session-list mode)
-        #[arg(long)]
-        directory: Option<String>,
-    },
-    /// Full-text search across per-session tantivy shadow indexes
-    #[command(name = "do-android-dream-of-electric-sheep")]
-    Sheep {
-        /// Tantivy query syntax (required)
+    /// Full-text search across sessions, read through the columnar pipeline
+    #[command(name = "search")]
+    Search {
+        /// Search query: whitespace/punctuation-separated tokens, matched
+        /// case-insensitively against message content and thinking (required)
         #[arg(long, required = true)]
         query: String,
         /// Session ID (partial match, repeatable). Empty = all rollouts within --hours.
@@ -217,6 +195,27 @@ pub enum Command {
     /// On overflow, an EOF marker names a JSONL file with the remaining records.
     #[command(name = "he-said-she-said-they-did")]
     HeSaidSheSaidTheyDid,
+    /// Extract messages from the selected session as delimited text.
+    #[command(name = "extract-messages")]
+    ExtractMessages,
+    /// Show a file's line-size histogram or extract selected lines.
+    #[command(name = "line-histogram")]
+    LineHistogram {
+        /// File to profile or extract lines from.
+        file_path: String,
+        /// histogram (default) or extract.
+        #[arg(long)]
+        mode: Option<String>,
+        /// Extract this 1-based line (requires --mode extract).
+        #[arg(long)]
+        line: Option<i64>,
+        /// Extract this inclusive 1-based range start (requires --mode extract).
+        #[arg(long)]
+        start: Option<i64>,
+        /// Extract this inclusive 1-based range end (requires --mode extract).
+        #[arg(long)]
+        end: Option<i64>,
+    },
     /// Print the bundled skill guide.
     ///
     /// The guide documents the tool surface and usage; the MCP `skill` tool
@@ -237,6 +236,27 @@ pub enum Command {
 /// --full: entire session.
 /// A payload that cannot be read exits 2 with the path named on stderr: an
 /// unreadable rollout must never print as an empty session.
+/// Print a command's text output; `--max-bytes` caps it fail-closed through
+/// the text path (overflow file + file:// pointer + next_offset marker).
+fn print_capped(tool: &str, scope: &str, text: String, max_bytes: usize) {
+    let output = if max_bytes > 0 {
+        match total_recall::report_cap::cap_text(tool, scope, text, max_bytes) {
+            Ok(output) => output,
+            Err(e) => {
+                eprintln!("error: {e}");
+                std::process::exit(2);
+            }
+        }
+    } else {
+        text
+    };
+    print!("{output}");
+    if !output.ends_with('\n') {
+        println!();
+    }
+    let _ = std::io::stdout().flush();
+}
+
 fn read_messages(
     adapter: &dyn RolloutAdapter,
     session_id: &str,
@@ -258,111 +278,6 @@ fn unwrap_read<T>(result: Result<T, String>) -> T {
             std::process::exit(2);
         }
     }
-}
-
-/// CLI-side bounding: unbounded by default. When `limit` or `max_bytes` is
-/// given, apply the same window/fit/clamp primitives as the MCP envelope and
-/// emit a truncation notice to stderr (stdout stays machine-parseable).
-fn bound_cli_messages(
-    mut messages: Vec<RolloutMessage>,
-    limit: usize,
-    offset: Option<usize>,
-    max_bytes: usize,
-    max_record_bytes: usize,
-) -> Vec<RolloutMessage> {
-    if limit == 0 && max_bytes == 0 && max_record_bytes == 0 {
-        return messages;
-    }
-    let total = messages.len();
-    let limit = if limit == 0 { total.max(1) } else { limit };
-    let (start, end) = total_recall::bound::window(total, offset, limit);
-    let mut windowed: Vec<RolloutMessage> = messages.drain(start..end).collect();
-    let max_record_bytes = total_recall::bound::normalize_max_record_bytes(max_record_bytes);
-    let mut clamped = 0usize;
-    for m in windowed.iter_mut() {
-        if total_recall::bound::clamp_message(m, max_record_bytes) {
-            clamped += 1;
-        }
-    }
-    if max_bytes > 0 {
-        let sized: Vec<total_recall::bound::SizedRecord> = windowed
-            .iter()
-            .map(|m| {
-                let json = serde_json::to_string(m).unwrap_or_default();
-                let bytes = json.len();
-                total_recall::bound::SizedRecord { json, bytes }
-            })
-            .collect();
-        // Even one record must fit; otherwise stdout would break the cap.
-        if sized
-            .first()
-            .is_some_and(|r| r.bytes.saturating_add(1) > max_bytes)
-        {
-            eprintln!(
-                "error: even one record ({}) exceeds --max-bytes ({}); raise --max-bytes or set --max-record-bytes to enable the clamp",
-                sized[0].bytes, max_bytes
-            );
-            std::process::exit(2);
-        }
-        let keep = total_recall::bound::fit_count(&sized, max_bytes);
-        windowed.truncate(keep);
-    }
-    let returned = windowed.len();
-    // An empty result window (paging past the end) cut nothing; never signal
-    // truncation for it.
-    if returned == 0 {
-        return windowed;
-    }
-    if returned < total || clamped > 0 {
-        eprintln!(
-            "TRUNCATED: returned records {}..{} of {}{}{}. Use --offset/--limit/--max-bytes to page.",
-            start,
-            start + returned,
-            total,
-            if clamped > 0 {
-                format!(", {} records clamped", clamped)
-            } else {
-                String::new()
-            },
-            if start + returned < total {
-                format!(", next_offset={}", start + returned)
-            } else {
-                String::new()
-            }
-        );
-    }
-    windowed
-}
-
-/// String variant for user-messages.
-fn bound_cli_strings(
-    messages: Vec<String>,
-    limit: usize,
-    offset: Option<usize>,
-    max_bytes: usize,
-    max_record_bytes: usize,
-) -> Vec<String> {
-    let wrapped: Vec<RolloutMessage> = messages
-        .into_iter()
-        .map(|content| RolloutMessage {
-            role: "user".to_string(),
-            content,
-            thinking: None,
-            tool_calls_summary: Vec::new(),
-            tool_call_details: Vec::new(),
-            tool_call_input: None,
-            tool_call_id: None,
-            tool_call_name: None,
-            tool_call_output: None,
-            model: None,
-            timestamp: None,
-            injected: false,
-        })
-        .collect();
-    bound_cli_messages(wrapped, limit, offset, max_bytes, max_record_bytes)
-        .into_iter()
-        .map(|m| m.content)
-        .collect()
 }
 
 #[tokio::main]
@@ -398,8 +313,8 @@ async fn main() -> Result<()> {
         return Ok(());
     }
 
-    // `chat` is harness-free: it never touches the rollout stores, so it sits
-    // beside `mcp` and ahead of the --harness requirement.
+    // `chat` is harness-free: it never touches the rollout
+    // stores, so it sits beside `mcp` and ahead of the --harness requirement.
     if let Some((message, max_tokens, system)) = match &cli.command {
         Command::Chat {
             message,
@@ -408,18 +323,24 @@ async fn main() -> Result<()> {
         } => Some((message.clone(), *max_tokens, system.clone())),
         _ => None,
     } {
+        // #138: the CLI bound matches the MCP bound exactly (1..=32000) —
+        // 0 must not reach the provider.
         let max_tokens = match max_tokens {
+            Some(0) => {
+                eprintln!("error: max_tokens 0 is out of range — pass 1 to 32000");
+                std::process::exit(2);
+            }
             Some(n) if n > 32000 => {
                 eprintln!("error: max_tokens {n} exceeds the 32000 ceiling");
                 std::process::exit(2);
             }
             other => other.unwrap_or(4000),
         };
-        if let Err(e) = total_recall::mercury::check_inception_key() {
+        if let Err(e) = total_recall::llm::check_provider_key(cli.provider.as_deref()) {
             eprintln!("error: {e}");
             std::process::exit(2);
         }
-        let provider = provider_for(None).unwrap_or_else(|e| {
+        let provider = provider_for(cli.provider.as_deref()).unwrap_or_else(|e| {
             eprintln!("error: {e:#}");
             std::process::exit(2);
         });
@@ -478,9 +399,48 @@ async fn main() -> Result<()> {
         } else {
             print!(
                 "{}",
-                total_recall::report_cap::cap_report("skill", "", md, max_bytes)
+                match total_recall::report_cap::cap_text("skill", "", md, max_bytes) {
+                    Ok(t) => t,
+                    Err(e) => {
+                        eprintln!("error: {e}");
+                        std::process::exit(2);
+                    }
+                }
             );
         }
+        return Ok(());
+    }
+
+    // The summary-LLM commands are opt-in twice: the vendor must be compiled
+    // in and its key must be configured. Check both before resolving a
+    // session, so the command fails with the env var (or the cargo feature)
+    // rather than an unrelated "No sessions found" or a mid-flow API error.
+    if matches!(
+        cli.command,
+        Command::SummariseFrom { .. } | Command::PriorPeriodSummary | Command::Chat { .. }
+    ) && let Err(e) = total_recall::llm::check_provider_key(cli.provider.as_deref())
+    {
+        eprintln!("error: {e}");
+        std::process::exit(2);
+    }
+
+    // `line-histogram` reads an arbitrary file and is independent of harness
+    // storage, like the MCP tool with the same name.
+    if let Command::LineHistogram {
+        ref file_path,
+        ref mode,
+        line,
+        start,
+        end,
+    } = cli.command
+    {
+        let output =
+            total_recall::mcp::line_histogram_output(file_path, mode.as_deref(), line, start, end)
+                .unwrap_or_else(|e| {
+                    eprintln!("error: {e}");
+                    std::process::exit(2);
+                });
+        print_capped("line_histogram", file_path, output, cli.max_bytes);
         return Ok(());
     }
 
@@ -494,11 +454,12 @@ async fn main() -> Result<()> {
             std::process::exit(2);
         }
     };
+
     let adapter = make_adapter(harness_name, cli.root.as_deref()).unwrap_or_else(|e| {
         eprintln!("error: {}", e);
         std::process::exit(2);
     });
-    let session_id = if matches!(cli.command, Command::Index { .. } | Command::Sheep { .. }) {
+    let session_id = if matches!(cli.command, Command::Search { .. }) {
         String::new()
     } else {
         resolve_session(adapter.as_ref(), cli.session.as_deref().unwrap_or("")).unwrap_or_else(
@@ -516,14 +477,13 @@ async fn main() -> Result<()> {
             // the scoped listing: the window and the row cap are applied
             // where the data lives, and the held-back count goes to stderr
             // so stdout stays machine-parseable.
-            let (mut sessions, window_count) = match hours {
+            let (sessions, window_count) = match hours {
                 0 => (adapter.list_sessions(), None),
                 n => {
                     let listing = adapter.list_sessions_scoped(n, None);
                     (listing.sessions, Some(listing.window_count))
                 }
             };
-            index::annotate_sessions(&mut sessions, adapter.as_ref());
             if let Some(window) = window_count
                 && window > sessions.len()
             {
@@ -535,113 +495,88 @@ async fn main() -> Result<()> {
                     LISTING_ROW_CAP
                 );
             }
-            if cli.markdown {
-                println!("| Session | Title | Lines | User | Assistant | Tool | Compaction |");
-                println!("|---------|-------|-------|------|-----------|------|------------|");
-                for s in &sessions {
-                    println!(
-                        "| {} | {} | {} | {} | {} | {} | {} |",
-                        s.session_id,
-                        s.title,
-                        s.line_count,
-                        s.user_count,
-                        s.assistant_count,
-                        s.tool_count,
-                        s.has_compaction
-                    );
-                }
-            } else if cli.json {
-                // The JSON rows are rendered ListingRows with the
-                // summary_cache marker set by this render pass (reading each
-                // session's ledger's last row — the adapters stay untouched).
-                let root = adapter.shadow_index_root();
-                let rows: Vec<ListingRow> = sessions
-                    .iter()
-                    .map(|s| {
-                        let mut row = ListingRow::new(s);
-                        row.summary_cache =
-                            total_recall::summary_cache::through_marker(&root, &s.session_id);
-                        row
-                    })
-                    .collect();
-                let json = match window_count {
-                    Some(window) => serde_json::to_string_pretty(&serde_json::json!({
-                        "sessions": rows,
-                        "window_count": window,
-                    }))?,
-                    None => serde_json::to_string_pretty(&rows)?,
-                };
-                println!("{json}");
-            } else {
-                for s in &sessions {
-                    println!(
-                        "{}  {}  lines={}  user={}  asst={}  tool={}  compaction={}",
-                        s.session_id,
-                        s.title,
-                        s.line_count,
-                        s.user_count,
-                        s.assistant_count,
-                        s.tool_count,
-                        s.has_compaction
-                    );
-                }
-            }
+            // Law 5: the CLI's listing is the same markdown bullet list the
+            // MCP tool returns. stdout is a stream; --max-bytes caps it
+            // fail-closed through the text path.
+            let rows: Vec<ListingRow> = sessions.iter().map(ListingRow::new).collect();
+            let text = total_recall::output::render_listing(
+                window_count.unwrap_or(rows.len()),
+                hours,
+                hours == 0,
+                None,
+                &rows,
+                0,
+                usize::MAX,
+            );
+            print_capped("list", "list", text, cli.max_bytes);
         }
 
         Command::Profile => {
-            let mut profile = match adapter.profile_session_opts(&session_id, !cli.no_cache) {
-                Ok(p) => p,
-                Err(e) => {
-                    eprintln!("error: {}", e);
-                    std::process::exit(2);
-                }
-            };
-            profile.has_tantivy_index = index::index_exists(adapter.as_ref(), &session_id);
-            if cli.json {
-                let json = serde_json::to_string_pretty(&profile)?;
-                println!("{}", json);
-            } else {
-                println!("Session: {}", profile.session_id);
-                println!("File size: {} bytes", profile.file_size);
-                println!("Line count: {}", profile.line_count);
-                if let Some(ts) = &profile.first_ts {
-                    println!("First TS: {}", ts);
-                }
-                if let Some(ts) = &profile.last_ts {
-                    println!("Last TS: {}", ts);
-                }
-                println!("\nRole counts:");
-                for (role, count) in &profile.role_counts {
-                    println!("  {}: {}", role, count);
-                }
-                println!("\nInteresting events:");
-                for event in &profile.interesting_events {
-                    println!(
-                        "  line {} (gap {}): {:?} — {}",
-                        event.line_number, event.gap_lines, event.event_type, event.summary
-                    );
-                }
-            }
+            // Routed through the read pipeline end-to-end (laws 1-3, 6-7):
+            // live session map, clock-checked per-harness columnar
+            // read-through, then the fresh profile off the store — the
+            // on-disk profile cache is gone.
+            let profile = unwrap_read(total_recall::mcp::profile_session_via_pipeline(
+                adapter.as_ref(),
+                &session_id,
+            ));
+            let text = total_recall::output::render_profile(adapter.name(), &profile);
+            print_capped("profile", &profile.session_id.clone(), text, cli.max_bytes);
         }
 
         Command::UserMessages => {
-            let messages = unwrap_read(adapter.extract_user_messages(&session_id));
-            let messages = bound_cli_strings(
-                messages,
-                cli.limit,
-                cli.offset,
-                cli.max_bytes,
-                cli.max_record_bytes,
-            );
-            if cli.json || !cli.markdown {
-                let json = serde_json::to_string_pretty(&messages)?;
-                println!("{}", json);
-            } else {
-                for (i, msg) in messages.iter().enumerate() {
-                    println!("{}. {}", i + 1, msg);
-                    println!();
+            // Read through the columnar pipeline (laws 1-3, 6-7) before the
+            // store read; the delimited text view keeps each user message's
+            // real stream index for its sid:// clip pointer.
+            let pipeline = total_recall::read_pipeline::ReadPipeline::new(adapter.as_ref());
+            let through = unwrap_read(pipeline.read_through(&session_id));
+            let record_keys: Vec<String> = through
+                .records
+                .iter()
+                .map(|r| r.record_key.clone())
+                .collect();
+            let session_id = through.session_id;
+            let all = unwrap_read(adapter.read_session_mmap(&session_id));
+            let mut user: Vec<(usize, RolloutMessage)> = Vec::new();
+            for (i, m) in all.iter().enumerate() {
+                if m.role == "user" && !m.injected && !m.content.is_empty() {
+                    user.push((i, m.clone()));
                 }
             }
+            let total = user.len();
+            let limit = if cli.limit == 0 {
+                total.max(1)
+            } else {
+                cli.limit
+            };
+            let (start, end) = total_recall::bound::window(total, cli.offset, limit);
+            let messages: Vec<RolloutMessage> =
+                user[start..end].iter().map(|(_, m)| m.clone()).collect();
+            let keys: Vec<String> = user[start..end]
+                .iter()
+                .map(|(i, _)| {
+                    record_keys
+                        .get(*i)
+                        .cloned()
+                        .unwrap_or_else(|| i.to_string())
+                })
+                .collect();
+            let max_record_bytes =
+                total_recall::bound::normalize_max_record_bytes(cli.max_record_bytes);
+            let text = total_recall::output::render_messages(
+                "user-messages",
+                &session_id,
+                adapter.name(),
+                true,
+                total,
+                &messages,
+                &keys,
+                0,
+                0,
+                messages.len(),
+                max_record_bytes,
+            );
+            print_capped("user-messages", &session_id, text, cli.max_bytes);
         }
 
         Command::ExtractByType { types } => {
@@ -659,6 +594,10 @@ async fn main() -> Result<()> {
                     }
                 }
             }
+            // Read through the columnar pipeline (laws 1-3, 6-7) before the
+            // store read.
+            let pipeline = total_recall::read_pipeline::ReadPipeline::new(adapter.as_ref());
+            let session_id = unwrap_read(pipeline.read_through(&session_id)).session_id;
             let mut entries =
                 match adapter.read_session_entries(&session_id, cli.full, cli.include_injected) {
                     Ok(e) => e,
@@ -704,7 +643,8 @@ async fn main() -> Result<()> {
                     w.elided_messages
                 );
             }
-            // CLI: unbounded unless --limit/--max-bytes given.
+            // CLI: the same delimited text view as the MCP tool. Unbounded
+            // unless --limit/--max-bytes given; clips carry sid:// pointers.
             let limit = if cli.limit == 0 {
                 filtered.len().max(1)
             } else {
@@ -714,63 +654,61 @@ async fn main() -> Result<()> {
             let (start, end) = total_recall::bound::window(total, cli.offset, limit);
             let max_record_bytes =
                 total_recall::bound::normalize_max_record_bytes(cli.max_record_bytes);
-            let mut sized: Vec<total_recall::bound::SizedRecord> = Vec::with_capacity(end - start);
-            for e in &filtered[start..end] {
-                let (record, _) = total_recall::bound::clamp_record(&e.record, max_record_bytes);
-                let rec = serde_json::to_string(&record).unwrap_or_else(|_| "{}".to_string());
-                let line = format!(
-                    "{},{},{}",
-                    e.entry_type,
-                    total_recall::rollout::entry_timestamp(e.timestamp.as_deref()),
-                    rec
-                );
-                let bytes = line.len();
-                sized.push(total_recall::bound::SizedRecord { json: line, bytes });
-            }
-            // Even one record must fit; otherwise stdout would break the cap.
-            if cli.max_bytes > 0
-                && sized
-                    .first()
-                    .is_some_and(|r| r.bytes.saturating_add(1) > cli.max_bytes)
-            {
-                eprintln!(
-                    "error: even one record ({}) exceeds --max-bytes ({}); raise --max-bytes or set --max-record-bytes to enable the clamp",
-                    sized[0].bytes, cli.max_bytes
-                );
-                std::process::exit(2);
-            }
-            let kept = if cli.max_bytes > 0 {
-                &sized[..total_recall::bound::fit_count(&sized, cli.max_bytes)]
+            let pipeline2 = total_recall::read_pipeline::ReadPipeline::new(adapter.as_ref());
+            let record_keys: Vec<String> = pipeline2
+                .read_through(&session_id)
+                .map(|t| t.records.iter().map(|r| r.record_key.clone()).collect())
+                .unwrap_or_default();
+            let selected: Vec<String> = if want_all {
+                VALID.iter().map(|s| s.to_string()).collect()
             } else {
-                &sized[..]
+                types.clone()
             };
-            let returned = kept.len();
-            // An empty result window (paging past the end) cut nothing; never
-            // signal truncation for it.
-            if returned > 0 && (start > 0 || start + returned < total) {
-                eprintln!(
-                    "TRUNCATED: returned records {}..{} of {}. Use --offset/--limit/--max-bytes to page.",
-                    start,
-                    start + returned,
-                    total
-                );
-            }
-            for r in kept {
-                println!("{}", r.json);
-            }
-            let _ = std::io::stdout().flush();
+            let window = if cli.full {
+                total_recall::rollout::CompactionWindow {
+                    begins_at_compaction: false,
+                    elided_messages: 0,
+                }
+            } else {
+                adapter.compaction_window(&session_id).unwrap_or(
+                    total_recall::rollout::CompactionWindow {
+                        begins_at_compaction: false,
+                        elided_messages: 0,
+                    },
+                )
+            };
+            let text = total_recall::output::render_entries(
+                &session_id,
+                adapter.name(),
+                cli.full,
+                &selected,
+                &derived.notices,
+                &window,
+                &filtered,
+                &record_keys,
+                start,
+                end,
+                max_record_bytes,
+            );
+            print_capped("extract-by-type", &session_id, text, cli.max_bytes);
         }
 
         Command::SummaryCache => {
-            let session_id =
-                total_recall::harness::canonical_session_id(adapter.as_ref(), &session_id);
+            // Routed through the read pipeline (laws 1-3, 6-7): live session
+            // map, clock-checked per-harness columnar read-through, then the
+            // store read; the ledger is law-2-checked against the source clock.
+            let pipeline = total_recall::read_pipeline::ReadPipeline::new(adapter.as_ref());
+            let through = unwrap_read(pipeline.read_through(&session_id));
+            let session_id = through.session_id;
             let messages = read_messages(adapter.as_ref(), &session_id, true);
             let status = total_recall::summary_cache::status(
-                &adapter.shadow_index_root(),
+                &adapter.cache_root(),
                 &session_id,
                 &messages,
+                through.source_max,
             );
-            println!("{}", serde_json::to_string_pretty(&status)?);
+            let text = total_recall::output::render_cache_status("summary-cache", &status);
+            print_capped("summary-cache", &session_id, text, cli.max_bytes);
         }
 
         Command::SummariseFrom { from_id } => {
@@ -789,11 +727,17 @@ async fn main() -> Result<()> {
         }
 
         Command::CacheDeleteLatest => {
-            let session_id =
-                total_recall::harness::canonical_session_id(adapter.as_ref(), &session_id);
-            let root = adapter.shadow_index_root();
-            let blocks = total_recall::summary_cache::read_ledger(
-                &total_recall::summary_cache::ledger_path(&root, &session_id),
+            // Routed through the read pipeline (laws 1-3, 6-7); the ledger is
+            // law-2-checked against the source clock before anything is
+            // deleted — a stale ledger reads as absent.
+            let pipeline = total_recall::read_pipeline::ReadPipeline::new(adapter.as_ref());
+            let through = unwrap_read(pipeline.read_through(&session_id));
+            let session_id = through.session_id;
+            let root = adapter.cache_root();
+            let blocks = total_recall::summary_cache::read_valid_ledger(
+                &root,
+                &session_id,
+                through.source_max,
             );
             if blocks.is_empty() {
                 eprintln!(
@@ -806,11 +750,23 @@ async fn main() -> Result<()> {
                 std::process::exit(2);
             }
             let messages = read_messages(adapter.as_ref(), &session_id, true);
-            let status = total_recall::summary_cache::status(&root, &session_id, &messages);
-            println!("{}", serde_json::to_string_pretty(&status)?);
+            let status = total_recall::summary_cache::status(
+                &root,
+                &session_id,
+                &messages,
+                through.source_max,
+            );
+            let text = total_recall::output::render_cache_status("cache-delete-latest", &status);
+            print_capped("cache-delete-latest", &session_id, text, cli.max_bytes);
         }
 
         Command::PriorPeriodSummary => {
+            // Routed through the read pipeline (laws 1-3, 6-7): live session
+            // map, clock-checked per-harness columnar read-through, then the
+            // store reads below.
+            let pipeline = total_recall::read_pipeline::ReadPipeline::new(adapter.as_ref());
+            let through = unwrap_read(pipeline.read_through(&session_id));
+            let session_id = through.session_id;
             // The full session feeds the compaction footer; the slice since
             // the session's last compaction boundary — the context a
             // compaction consumed — feeds the state summary, the commits and
@@ -898,47 +854,7 @@ async fn main() -> Result<()> {
             let _ = std::io::stdout().flush();
         }
 
-        Command::Index {
-            sessions,
-            hours,
-            directory,
-        } => {
-            if let Some(session) = cli.session.as_deref() {
-                match index::index_session(adapter.as_ref(), session) {
-                    Ok(stats) => {
-                        println!("indexed {} docs={}", stats.session_id, stats.doc_count)
-                    }
-                    Err(e) => {
-                        eprintln!("error: {}", e);
-                        std::process::exit(1);
-                    }
-                }
-            } else {
-                let (selected, unmatched) = index::select_sessions(
-                    adapter.as_ref(),
-                    &sessions,
-                    hours,
-                    directory.as_deref(),
-                );
-                if !unmatched.is_empty() {
-                    eprintln!("error: unmatched session ids: {}", unmatched.join(", "));
-                    std::process::exit(1);
-                }
-                for summary in &selected {
-                    match index::index_session(adapter.as_ref(), &summary.session_id) {
-                        Ok(stats) => {
-                            println!("indexed {} docs={}", stats.session_id, stats.doc_count)
-                        }
-                        Err(e) => {
-                            eprintln!("error: {}", e);
-                            std::process::exit(1);
-                        }
-                    }
-                }
-            }
-        }
-
-        Command::Sheep {
+        Command::Search {
             query,
             sessions,
             hours,
@@ -949,7 +865,10 @@ async fn main() -> Result<()> {
             } else {
                 sessions
             };
-            match index::search(
+            // Re-homed onto the read pipeline: live session selection, then a
+            // clock-checked columnar read-through per session before the
+            // store scan — no shadow index exists to build or go stale.
+            match total_recall::search::search(
                 adapter.as_ref(),
                 &sessions,
                 &query,
@@ -957,15 +876,12 @@ async fn main() -> Result<()> {
                 directory.as_deref(),
             ) {
                 Ok(outcome) => {
-                    let mut out = format!(
-                        "# do-android-dream-of-electric-sheep — query: {}\n",
-                        outcome.query
-                    );
+                    let mut out = format!("# search — query: {}\n", outcome.query);
                     let mut header = format!(
-                        "{} sessions searched, {} with hits, {} not indexed (run index first)",
+                        "{} selected, {} searched, {} with hits",
+                        outcome.sessions_selected,
                         outcome.sessions_searched,
-                        outcome.sessions_with_hits,
-                        outcome.not_indexed.len()
+                        outcome.sessions_with_hits
                     );
                     if !outcome.unmatched.is_empty() {
                         header += &format!(
@@ -974,8 +890,12 @@ async fn main() -> Result<()> {
                             outcome.unmatched.join(", ")
                         );
                     }
-                    for line in &outcome.corrupt {
-                        header += &format!("\ncorrupt index: {line}");
+                    if !outcome.unreadable.is_empty() {
+                        header += &format!(
+                            ", {} unreadable: {}",
+                            outcome.unreadable.len(),
+                            outcome.unreadable.join(", ")
+                        );
                     }
                     out += &header;
                     out.push('\n');
@@ -1002,16 +922,25 @@ async fn main() -> Result<()> {
 
         Command::Mcp => {}
         Command::Chat { .. } => {}
-        Command::HeSaidSheSaidTheyDid => {
-            let session_id =
-                total_recall::harness::canonical_session_id(adapter.as_ref(), &session_id);
-            let messages = unwrap_read(adapter.read_session_mmap(&session_id));
-            let markers = adapter.compaction_markers(&messages);
-            let status = total_recall::summary_cache::status(
-                &adapter.shadow_index_root(),
+        Command::ExtractMessages => {
+            let limit = if cli.limit == 0 {
+                usize::MAX
+            } else {
+                cli.limit
+            };
+            let (session_id, text) = unwrap_read(total_recall::mcp::extract_messages_via_pipeline(
+                adapter.as_ref(),
+                adapter.name(),
                 &session_id,
-                &messages,
-            );
+                cli.full,
+                cli.offset,
+                limit,
+                total_recall::bound::normalize_max_record_bytes(cli.max_record_bytes),
+            ));
+            print_capped("extract_messages", &session_id, text, cli.max_bytes);
+        }
+        Command::LineHistogram { .. } => unreachable!("handled before harness setup"),
+        Command::HeSaidSheSaidTheyDid => {
             // 0 = the tool's default cap; the CLI stream is capped the same
             // way the MCP envelope is.
             let max_bytes = if cli.max_bytes == 0 {
@@ -1019,14 +948,14 @@ async fn main() -> Result<()> {
             } else {
                 cli.max_bytes
             };
-            let report = total_recall::mcp::he_said_she_said_they_did_report(
+            // Routed through the read pipeline end-to-end (laws 1-3, 6-7):
+            // live session map, clock-checked per-harness columnar
+            // read-through, then the report off the store.
+            let report = unwrap_read(total_recall::mcp::he_said_she_said_they_did_via_pipeline(
+                adapter.as_ref(),
                 &session_id,
-                adapter.name(),
-                &messages,
-                &markers,
-                &status,
                 max_bytes,
-            );
+            ));
             println!("{report}");
         }
 

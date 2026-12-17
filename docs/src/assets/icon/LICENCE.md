@@ -16,5 +16,5 @@ work.
   - `noun_ArtificialIntelligence_8079168_@1200.png` — the 1200×1200 PNG
     render
 
-Derivatives in the repo (favicon, banner use, future installer `.ico`) are
-made from the SVG above.
+Derivatives in the repo (favicon, site banner, and Windows installer and
+executable `.ico`) are made from the SVG above.

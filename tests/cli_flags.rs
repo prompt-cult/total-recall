@@ -23,7 +23,7 @@ type FlagCheck = (Vec<&'static str>, fn(&Cli) -> bool);
 fn bin(cwd: &Path) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_total-recall"));
     cmd.current_dir(cwd)
-        .env_remove("INCEPTION_API_KEY")
+        .env_remove("GROQ_API_KEY")
         .env_remove("MISTRAL_API_KEY");
     cmd
 }
@@ -61,9 +61,7 @@ fn global_flags_accepted_after_subcommand() {
 
 #[test]
 fn each_documented_global_flag_works_after_subcommand() {
-    let cases: [FlagCheck; 7] = [
-        (vec!["bin", "list", "--json"], |c| c.json),
-        (vec!["bin", "list", "--markdown"], |c| c.markdown),
+    let cases: [FlagCheck; 5] = [
         (vec!["bin", "list", "--full"], |c| c.full),
         (vec!["bin", "list", "--verbose"], |c| c.verbose),
         (vec!["bin", "list", "--session", "abc"], |c| {
@@ -95,10 +93,10 @@ fn root_flag_is_global_and_parses_as_a_path() {
 }
 
 #[test]
-fn sheep_without_query_exits_nonzero_with_useful_stderr() {
-    let cwd = child_cwd("sheep_flag");
+fn search_without_query_exits_nonzero_with_useful_stderr() {
+    let cwd = child_cwd("search_flag");
     let output = bin(&cwd)
-        .arg("do-android-dream-of-electric-sheep")
+        .arg("search")
         .output()
         .expect("failed to spawn total-recall binary");
     assert!(
@@ -147,16 +145,90 @@ fn user_messages_applies_record_clamp_without_other_bounds() {
         .output()
         .expect("run user-messages");
     assert!(output.status.success(), "{output:?}");
-    let messages: Vec<String> =
-        serde_json::from_slice(&output.stdout).expect("user-messages JSON array");
-    assert_eq!(messages.len(), 1);
-    assert!(messages[0].len() <= 20, "{}", messages[0]);
-    assert!(String::from_utf8_lossy(&output.stderr).contains("TRUNCATED"));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    // Law 5 + law 3: text output; the clipped record carries its sid:// pointer.
+    assert!(stdout.contains("--- #1 [USER]"), "{stdout}");
+    assert!(stdout.contains("clipped"), "the clamp is visible: {stdout}");
+    assert!(
+        stdout.contains("sid://session_20260915_095955_51a9645a?record="),
+        "the clip carries the resolvable sid:// pointer: {stdout}"
+    );
     let _ = std::fs::remove_dir_all(cwd);
 }
 
 #[test]
-fn index_and_sheep_appear_in_help() {
+fn extract_messages_cli_renders_the_selected_session() {
+    let root = scratch("extract_messages_cli");
+    let store = root.join("store");
+    let session = "session_20261206_000000_extract_cli";
+    let dir = store.join(session);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("messages.jsonl"),
+        concat!(
+            "{\"role\":\"user\",\"content\":\"first extract cli message\",\"timestamp\":\"2026-12-06T00:00:00Z\",\"injected\":false}\n",
+            "{\"role\":\"assistant\",\"content\":\"second extract cli message\",\"timestamp\":\"2026-12-06T00:00:01Z\"}\n"
+        ),
+    )
+    .unwrap();
+    std::fs::write(dir.join("meta.json"), r#"{"title":"synthetic"}"#).unwrap();
+
+    let cwd = child_cwd("extract_messages_cli");
+    let output = bin(&cwd)
+        .args([
+            "--harness",
+            "vibe",
+            "--root",
+            store.to_str().unwrap(),
+            "--session",
+            "extract_cli",
+            "extract-messages",
+        ])
+        .output()
+        .expect("run extract-messages");
+    assert!(
+        output.status.success(),
+        "extract-messages failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("--- #1 [USER]"), "{stdout}");
+    assert!(stdout.contains("first extract cli message"), "{stdout}");
+    assert!(stdout.contains("--- #2 [ASSISTANT]"), "{stdout}");
+    assert!(stdout.contains("second extract cli message"), "{stdout}");
+    let _ = std::fs::remove_dir_all(cwd);
+}
+
+#[test]
+fn line_histogram_cli_extracts_without_a_harness() {
+    let root = scratch("line_histogram_cli");
+    let file = root.join("sample.txt");
+    std::fs::write(&file, "first line\nsecond line\nthird line\n").unwrap();
+    let cwd = child_cwd("line_histogram_cli");
+    let output = bin(&cwd)
+        .args([
+            "line-histogram",
+            file.to_str().unwrap(),
+            "--mode",
+            "extract",
+            "--line",
+            "2",
+        ])
+        .output()
+        .expect("run line-histogram");
+    assert!(
+        output.status.success(),
+        "line-histogram failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "second line\n");
+    let _ = std::fs::remove_dir_all(cwd);
+}
+
+#[test]
+fn search_appears_in_help_and_index_commands_do_not() {
     let cwd = child_cwd("help_flag");
     let output = bin(&cwd)
         .arg("--help")
@@ -165,13 +237,15 @@ fn index_and_sheep_appear_in_help() {
     assert!(output.status.success(), "--help must succeed");
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        stdout.contains("index"),
-        "--help must mention the index subcommand, got: {stdout}"
+        stdout.contains("search"),
+        "--help must mention the search subcommand, got: {stdout}"
     );
-    assert!(
-        stdout.contains("do-android-dream-of-electric-sheep"),
-        "--help must mention the do-android-dream-of-electric-sheep subcommand, got: {stdout}"
-    );
+    for retired in ["tantivy-ranked-search", "rebuild-tantivy-index"] {
+        assert!(
+            !stdout.contains(retired),
+            "--help must not mention the removed {retired} subcommand, got: {stdout}"
+        );
+    }
     let _ = std::fs::remove_dir_all(&cwd);
 }
 
@@ -187,28 +261,34 @@ fn legacy_summary_aliases_are_not_cli_commands() {
 }
 
 #[test]
-fn harness_global_flag_works_after_index_and_sheep() {
-    let index = Cli::try_parse_from(["bin", "index", "--harness", "vibe"])
-        .unwrap_or_else(|e| panic!("clap rejected --harness after index: {e}"));
-    assert!(matches!(index.command, cli::Command::Index { .. }));
-    assert_eq!(index.harness.as_deref(), Some("vibe"));
+fn harness_global_flag_works_after_list_and_search() {
+    let list = Cli::try_parse_from(["bin", "list", "--harness", "vibe"])
+        .unwrap_or_else(|e| panic!("clap rejected --harness after list: {e}"));
+    assert!(matches!(list.command, cli::Command::List { .. }));
+    assert_eq!(list.harness.as_deref(), Some("vibe"));
 
-    let sheep = Cli::try_parse_from([
-        "bin",
-        "do-android-dream-of-electric-sheep",
-        "--harness",
-        "vibe",
-        "--query",
-        "test",
-    ])
-    .unwrap_or_else(|e| panic!("clap rejected --harness after sheep: {e}"));
-    assert!(matches!(sheep.command, cli::Command::Sheep { .. }));
-    assert_eq!(sheep.harness.as_deref(), Some("vibe"));
+    let search = Cli::try_parse_from(["bin", "search", "--harness", "vibe", "--query", "test"])
+        .unwrap_or_else(|e| panic!("clap rejected --harness after search: {e}"));
+    assert!(matches!(search.command, cli::Command::Search { .. }));
+    assert_eq!(search.harness.as_deref(), Some("vibe"));
+
+    // The removed index subcommands must not parse at all.
+    for retired in ["index", "rebuild-tantivy-index", "tantivy-ranked-search"] {
+        let err = match Cli::try_parse_from(["bin", retired]) {
+            Ok(_) => panic!("the removed {retired} subcommand must not parse"),
+            Err(e) => e,
+        };
+        assert_eq!(err.kind(), ErrorKind::InvalidSubcommand);
+    }
 }
 
 #[test]
-fn index_global_session_selects_only_that_session() {
-    let root = scratch("index_global_session");
+fn search_global_session_selects_only_that_session() {
+    let root = scratch("search_global_session");
+    // The store lives one level down so the caches the read-through writes
+    // beside it (`.tr_intermediates`, `.tr_cache`) land inside this test's
+    // own scratch dir, not the shared tmpdir.
+    let store = root.join("store");
     let unique = std::process::id();
     let selected = format!("session_20261206_000000_{unique}_alpha");
     let other = format!("session_20261206_000000_{unique}_beta");
@@ -216,7 +296,7 @@ fn index_global_session_selects_only_that_session() {
         (&selected, "selected synthetic message"),
         (&other, "other synthetic message"),
     ] {
-        let dir = root.join(name);
+        let dir = store.join(name);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             dir.join("messages.jsonl"),
@@ -233,28 +313,30 @@ fn index_global_session_selects_only_that_session() {
         std::fs::write(dir.join("meta.json"), r#"{"title":"synthetic"}"#).unwrap();
     }
 
-    // An unrelated unreadable unified store. A selected-session index must not
-    // enumerate or read it, so its warning must never reach stderr.
-    let broken = root.join("unified").join(format!("broken-{unique}"));
+    // An unrelated unreadable unified store. A selected-session search must
+    // not enumerate or read it, so its warning must never reach stderr.
+    let broken = store.join("unified").join(format!("broken-{unique}"));
     std::fs::create_dir_all(&broken).unwrap();
     std::fs::write(broken.join("meta.json"), r#"{"title":"broken synthetic"}"#).unwrap();
 
-    let cwd = child_cwd("index_global_session");
+    let cwd = child_cwd("search_global_session");
     let output = bin(&cwd)
         .args([
             "--harness",
             "vibe",
             "--root",
-            root.to_str().unwrap(),
+            store.to_str().unwrap(),
             "--session",
             "alpha",
-            "index",
+            "search",
+            "--query",
+            "synthetic",
         ])
         .output()
-        .expect("run index with global --session");
+        .expect("run search with global --session");
     assert!(
         output.status.success(),
-        "index failed: stdout={} stderr={}",
+        "search failed: stdout={} stderr={}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
@@ -262,40 +344,65 @@ fn index_global_session_selects_only_that_session() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         stdout.contains(&selected),
-        "selected session not indexed: {stdout}"
+        "selected session not searched: {stdout}"
     );
     assert!(
         !stdout.contains(&other),
-        "unrelated session was indexed: {stdout}"
+        "unrelated session was searched: {stdout}"
     );
     assert!(
         !stderr.contains("broken synthetic"),
         "unrelated broken store was read: {stderr}"
     );
 
-    let index_root = root.parent().unwrap().join(".tantivy");
-    assert!(index_root.join(&selected).is_dir());
-    assert!(!index_root.join(&other).exists());
-    let _ = std::fs::remove_dir_all(index_root.join(&selected));
+    // The read-through materialized only the selected session's
+    // per-harness intermediate; the shadow index root never appears.
+    let intermediate_root = root.join(".tr_intermediates");
+    assert!(
+        intermediate_root
+            .join("vibe")
+            .join(format!("{selected}.parquet"))
+            .is_file()
+    );
+    assert!(
+        !intermediate_root
+            .join("vibe")
+            .join(format!("{other}.parquet"))
+            .exists()
+    );
+    assert!(
+        !root.join(".tantivy").exists(),
+        "no shadow index root may be created"
+    );
     let _ = std::fs::remove_dir_all(&cwd);
 }
 
 #[test]
-fn index_rejects_global_session_and_repeatable_sessions_together() {
-    let err =
-        match Cli::try_parse_from(["bin", "index", "--session", "alpha", "--sessions", "beta"]) {
-            Ok(_) => panic!("--session and --sessions must not be combined"),
-            Err(e) => e,
-        };
+fn search_rejects_global_session_and_repeatable_sessions_together() {
+    let err = match Cli::try_parse_from([
+        "bin",
+        "search",
+        "--query",
+        "q",
+        "--session",
+        "alpha",
+        "--sessions",
+        "beta",
+    ]) {
+        Ok(_) => panic!("--session and --sessions must not be combined"),
+        Err(e) => e,
+    };
     assert_eq!(err.kind(), ErrorKind::ArgumentConflict);
 }
 
 #[test]
-fn index_hours_accepts_numbers_and_rejects_garbage() {
-    Cli::try_parse_from(["bin", "index", "--hours", "0"]).expect("--hours 0 must parse");
-    Cli::try_parse_from(["bin", "index", "--hours", "999"]).expect("--hours 999 must parse");
+fn search_hours_accepts_numbers_and_rejects_garbage() {
+    Cli::try_parse_from(["bin", "search", "--query", "q", "--hours", "0"])
+        .expect("--hours 0 must parse");
+    Cli::try_parse_from(["bin", "search", "--query", "q", "--hours", "999"])
+        .expect("--hours 999 must parse");
 
-    let err = match Cli::try_parse_from(["bin", "index", "--hours", "abc"]) {
+    let err = match Cli::try_parse_from(["bin", "search", "--query", "q", "--hours", "abc"]) {
         Ok(_) => panic!("--hours abc must be rejected"),
         Err(e) => e,
     };
@@ -402,36 +509,31 @@ fn list_hours_scopes_the_listing_and_names_the_held_back_rows_on_stderr() {
         .arg("list")
         .arg("--hours")
         .arg("1")
-        .arg("--json")
         .env("TOTAL_RECALL_OPENCODE_ROOT", fixture.join("fixture.db"))
         .output()
-        .expect("spawn total-recall list --hours 1 --json");
+        .expect("spawn total-recall list --hours 1");
     assert!(
         scoped.status.success(),
         "list --hours 1 must succeed: {}",
         String::from_utf8_lossy(&scoped.stderr)
     );
 
-    // stdout is the scoped listing as machine-parseable JSON: the 200 most
-    // recent rows of the window plus the window count.
-    let stdout: serde_json::Value = serde_json::from_str(&String::from_utf8_lossy(&scoped.stdout))
-        .expect("scoped list --json prints one JSON object");
-    let sessions = stdout["sessions"]
-        .as_array()
-        .expect("the scoped listing renders its rows under `sessions`");
-    assert_eq!(
-        sessions.len(),
-        250_usize.min(LISTING_ROW_CAP),
-        "the scoped listing prints at most the cap rows of the window"
+    // Law 5: stdout is the text listing — a header stating the window and
+    // window_count, then one bullet per row.
+    let stdout = String::from_utf8_lossy(&scoped.stdout);
+    assert!(
+        stdout.starts_with("# list_sessions — window: 1h"),
+        "{stdout}"
     );
+    assert!(stdout.contains("window_count: 250"), "{stdout}");
+    let rows = stdout.matches("\n- ").count();
     assert_eq!(
-        stdout["window_count"].as_u64(),
-        Some(250),
-        "the scoped listing states how many rows the window holds"
+        rows,
+        250_usize.min(LISTING_ROW_CAP),
+        "the scoped listing prints at most the cap rows of the window: {stdout}"
     );
 
-    // The held-back count is a stderr notice, so stdout stays
-    // machine-parseable.
+    // The held-back count is a stderr notice, so stdout stays a data stream.
     let stderr = String::from_utf8_lossy(&scoped.stderr);
     assert!(
         stderr.contains("TRUNCATED: 250 sessions in the 1h window, 200 printed"),
@@ -439,28 +541,25 @@ fn list_hours_scopes_the_listing_and_names_the_held_back_rows_on_stderr() {
     );
 
     // --hours 0 (the default) keeps the unbounded stream: every session on
-    // stdout as a bare array, and no truncation notice.
+    // stdout, and no truncation notice.
     let unbounded = bin(&cwd)
         .arg("--harness")
         .arg("opencode")
         .arg("list")
-        .arg("--json")
         .env("TOTAL_RECALL_OPENCODE_ROOT", fixture.join("fixture.db"))
         .output()
-        .expect("spawn total-recall list --json");
+        .expect("spawn total-recall list");
     assert!(unbounded.status.success());
-    let rows: serde_json::Value = serde_json::from_str(&String::from_utf8_lossy(&unbounded.stdout))
-        .expect("the unbounded list prints one JSON array");
+    let stdout = String::from_utf8_lossy(&unbounded.stdout);
     assert_eq!(
-        rows.as_array().map(Vec::len),
-        Some(250),
-        "the unbounded stream lists every session, no cap"
+        stdout.matches("\n- ").count(),
+        250,
+        "the unbounded list prints every session"
     );
     assert!(
         !String::from_utf8_lossy(&unbounded.stderr).contains("TRUNCATED"),
-        "the unbounded stream never signals truncation"
+        "no truncation notice on the unbounded stream"
     );
-
     let _ = std::fs::remove_dir_all(&cwd);
 }
 

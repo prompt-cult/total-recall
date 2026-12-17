@@ -15,7 +15,7 @@ use rmcp::{
 use crate::{
     RolloutAdapter,
     harness::{canonical_session_id, make_adapter},
-    mercury::provider_for,
+    llm::provider_for,
     recall::{
         CHURN_STEER_COUNT, GOALS_SYSTEM_PROMPT, MAX_GOALS_BYTES, MAX_STATE_BYTES,
         STATE_SYSTEM_PROMPT, build_commits_section, build_compaction_footer,
@@ -56,6 +56,18 @@ pub struct ListSessionsParams {
     )]
     #[serde(default = "default_max_bytes")]
     pub max_bytes: i64,
+    #[schemars(
+        description = "Paging: 0-based row offset into the listed rows. Omitted or 0 = the first page. Pass the header's next_offset to continue.",
+        range(min = 0)
+    )]
+    #[serde(default)]
+    pub offset: Option<i64>,
+    #[schemars(
+        description = "Paging: max rows to return, 1..=1000; 0 or omitted = all listed rows (the window is already capped at the source).",
+        range(min = 1, max = 1000)
+    )]
+    #[serde(default)]
+    pub limit: Option<i64>,
 }
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
@@ -64,11 +76,6 @@ pub struct ProfileParams {
     #[schemars(description = "Session ID (partial match). Empty = most recent.")]
     #[serde(default)]
     pub session_id: String,
-    #[schemars(
-        description = "On-disk profile cache, on by default: serve from <shadow_root>/tr_<session-id>_meta.json when fresh (15 s staleness tolerance); recompute and rewrite otherwise. Pass false to force a recompute without touching the cache."
-    )]
-    #[serde(default = "default_true")]
-    pub cache: bool,
 }
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
@@ -206,12 +213,17 @@ pub struct SummariseFromParams {
         range(min = 1)
     )]
     pub from_id: i64,
+    #[schemars(
+        description = "Optional LLM provider name: `groq` or `mistral`. Omit for the provider selected from the environment (whichever vendor key is configured)."
+    )]
+    #[serde(default)]
+    pub provider: String,
 }
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ChatWithMercuryParams {
-    #[schemars(description = "The text to send to Mercury 3.")]
+pub struct ChatParams {
+    #[schemars(description = "The text to send to the summary LLM.")]
     pub message: String,
     #[schemars(
         description = "The completion budget for the reply, tokens (a reasoning model draws from it first). Default 4000; ceiling 32000.",
@@ -222,6 +234,11 @@ pub struct ChatWithMercuryParams {
     #[schemars(description = "Optional system prompt.")]
     #[serde(default)]
     pub system: String,
+    #[schemars(
+        description = "Optional summary-LLM provider name: `groq` or `mistral`. Omit for the provider selected from the environment."
+    )]
+    #[serde(default)]
+    pub provider: String,
 }
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
@@ -244,6 +261,11 @@ pub struct PriorPeriodSummaryParams {
     )]
     #[serde(default = "default_hours")]
     pub hours_back: i64,
+    #[schemars(
+        description = "Optional LLM provider name: `groq` or `mistral`. Omit for the provider selected from the environment (whichever vendor key is configured)."
+    )]
+    #[serde(default)]
+    pub provider: String,
     #[schemars(
         description = "Flood-control cap on the returned record stream, bytes: 1 or more, up to the 8 MiB ceiling. Default: 16384. The array is cut at a record boundary; on overflow the fitting prefix is followed by an EOF marker naming the pure-JSONL overflow file that carries every record, with its line histogram.",
         range(min = 1, max = "crate::bound::MAX_BYTES_CEILING")
@@ -281,17 +303,9 @@ fn default_hours() -> i64 {
     24
 }
 
-fn default_true() -> bool {
-    true
-}
-
-/// The natural call indexes the last day, not the whole store; whole-store
-/// indexing is `all: true`, explicit.
-fn default_index_hours() -> u64 {
-    24
-}
-
-fn default_sheep_hours() -> u64 {
+/// The natural search call covers the last two days, not the whole store;
+/// whole-store search is `all: true`, explicit.
+fn default_search_hours() -> u64 {
     48
 }
 
@@ -353,31 +367,10 @@ pub fn resolve_skill_path(
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct IndexSessionsParams {
+pub struct SearchParams {
     #[schemars(
-        description = "Session ID (partial match). Empty = the window (hours_back / directory / all)."
+        description = "Search query: whitespace/punctuation-separated tokens, matched case-insensitively against message content and thinking. Required."
     )]
-    #[serde(default)]
-    pub session_id: String,
-    #[schemars(
-        description = "Hours back when session_id is empty. A window in hours, 1 or more; omitted or 0 = the default window (Default: 24 = the last day).",
-        range(min = 1)
-    )]
-    #[serde(default)]
-    pub hours_back: Option<i64>,
-    #[schemars(
-        description = "The whole store, explicitly: every session of every project. Default false; with hours_back set it is rejected — pass one, not both."
-    )]
-    #[serde(default)]
-    pub all: bool,
-    #[schemars(description = "Optional directory substring filter (empty-session-id mode).")]
-    pub directory: Option<String>,
-}
-
-#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct SheepParams {
-    #[schemars(description = "Tantivy query syntax. Required.")]
     pub query: String,
     #[schemars(
         description = "Session ID (partial match). Empty = the window (hours_back / directory / all)."
@@ -452,10 +445,10 @@ Total-recall: log mining of agent session rollouts as a long-term memory store.
 
 Run as an MCP server in a harness (the `mcp` subcommand). MCP publishes \
 harness, skill, help, list_sessions, profile_session, extract_messages, \
-extract_user_messages, extract_by_type, index_sessions, \
-do_android_dream_of_electric_sheep, he_said_she_said_they_did, summary_cache, \
+extract_user_messages, extract_by_type, search, he_said_she_said_they_did, \
+summary_cache, \
 summarise_from, cache_delete_latest, prior_period_summary, line_histogram, \
-and chat_with_mercury.
+and chat.
 
 Run the `skill` tool (or `total-recall skill` on the CLI) for the full usage guide.
 ";
@@ -610,38 +603,53 @@ fn envelope_bounds(
     Ok((limit, offset, max_bytes, max_record_bytes))
 }
 
-/// The TEXT path's success route — `help` (clap page), `skill` (skill Markdown)
-/// and `line_histogram` (awk output), the three tools whose outputs are
-/// genuinely not record streams. Under `max_bytes` the text is returned
-/// untouched; over it the whole text is written to a private temp file and
-/// the return is the line-boundary cut plus an EOF marker with the line
-/// histogram. Every record-shaped tool streams through the JSONL sink
-/// instead and never routes through here.
-fn capped_text(tool: &str, scope: &str, text: String, max_bytes: usize) -> CallToolResult {
-    CallToolResult::success(vec![ContentBlock::text(crate::report_cap::cap_report(
-        tool, scope, text, max_bytes,
-    ))])
+/// The TEXT path's success route (laws 4-5): every tool returns text, capped
+/// by [`crate::report_cap::cap_text`] — fail-closed on overflow publication,
+/// `file://` pointer + `next_offset` in the marker. A publication failure is
+/// a tool error, never a marker pointing at a missing file.
+fn capped_text(
+    tool: &str,
+    scope: &str,
+    text: String,
+    max_bytes: usize,
+) -> Result<CallToolResult, McpError> {
+    match crate::report_cap::cap_text(tool, scope, text, max_bytes) {
+        Ok(t) => Ok(CallToolResult::success(vec![ContentBlock::text(t)])),
+        Err(e) => Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
+    }
 }
 
-#[tool_router]
+#[tool_router(router = tool_router_all)]
 impl TotalRecallServer {
+    /// The lossy, key-bearing tools (#139, #156): every one of them selects its
+    /// provider from the environment (any configured key works for all), so all
+    /// three are discoverable as soon as ANY vendor key is configured.
+    const LLM_TOOLS: &'static [&'static str] = &["summarise_from", "prior_period_summary", "chat"];
+
+    fn any_vendor_key_ok() -> bool {
+        crate::llm::VENDORS
+            .iter()
+            .any(|v| crate::llm::check_provider_key(Some(v)).is_ok())
+            || crate::llm::check_provider_key(None).is_ok()
+    }
+
+    fn tool_router() -> rmcp::handler::server::router::tool::ToolRouter<Self> {
+        let mut router = Self::tool_router_all();
+        if !Self::any_vendor_key_ok() {
+            for name in Self::LLM_TOOLS {
+                router.disable_route(*name);
+            }
+        }
+        router
+    }
+
     #[tool(
         name = "harness",
-        description = "Total-recall MCP tool: report which harness this server is bound to as a compact JSON record array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"harness\",\"harness\":\"…\"}, with no data records; the binding is the whole payload."
+        description = "Total-recall MCP tool: report which harness this server is bound to as a single text line (\"harness: <name>\"); the binding is the whole payload."
     )]
     async fn harness_tool(&self) -> Result<CallToolResult, McpError> {
-        let mut sink = crate::jsonl_sink::JsonlSink::new(
-            "harness",
-            self.harness(),
-            crate::report_cap::DEFAULT_MAX_BYTES,
-        );
-        sink.push_meta(&serde_json::json!({
-            "type": "meta",
-            "tool": "harness",
-            "harness": self.harness
-        }));
         Ok(CallToolResult::success(vec![ContentBlock::text(
-            sink.finish(),
+            crate::output::render_harness(self.harness()),
         )]))
     }
 
@@ -679,7 +687,7 @@ impl TotalRecallServer {
             }
         };
         match std::fs::read_to_string(&path) {
-            Ok(md) => Ok(capped_text("skill", "", md, max_bytes)),
+            Ok(md) => capped_text("skill", "", md, max_bytes),
             Err(_) => Ok(CallToolResult::error(vec![ContentBlock::text(format!(
                 "cannot find the skill at {}: install skills/total-recall/SKILL.md there or set TOTAL_RECALL_SKILL_PATH to the skill file's location",
                 path.display()
@@ -692,16 +700,16 @@ impl TotalRecallServer {
         description = "Total-recall MCP tool: return help and version details — the built release version on the first line, followed by the CLI's generated help page (clap) as text. MCP is the preferred mode for harness agents; the core session-mining actions are also available through the CLI. Points to the `skill` tool (or `total-recall skill` on the CLI) for the full tool surface and usage guide. No parameters."
     )]
     async fn help_tool(&self) -> Result<CallToolResult, McpError> {
-        Ok(capped_text(
+        capped_text(
             "help",
             "",
             self.cli_help.clone(),
             crate::report_cap::DEFAULT_MAX_BYTES,
-        ))
+        )
     }
 
     #[tool(
-        description = "Total-recall MCP tool: list all agent session rollouts for the bound harness as a compact JSON record array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"list_sessions\",\"window_count\":N,\"max_bytes\":N} (window_count = how many rows the window holds; max_bytes = the budget that decided the cut), followed by one {\"type\":\"row\",\"session_id\":\"…\",…} record per listed session, most recent first. Rows carry the session-level model when the harness records one. Bounded by hours_back (a window in hours, 1 or more; 0 or omitted = the 240-hour default) and a directory substring filter; all: true lists the whole store. Over max_bytes the fitting-prefix array is followed by the EOF marker whose records_returned/records_total state the cut; the overflow file carries every selected row (at most 200), one per line."
+        description = "Total-recall MCP tool: list the harness's session rollouts as a markdown bullet list, one line per session (id | title | start → end | user/assistant/tool counts | compaction | model | directory), most recent first, under a header stating the window, window_count, and the exact row range shown with its next_offset continuation. Bounded by hours_back (default 240h) and a directory substring filter; all: true lists the whole store. Page with offset/limit (real paging). Over max_bytes the text overflows to a private file named by the EOF marker's file:// pointer."
     )]
     async fn list_sessions(
         &self,
@@ -730,115 +738,61 @@ impl TotalRecallServer {
         };
         // The scoped listing: the window and the directory substring are
         // applied where the data lives, at most the 200 most recent rows of the
-        // window reach this layer, and the rows the window holds but did not
-        // print are derivable from the meta's window_count against the
-        // records the budget returned (stated by the marker on overflow).
-        let listing = adapter.list_sessions_scoped(hours, params.directory.as_deref());
-        let mut sessions = listing.sessions;
-        crate::index::annotate_sessions(&mut sessions, adapter.as_ref());
-        let shadow_root = adapter.shadow_index_root();
-        let mut sink = crate::jsonl_sink::JsonlSink::new("list_sessions", "list", max_bytes);
-        sink.push_meta(&serde_json::json!({
-            "type": "meta",
-            "tool": "list_sessions",
-            "window_count": listing.window_count,
-            "max_bytes": max_bytes,
-        }));
-        for s in &sessions {
-            let mut row = crate::ListingRow::new(s);
-            row.summary_cache = crate::summary_cache::through_marker(&shadow_root, &s.session_id);
-            sink.push(&RowRecord {
-                record_type: "row",
-                row: &row,
-            });
-        }
-        Ok(CallToolResult::success(vec![ContentBlock::text(
-            sink.finish(),
-        )]))
-    }
-
-    #[tool(
-        description = "Total-recall MCP tool: build or refresh per-session tantivy full-text shadow indexes for the selected scope, returning a compact JSON record array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"index_sessions\",\"scope\":\"…\",\"selected\":N} and each later element is a record {\"type\":\"indexed\",\"session_id\":\"…\",\"doc_count\":N}; unresolved session ids and a failed index return a tool error and never enter the stream. The session_id (partial match) selects one session, or, when empty, the window (hours_back, default 24 = the last day; directory; or all: true)."
-    )]
-    async fn index_sessions(
-        &self,
-        Parameters(params): Parameters<IndexSessionsParams>,
-    ) -> Result<CallToolResult, McpError> {
-        let adapter = self.adapter()?;
-        let hours = match window_hours(
-            "index_sessions",
-            params.hours_back,
-            params.all,
-            default_index_hours(),
+        // window reach this layer (#140: paging is real — offset/limit over
+        // those rows, and the header states the range and next_offset).
+        let offset = match number(
+            "list_sessions",
+            "offset",
+            params.offset.unwrap_or(0),
+            0,
+            i64::MAX,
+            "pass offset >= 0 (0-based row offset); continue with the header's next_offset",
         ) {
-            Ok(h) => h,
+            Ok(v) => v as usize,
             Err(e) => return Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
         };
-        let sessions: Vec<String> = if params.session_id.is_empty() {
-            Vec::new()
-        } else {
-            vec![params.session_id.clone()]
+        let limit = match params.limit {
+            None | Some(0) => usize::MAX,
+            Some(l) => match number(
+                "list_sessions",
+                "limit",
+                l,
+                1,
+                crate::bound::MAX_RECORD_LIMIT as i64,
+                "pass limit from 1 to 1000, or omit it for all listed rows",
+            ) {
+                Ok(v) => v as usize,
+                Err(e) => return Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
+            },
         };
-        let (selected, unmatched) = crate::index::select_sessions(
-            adapter.as_ref(),
-            &sessions,
+        let listing = adapter.list_sessions_scoped(hours, params.directory.as_deref());
+        let rows: Vec<crate::ListingRow> = listing
+            .sessions
+            .iter()
+            .map(crate::ListingRow::new)
+            .collect();
+        let text = crate::output::render_listing(
+            listing.window_count,
             hours,
+            params.all,
             params.directory.as_deref(),
+            &rows,
+            offset,
+            limit,
         );
-        if !unmatched.is_empty() {
-            return Ok(CallToolResult::error(vec![ContentBlock::text(format!(
-                "index_sessions: unmatched session ids: {}",
-                unmatched.join(", ")
-            ))]));
-        }
-        // The record stream: the meta record carries the tool, the scope
-        // (the requested session id, or `all` when unscoped) and the
-        // selected count, each data record reports one indexed session —
-        // errors never touch the sink. On overflow the array prefix is
-        // followed by the EOF marker naming the streamed `.jsonl` file.
-        let scope = if params.session_id.is_empty() {
-            "all"
-        } else {
-            params.session_id.as_str()
-        };
-        let mut sink = crate::jsonl_sink::JsonlSink::new(
-            "index_sessions",
-            scope,
-            crate::report_cap::DEFAULT_MAX_BYTES,
-        );
-        sink.push_meta(&serde_json::json!({
-            "type": "meta",
-            "tool": "index_sessions",
-            "scope": scope,
-            "selected": selected.len(),
-        }));
-        for summary in &selected {
-            match crate::index::index_session(adapter.as_ref(), &summary.session_id) {
-                Ok(stats) => sink.push(&serde_json::json!({
-                    "type": "indexed",
-                    "session_id": stats.session_id,
-                    "doc_count": stats.doc_count,
-                })),
-                Err(e) => {
-                    return Ok(CallToolResult::error(vec![ContentBlock::text(e)]));
-                }
-            }
-        }
-        Ok(CallToolResult::success(vec![ContentBlock::text(
-            sink.finish(),
-        )]))
+        capped_text("list_sessions", "list", text, max_bytes)
     }
 
     #[tool(
-        name = "do_android_dream_of_electric_sheep",
-        description = "Total-recall MCP tool: full-text search (tantivy) across per-session shadow indexes as a compact JSON record array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"do_android_dream_of_electric_sheep\",\"query\":\"…\",\"scope\":\"…\",\"sessions_searched\":N,\"sessions_with_hits\":N,\"not_indexed\":[…],\"unmatched\":[…],\"corrupt\":[…]}, followed by one {\"type\":\"hit\",\"session_id\":\"…\",\"score\":F,\"ts\":\"…\",\"role\":\"…\",\"thinking\":bool,\"fragment\":\"…\"} record per hit, relevance-ordered (top hits per session merged by score). The session_id (partial match) selects one session, or, when empty, the window (hours_back, default 48; directory; or all: true). Sessions without an index are named in the meta record's not_indexed (run index_sessions first); a corrupt index is named in corrupt — neither is fatal."
+        name = "search",
+        description = "Total-recall MCP tool: full-text search across sessions, re-homed onto the columnar read pipeline — live session selection, then a clock-checked per-harness columnar read-through per session before the store scan; no shadow index exists to build or go stale. Returns TEXT: a header with the query, scope and the sessions searched/with-hits counts (plus unmatched and unreadable id lists), then one bullet per hit (score | session_id | ts | ROLE | fragment), relevance-ordered by token-occurrence score (top 10 per session merged). The session_id (partial match) selects one session, or, when empty, the window (hours_back, default 48; directory; or all: true). Over max_bytes the text overflows to a file named by the EOF marker's file:// pointer."
     )]
-    async fn do_android_dream_of_electric_sheep(
+    async fn search(
         &self,
-        Parameters(params): Parameters<SheepParams>,
+        Parameters(params): Parameters<SearchParams>,
     ) -> Result<CallToolResult, McpError> {
         let max_bytes = match number(
-            "do_android_dream_of_electric_sheep",
+            "search",
             "max_bytes",
             params.max_bytes,
             1,
@@ -851,15 +805,14 @@ impl TotalRecallServer {
         let adapter = self.adapter()?;
         if params.query.trim().is_empty() {
             return Ok(CallToolResult::error(vec![ContentBlock::text(
-                "do_android_dream_of_electric_sheep requires a tantivy query in `query`"
-                    .to_string(),
+                "search requires a non-empty `query`".to_string(),
             )]));
         }
         let hours = match window_hours(
-            "do_android_dream_of_electric_sheep",
+            "search",
             params.hours_back,
             params.all,
-            default_sheep_hours(),
+            default_search_hours(),
         ) {
             Ok(h) => h,
             Err(e) => return Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
@@ -874,72 +827,43 @@ impl TotalRecallServer {
         } else {
             params.session_id.as_str()
         };
-        match crate::index::search(
+        match crate::search::search(
             adapter.as_ref(),
             &sessions,
             &params.query,
             hours,
             params.directory.as_deref(),
         ) {
-            Ok(outcome) => {
-                let mut sink = crate::jsonl_sink::JsonlSink::new(
-                    "do_android_dream_of_electric_sheep",
-                    scope,
-                    max_bytes,
-                );
-                sink.push_meta(&serde_json::json!({
-                    "type": "meta",
-                    "tool": "do_android_dream_of_electric_sheep",
-                    "query": outcome.query,
-                    "scope": scope,
-                    "sessions_searched": outcome.sessions_searched,
-                    "sessions_with_hits": outcome.sessions_with_hits,
-                    "not_indexed": outcome.not_indexed,
-                    "unmatched": outcome.unmatched,
-                    "corrupt": outcome.corrupt,
-                }));
-                for hit in &outcome.hits {
-                    sink.push(&HitRecord {
-                        record_type: "hit",
-                        session_id: &hit.session_id,
-                        score: hit.score,
-                        timestamp: &hit.timestamp,
-                        role: &hit.role,
-                        in_thinking: hit.in_thinking,
-                        fragment: &hit.fragment,
-                    });
-                }
-                Ok(CallToolResult::success(vec![ContentBlock::text(
-                    sink.finish(),
-                )]))
-            }
+            Ok(outcome) => capped_text(
+                "search",
+                scope,
+                crate::output::render_search(&outcome),
+                max_bytes,
+            ),
             Err(e) => Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
         }
     }
 
     #[tool(
-        description = "Total-recall MCP tool: profile a session as a compact JSON record array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"profile_session\",\"session_id\":\"…\",\"harness\":\"…\",\"file_size\":N,\"line_count\":N,\"first_ts\":\"…\",\"last_ts\":\"…\",\"role_counts\":{…},\"has_tantivy_index\":bool}, followed by one {\"type\":\"event\",\"line_number\":N,\"event_type\":\"…\",\"summary\":\"…\",\"gap_lines\":N} record per interesting event (Compaction, TodoCreate, TodoUpdate, TodoDelete, GitCommit, GitPush, GitTag, UserMessage). The meta record carries the session-level model when the harness records one."
+        description = "Total-recall MCP tool: profile a session as a markdown card — a header line with the session and harness, the file_size/line_count/first_ts/last_ts line, role_counts, the session-level model when recorded, and one bullet per interesting event (line | type | summary | gap). Computed fresh on every call, routed through the columnar read pipeline. Over max_bytes the text overflows to a file named by the EOF marker's file:// pointer."
     )]
     async fn profile_session(
         &self,
         Parameters(params): Parameters<ProfileParams>,
     ) -> Result<CallToolResult, McpError> {
         let adapter = self.adapter()?;
-        let session_id = crate::harness::resolve_session(adapter.as_ref(), &params.session_id)
-            .unwrap_or_default();
-        if session_id.is_empty() {
-            return Ok(CallToolResult::error(vec![ContentBlock::text(
-                "No sessions found".to_string(),
-            )]));
+        match profile_session_via_pipeline(adapter.as_ref(), &params.session_id) {
+            Ok(profile) => {
+                let session_id = profile.session_id.clone();
+                capped_text(
+                    "profile_session",
+                    &session_id,
+                    crate::output::render_profile(self.harness(), &profile),
+                    crate::report_cap::DEFAULT_MAX_BYTES,
+                )
+            }
+            Err(e) => Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
         }
-        let mut profile = match adapter.profile_session_opts(&session_id, params.cache) {
-            Ok(p) => p,
-            Err(e) => return Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
-        };
-        profile.has_tantivy_index = crate::index::index_exists(adapter.as_ref(), &session_id);
-        Ok(CallToolResult::success(vec![ContentBlock::text(
-            profile_report(self.harness(), &profile),
-        )]))
     }
 
     #[tool(
@@ -960,34 +884,19 @@ impl TotalRecallServer {
             Err(e) => return Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
         };
         let adapter = self.adapter()?;
-        let session_id = crate::harness::resolve_session(adapter.as_ref(), &params.session_id)
-            .unwrap_or_default();
-        if session_id.is_empty() {
-            return Ok(CallToolResult::error(vec![ContentBlock::text(
-                "No sessions found".to_string(),
-            )]));
-        }
-
-        let messages = match read_window(adapter.as_ref(), &session_id, params.full) {
-            Ok(m) => m,
+        let (session_id, text) = match extract_messages_via_pipeline(
+            adapter.as_ref(),
+            self.harness(),
+            &params.session_id,
+            params.full,
+            offset,
+            limit,
+            max_record_bytes,
+        ) {
+            Ok(text) => text,
             Err(e) => return Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
         };
-
-        // Bounded extraction: the sink is this tool's flood control
-        // (limit/max_bytes/max_record_bytes); no cap on top.
-        Ok(CallToolResult::success(vec![ContentBlock::text(
-            bounded_message_records(
-                "extract_messages",
-                &session_id,
-                self.harness(),
-                params.full,
-                messages,
-                limit,
-                offset,
-                max_bytes,
-                max_record_bytes,
-            ),
-        )]))
+        capped_text("extract_messages", &session_id, text, max_bytes)
     }
 
     #[tool(
@@ -1008,40 +917,70 @@ impl TotalRecallServer {
             Err(e) => return Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
         };
         let adapter = self.adapter()?;
-        let session_id = crate::harness::resolve_session(adapter.as_ref(), &params.session_id)
-            .unwrap_or_default();
-        if session_id.is_empty() {
-            return Ok(CallToolResult::error(vec![ContentBlock::text(
-                "No sessions found".to_string(),
-            )]));
-        }
-
-        let user: Vec<crate::RolloutMessage> = match adapter.extract_user_messages(&session_id) {
-            Ok(messages) => messages
-                .into_iter()
-                .map(|content| crate::RolloutMessage {
-                    role: "user".to_string(),
-                    content,
-                    ..Default::default()
-                })
-                .collect(),
+        // Routed through the read pipeline (laws 1-3, 6-7): live session map,
+        // clock-checked per-harness columnar read-through, then the store read.
+        let pipeline = crate::read_pipeline::ReadPipeline::new(adapter.as_ref());
+        let through = match pipeline.read_through(&params.session_id) {
+            Ok(through) => through,
             Err(e) => return Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
         };
+        let record_keys: Vec<String> = through
+            .records
+            .iter()
+            .map(|r| r.record_key.clone())
+            .collect();
+        let session_id = through.session_id;
 
-        // Bounded extraction: the sink is this tool's flood control.
-        Ok(CallToolResult::success(vec![ContentBlock::text(
-            bounded_message_records(
-                "extract_user_messages",
-                &session_id,
-                self.harness(),
-                false,
-                user,
-                limit,
-                offset,
-                max_bytes,
-                max_record_bytes,
-            ),
-        )]))
+        // The user stream keeps each message's real stream index, so its
+        // sid:// pointer resolves to the source record.
+        let all = match adapter.read_session_mmap(&session_id) {
+            Ok(m) => m,
+            Err(e) => return Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
+        };
+        let mut user: Vec<(usize, crate::RolloutMessage)> = Vec::new();
+        for (i, m) in all.iter().enumerate() {
+            if m.role == "user" && !m.injected && !m.content.is_empty() {
+                user.push((
+                    i,
+                    crate::RolloutMessage {
+                        role: "user".to_string(),
+                        content: m.content.clone(),
+                        timestamp: m.timestamp.clone(),
+                        ..Default::default()
+                    },
+                ));
+            }
+        }
+        let total = user.len();
+        let (start, end) = crate::bound::window(total, offset, limit);
+        let messages: Vec<crate::RolloutMessage> =
+            user[start..end].iter().map(|(_, m)| m.clone()).collect();
+        // record_keys for the windowed user messages, aligned by stream index
+        let keys: Vec<String> = user[start..end]
+            .iter()
+            .map(|(i, _)| {
+                record_keys
+                    .get(*i)
+                    .cloned()
+                    .unwrap_or_else(|| i.to_string())
+            })
+            .collect();
+        // render_messages indexes record_keys by window position, so pass the
+        // aligned slice with window_start = 0.
+        let text = crate::output::render_messages(
+            "extract_user_messages",
+            &session_id,
+            self.harness(),
+            false,
+            total,
+            &messages,
+            &keys,
+            0,
+            0,
+            messages.len(),
+            max_record_bytes,
+        );
+        capped_text("extract_user_messages", &session_id, text, max_bytes)
     }
 
     #[tool(
@@ -1078,13 +1017,19 @@ impl TotalRecallServer {
             Err(e) => return Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
         };
         let adapter = self.adapter()?;
-        let session_id = crate::harness::resolve_session(adapter.as_ref(), &params.session_id)
-            .unwrap_or_default();
-        if session_id.is_empty() {
-            return Ok(CallToolResult::error(vec![ContentBlock::text(
-                "No sessions found".to_string(),
-            )]));
-        }
+        // Routed through the read pipeline (laws 1-3, 6-7): live session map,
+        // clock-checked per-harness columnar read-through, then the store read.
+        let pipeline = crate::read_pipeline::ReadPipeline::new(adapter.as_ref());
+        let through = match pipeline.read_through(&params.session_id) {
+            Ok(through) => through,
+            Err(e) => return Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
+        };
+        let record_keys: Vec<String> = through
+            .records
+            .iter()
+            .map(|r| r.record_key.clone())
+            .collect();
+        let session_id = through.session_id;
 
         let mut entries =
             match adapter.read_session_entries(&session_id, params.full, params.include_injected) {
@@ -1118,7 +1063,8 @@ impl TotalRecallServer {
             .filter(|e| want_all || params.types.contains(&e.entry_type))
             .collect();
 
-        // Bounded extraction: the sink is this tool's flood control.
+        // Bounded extraction as a textual delimited view; per-record clamps
+        // carry the sid:// pointer to the full record (law 3).
         let window = if params.full {
             crate::rollout::CompactionWindow {
                 begins_at_compaction: false,
@@ -1132,52 +1078,64 @@ impl TotalRecallServer {
                     elided_messages: 0,
                 })
         };
-        Ok(CallToolResult::success(vec![ContentBlock::text(
-            extract_by_type_records(
-                &session_id,
-                self.harness(),
-                params.full,
-                &selected,
-                &filtered,
-                &notes,
-                &window,
-                limit,
-                offset,
-                max_bytes,
-                max_record_bytes,
-            ),
-        )]))
+        let total = filtered.len();
+        let (start, end) = crate::bound::window(total, offset, limit);
+        let text = crate::output::render_entries(
+            &session_id,
+            self.harness(),
+            params.full,
+            &selected,
+            &notes,
+            &window,
+            &filtered,
+            &record_keys,
+            start,
+            end,
+            max_record_bytes,
+        );
+        capped_text("extract_by_type", &session_id, text, max_bytes)
     }
 
     #[tool(
         name = "summary_cache",
-        description = "Total-recall MCP tool: inspect a session's summary cache as a compact JSON record array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"summary_cache\",\"session_id\":\"…\",\"tail\":{…}|null} carrying the unsummarised tail (the first uncovered id and what a summarise from there would cost; null when everything is covered), followed by one {\"type\":\"block\",\"from_id\":…,…,\"part_file\":\"…\"} record per cached block (id ranges, user/assistant/tool/thinking counts, chars, token estimate, part file). A session with no blocks returns the meta record with tail and zero block records. Read-only: never calls the LLM. A malformed or short legacy ledger is dropped as empty."
+        description = "Total-recall MCP tool: inspect a session's summary cache as a compact JSON record array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"summary_cache\",\"session_id\":\"…\",\"clip_policy\":\"…\",\"tail\":{…}|null} carrying the clipping policy in force and the unsummarised tail (the first uncovered id and what a summarise from there would cost; null when everything is covered), followed by one {\"type\":\"block\",\"from_id\":…,…,\"part_file\":\"…\",\"prompt_chars\":N,\"prompt_tokens_est\":N,\"clip\":\"…\"} record per cached block (id ranges, user/assistant/tool/thinking counts, raw chars/token estimate, the prompt bytes/tokens actually sent, the clipping policy, part file). Read through the columnar pipeline: the ledger is valid only while the session's source clock is covered by the ledger's write clock — a stale ledger reads as absent. Read-only: never calls the LLM. A malformed, short, or stale ledger is dropped as empty."
     )]
     async fn summary_cache(
         &self,
         Parameters(params): Parameters<SummaryCacheParams>,
     ) -> Result<CallToolResult, McpError> {
         let adapter = self.adapter()?;
-        let session_id = canonical_session_id(adapter.as_ref(), &params.session_id);
-        if session_id.is_empty() {
-            return Ok(CallToolResult::error(vec![ContentBlock::text(
-                "No sessions found".to_string(),
-            )]));
-        }
+        // Routed through the read pipeline (laws 1-3, 6-7): live session map,
+        // clock-checked per-harness columnar read-through, then the store
+        // read; the ledger's coverage is law-2-checked against the same
+        // source clock (a stale ledger reads as absent).
+        let pipeline = crate::read_pipeline::ReadPipeline::new(adapter.as_ref());
+        let through = match pipeline.read_through(&params.session_id) {
+            Ok(t) => t,
+            Err(e) => return Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
+        };
+        let session_id = through.session_id;
         let messages = match adapter.read_session_mmap(&session_id) {
             Ok(m) => m,
             Err(e) => return Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
         };
-        let status =
-            crate::summary_cache::status(&adapter.shadow_index_root(), &session_id, &messages);
-        Ok(CallToolResult::success(vec![ContentBlock::text(
-            cache_status_report("summary_cache", &status),
-        )]))
+        let status = crate::summary_cache::status(
+            &adapter.cache_root(),
+            &session_id,
+            &messages,
+            through.source_max,
+        );
+        capped_text(
+            "summary_cache",
+            &session_id,
+            crate::output::render_cache_status("summary_cache", &status),
+            crate::report_cap::DEFAULT_MAX_BYTES,
+        )
     }
 
     #[tool(
         name = "summarise_from",
-        description = "Total-recall MCP tool: summarise a session from an explicit 1-based message id, returning a compact JSON record array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"summarise_from\",\"session_id\":\"…\",\"from_id\":N}, followed by one {\"type\":\"section\",\"name\":\"part N: from_ts → to_ts (ids from..to)\",\"text\":\"…\"} record per composed part and the cache footer as a named section (name summary_cache). The guard: from_id must be the first unsummarised id — one past the last cached block's to_id, or 1 with no blocks — anything else is an error naming the expected id, so run summary_cache first. On success the messages from from_id to the session's end are summarised and stored as a new block; a tail that is already covered serves the cache without an LLM call. Uses the LLM vendor compiled in as the default (Mercury); the server has no provider selector."
+        description = "Total-recall MCP tool: summarise a session from an explicit 1-based message id, returning a compact JSON record array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"summarise_from\",\"session_id\":\"…\",\"from_id\":N}, followed by one {\"type\":\"section\",\"name\":\"part N: from_ts → to_ts (ids from..to)\",\"text\":\"…\"} record per composed part and the cache footer as a named section (name summary_cache) stating per part the raw slice figures, the prompt bytes/tokens actually sent, the clipping policy, and the part size. Read through the columnar pipeline. The guard: from_id must be the first unsummarised id — one past the last valid cached block's to_id, or 1 with no valid blocks — anything else is an error naming the expected id, so run summary_cache first. On success the messages from from_id to the session's end are size-bounded into chunks (one LLM call per chunk, one append-only block per chunk — an over-cap slice is chunked, never a dead-end error); a tail that is already covered serves the cache without an LLM call. Uses the `provider` argument when given, otherwise the provider selected from the environment (whichever vendor key is configured). It is lossy and is advertised only when an LLM API key is configured."
     )]
     async fn summarise_from(
         &self,
@@ -1203,56 +1161,44 @@ impl TotalRecallServer {
                 "No sessions found".to_string(),
             )]));
         }
+        let provider_name = (!params.provider.is_empty()).then_some(params.provider.as_str());
         match crate::summary_cache::summarise_from_sections(
             adapter.as_ref(),
             &session_id,
             from_id,
-            None,
+            provider_name,
         )
         .await
         {
-            Ok(outcome) => {
-                let mut sink = crate::jsonl_sink::JsonlSink::new(
-                    "summarise_from",
-                    &session_id,
-                    crate::report_cap::DEFAULT_MAX_BYTES,
-                );
-                sink.push_meta(&serde_json::json!({
-                    "type": "meta",
-                    "tool": "summarise_from",
-                    "session_id": session_id,
-                    "from_id": outcome.from_id,
-                }));
-                for section in &outcome.sections {
-                    sink.push(&SectionRecord {
-                        record_type: "section",
-                        name: &section.name,
-                        text: &section.text,
-                    });
-                }
-                Ok(CallToolResult::success(vec![ContentBlock::text(
-                    sink.finish(),
-                )]))
-            }
+            Ok(outcome) => capped_text(
+                "summarise_from",
+                &session_id,
+                crate::output::render_summarise("summarise_from", &outcome, &session_id),
+                crate::report_cap::DEFAULT_MAX_BYTES,
+            ),
             Err(e) => Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
         }
     }
 
     #[tool(
-        name = "chat_with_mercury",
-        description = "Total-recall MCP tool: THE one-call key check — chat once with Mercury 3 and get the response, the speed and the tokens as a compact JSON record array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"chat_with_mercury\",\"model\":\"mercury-3\",\"max_tokens\":N}, followed by {\"type\":\"reply\",\"text\":\"…\",\"elapsed_s\":F,\"prompt_tokens\":N,\"completion_tokens\":N,\"total_tokens\":N,\"finish_reason\":\"…\"}. The key guard runs FIRST: INCEPTION_API_KEY missing or empty and the call is refused with the setup places named — the MCP environment block (docs/src/mcp-setup.md), export INCEPTION_API_KEY=… in the shell, or a .env at/above the working directory — and the request is never attempted. Params: message (required), max_tokens (default 4000, ceiling 32000), system (optional)."
+        name = "chat",
+        description = "Total-recall MCP tool: THE one-call key check — chat once with the selected summary-LLM provider and get the response, the speed and the tokens as a compact JSON record array whose element 0 is the meta record {\"type\":\"meta\",\"tool\":\"chat\",\"model\":\"…\",\"max_tokens\":N}, followed by {\"type\":\"reply\",\"text\":\"…\",\"elapsed_s\":F,\"prompt_tokens\":N,\"completion_tokens\":N,\"total_tokens\":N,\"finish_reason\":\"…\"}. The key guard runs FIRST: the selected provider's key (GROQ_API_KEY for Groq, MISTRAL_API_KEY for Mistral) missing or empty and the call is refused with the setup places named — the MCP environment block (docs/src/mcp-setup.md), an export in the shell, or a .env at/above the working directory — and the request is never attempted. Params: message (required), max_tokens (default 4000, ceiling 32000), system (optional), provider (optional; groq|mistral; default = the provider selected from the environment)."
     )]
-    async fn chat_with_mercury(
+    async fn chat(
         &self,
-        Parameters(params): Parameters<ChatWithMercuryParams>,
+        Parameters(params): Parameters<ChatParams>,
     ) -> Result<CallToolResult, McpError> {
-        // The key guard first: the request is never built without the key, so
+        // The provider selector first: a typo'd name is answered as unknown,
+        // a vendor this build lacks as a build error, both before any key or
+        // request work.
+        let provider_name = (!params.provider.is_empty()).then_some(params.provider.as_str());
+        // The key guard next: the request is never built without the key, so
         // the failure is always the front-door setup help, never mid-flow.
-        if let Err(e) = crate::mercury::check_inception_key() {
+        if let Err(e) = crate::llm::check_provider_key(provider_name) {
             return Ok(CallToolResult::error(vec![ContentBlock::text(e)]));
         }
         let max_tokens = match number(
-            "chat_with_mercury",
+            "chat",
             "max_tokens",
             params.max_tokens.unwrap_or(4000),
             1,
@@ -1262,7 +1208,7 @@ impl TotalRecallServer {
             Ok(v) => v as u32,
             Err(e) => return Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
         };
-        let provider = match provider_for(None) {
+        let provider = match provider_for(provider_name) {
             Ok(p) => p,
             Err(e) => {
                 return Ok(CallToolResult::error(vec![ContentBlock::text(format!(
@@ -1276,29 +1222,25 @@ impl TotalRecallServer {
         {
             Ok(outcome) => {
                 let usage = outcome.usage;
-                let mut sink = crate::jsonl_sink::JsonlSink::new(
-                    "chat_with_mercury",
-                    "chat",
-                    crate::report_cap::DEFAULT_MAX_BYTES,
+                let usage_text = format!(
+                    "prompt {} / completion {} / total {}",
+                    usage.as_ref().map(|u| u.prompt_tokens).unwrap_or(0),
+                    usage.as_ref().map(|u| u.completion_tokens).unwrap_or(0),
+                    usage.as_ref().map(|u| u.total_tokens).unwrap_or(0),
                 );
-                sink.push_meta(&serde_json::json!({
-                    "type": "meta",
-                    "tool": "chat_with_mercury",
-                    "model": "mercury-3",
-                    "max_tokens": max_tokens,
-                }));
-                sink.push(&serde_json::json!({
-                    "type": "reply",
-                    "text": outcome.text,
-                    "elapsed_s": outcome.elapsed_s,
-                    "prompt_tokens": usage.as_ref().map(|u| u.prompt_tokens).unwrap_or(0),
-                    "completion_tokens": usage.as_ref().map(|u| u.completion_tokens).unwrap_or(0),
-                    "total_tokens": usage.as_ref().map(|u| u.total_tokens).unwrap_or(0),
-                    "finish_reason": outcome.finish_reason,
-                }));
-                Ok(CallToolResult::success(vec![ContentBlock::text(
-                    sink.finish(),
-                )]))
+                capped_text(
+                    "chat",
+                    "chat",
+                    crate::output::render_chat(
+                        provider.model(),
+                        max_tokens,
+                        &outcome.text,
+                        outcome.elapsed_s,
+                        &usage_text,
+                        outcome.finish_reason.as_deref().unwrap_or("-"),
+                    ),
+                    crate::report_cap::DEFAULT_MAX_BYTES,
+                )
             }
             Err(e) => Ok(CallToolResult::error(vec![ContentBlock::text(format!(
                 "{e:#}"
@@ -1315,17 +1257,18 @@ impl TotalRecallServer {
         Parameters(params): Parameters<CacheDeleteLatestParams>,
     ) -> Result<CallToolResult, McpError> {
         let adapter = self.adapter()?;
-        let session_id = canonical_session_id(adapter.as_ref(), &params.session_id);
-        if session_id.is_empty() {
-            return Ok(CallToolResult::error(vec![ContentBlock::text(
-                "No sessions found".to_string(),
-            )]));
-        }
-        let root = adapter.shadow_index_root();
-        let blocks = crate::summary_cache::read_ledger(&crate::summary_cache::ledger_path(
-            &root,
-            &session_id,
-        ));
+        // Routed through the read pipeline (laws 1-3, 6-7); the ledger is
+        // law-2-checked against the source clock before anything is deleted —
+        // a stale ledger reads as absent, so there is nothing to roll back.
+        let pipeline = crate::read_pipeline::ReadPipeline::new(adapter.as_ref());
+        let through = match pipeline.read_through(&params.session_id) {
+            Ok(t) => t,
+            Err(e) => return Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
+        };
+        let session_id = through.session_id;
+        let root = adapter.cache_root();
+        let blocks =
+            crate::summary_cache::read_valid_ledger(&root, &session_id, through.source_max);
         if blocks.is_empty() {
             return Ok(CallToolResult::error(vec![ContentBlock::text(
                 "cache_delete_latest: no cached blocks to delete — nothing has been summarised for this session (summary_cache shows what is cached)".to_string(),
@@ -1340,10 +1283,14 @@ impl TotalRecallServer {
             Ok(m) => m,
             Err(e) => return Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
         };
-        let status = crate::summary_cache::status(&root, &session_id, &messages);
-        Ok(CallToolResult::success(vec![ContentBlock::text(
-            cache_status_report("cache_delete_latest", &status),
-        )]))
+        let status =
+            crate::summary_cache::status(&root, &session_id, &messages, through.source_max);
+        capped_text(
+            "cache_delete_latest",
+            &session_id,
+            crate::output::render_cache_status("cache_delete_latest", &status),
+            crate::report_cap::DEFAULT_MAX_BYTES,
+        )
     }
 
     #[tool(
@@ -1368,29 +1315,14 @@ impl TotalRecallServer {
             Err(e) => return Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
         };
         let adapter = self.adapter()?;
-        let session_id = canonical_session_id(adapter.as_ref(), &params.session_id);
-        if session_id.is_empty() {
-            return Ok(CallToolResult::error(vec![ContentBlock::text(
-                "No sessions found".to_string(),
-            )]));
+        match he_said_she_said_they_did_via_pipeline(
+            adapter.as_ref(),
+            &params.session_id,
+            max_bytes,
+        ) {
+            Ok(report) => Ok(CallToolResult::success(vec![ContentBlock::text(report)])),
+            Err(e) => Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
         }
-        let messages = match adapter.read_session_mmap(&session_id) {
-            Ok(m) => m,
-            Err(e) => return Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
-        };
-        let markers = adapter.compaction_markers(&messages);
-        let status =
-            crate::summary_cache::status(&adapter.shadow_index_root(), &session_id, &messages);
-        Ok(CallToolResult::success(vec![ContentBlock::text(
-            he_said_she_said_they_did_report(
-                &session_id,
-                self.harness(),
-                &messages,
-                &markers,
-                &status,
-                max_bytes,
-            ),
-        )]))
     }
 
     #[tool(
@@ -1426,13 +1358,15 @@ impl TotalRecallServer {
             Err(e) => return Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
         };
         let adapter = self.adapter()?;
-        let session_id = crate::harness::resolve_session(adapter.as_ref(), &params.session_id)
-            .unwrap_or_default();
-        if session_id.is_empty() {
-            return Ok(CallToolResult::error(vec![ContentBlock::text(
-                "No sessions found".to_string(),
-            )]));
-        }
+        // Routed through the read pipeline (laws 1-3, 6-7): live session map,
+        // clock-checked per-harness columnar read-through, then the store
+        // reads below.
+        let pipeline = crate::read_pipeline::ReadPipeline::new(adapter.as_ref());
+        let through = match pipeline.read_through(&params.session_id) {
+            Ok(t) => t,
+            Err(e) => return Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
+        };
+        let session_id = through.session_id;
 
         // The full session feeds the compaction footer; the slice since the
         // session's last compaction boundary — the context a compaction
@@ -1509,8 +1443,9 @@ impl TotalRecallServer {
         });
         let prompt_stats = prompt_stats.as_object().cloned().unwrap_or_default();
 
-        // Create provider
-        let provider = match provider_for(None) {
+        // Create provider: explicit `provider` argument, else env-selected.
+        let provider_name = (!params.provider.is_empty()).then_some(params.provider.as_str());
+        let provider = match provider_for(provider_name) {
             Ok(provider) => provider,
             Err(e) => {
                 return Ok(CallToolResult::error(vec![ContentBlock::text(format!(
@@ -1530,7 +1465,9 @@ impl TotalRecallServer {
         let total_time = t0.elapsed();
 
         let [state_summary, goals_summary] = batch_results
-            .map_err(|e| McpError::internal_error(format!("Mercury API error: {e:#}"), None))?
+            .map_err(|e| {
+                McpError::internal_error(format!("{} API error: {e:#}", provider.vendor()), None)
+            })?
             .try_into()
             .expect("compact_batch_pairs returns one result per call");
 
@@ -1606,29 +1543,8 @@ impl TotalRecallServer {
         ]);
         timing.extend(prompt_stats);
 
-        let mut sink =
-            crate::jsonl_sink::JsonlSink::new("prior_period_summary", &session_id, max_bytes);
-        let mut meta = serde_json::Map::new();
-        meta.insert("type".to_string(), serde_json::json!("meta"));
-        meta.insert(
-            "tool".to_string(),
-            serde_json::json!("prior_period_summary"),
-        );
-        meta.insert("session_id".to_string(), serde_json::json!(session_id));
-        for (key, value) in timing {
-            meta.insert(key, value);
-        }
-        sink.push_meta(&serde_json::Value::Object(meta));
-        for (name, text) in &sections {
-            sink.push(&SectionRecord {
-                record_type: "section",
-                name,
-                text,
-            });
-        }
-        Ok(CallToolResult::success(vec![ContentBlock::text(
-            sink.finish(),
-        )]))
+        let text = crate::output::render_prior_period(&session_id, &timing, &sections);
+        capped_text("prior_period_summary", &session_id, text, max_bytes)
     }
 
     #[tool(
@@ -1639,34 +1555,25 @@ impl TotalRecallServer {
         &self,
         Parameters(params): Parameters<LineHistogramParams>,
     ) -> Result<CallToolResult, McpError> {
-        let selectors = match line_selectors(
+        match line_histogram_output(
+            &params.file_path,
             params.mode.as_deref(),
             params.line,
             params.start,
             params.end,
         ) {
-            Ok(selectors) => selectors,
-            Err(e) => return Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
-        };
-        match crate::report_cap::line_histogram(
-            std::path::Path::new(&params.file_path),
-            selectors.mode.as_deref(),
-            selectors.line,
-            selectors.start,
-            selectors.end,
-        ) {
-            Ok(out) => Ok(capped_text(
+            Ok(out) => capped_text(
                 "line_histogram",
                 &params.file_path,
                 out,
                 crate::report_cap::DEFAULT_MAX_BYTES,
-            )),
+            ),
             Err(e) => Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
         }
     }
 }
 
-#[tool_handler]
+#[tool_handler(router = Self::tool_router())]
 impl ServerHandler for TotalRecallServer {
     fn get_info(&self) -> ServerInfo {
         ServerInfo::new(ServerCapabilities::builder().enable_tools().build())
@@ -1683,7 +1590,10 @@ impl ServerHandler for TotalRecallServer {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
-        let router = Self::tool_router();
+        // Discovery is key-aware; a direct call still reaches the handler so
+        // it can explain the missing key or cargo feature rather than return
+        // an anonymous "tool not found".
+        let router = Self::tool_router_all();
         let tool = request.name.to_string();
         let accepted = accepted_fields(&router, &tool);
         let response = router
@@ -1839,334 +1749,126 @@ fn line_selectors(
     })
 }
 
-/// One search-hit stream record: the hit's fields with the record stream's
-/// `type` discriminator; `timestamp`/`in_thinking` surface as `ts`/`thinking`
-/// per the documented hit-record shape.
-#[derive(serde::Serialize)]
-struct HitRecord<'a> {
-    #[serde(rename = "type")]
-    record_type: &'a str,
-    session_id: &'a str,
-    score: f32,
-    #[serde(rename = "ts")]
-    timestamp: &'a str,
-    role: &'a str,
-    #[serde(rename = "thinking")]
-    in_thinking: bool,
-    fragment: &'a str,
+/// Execute the shared line-histogram validation and rendering path for MCP
+/// and CLI callers.
+pub fn line_histogram_output(
+    file_path: &str,
+    mode: Option<&str>,
+    line: Option<i64>,
+    start: Option<i64>,
+    end: Option<i64>,
+) -> Result<String, String> {
+    let selectors = line_selectors(mode, line, start, end)?;
+    crate::report_cap::line_histogram(
+        std::path::Path::new(file_path),
+        selectors.mode.as_deref(),
+        selectors.line,
+        selectors.start,
+        selectors.end,
+    )
 }
 
-/// One listing row record: the row's own serde fields (session_id, title,
-/// the timestamps and counts, the bounded id arrays and their true counts,
-/// the summary-cache marker when the session's cache is seeded) flattened
-/// under the record stream's `type` discriminator.
-#[derive(serde::Serialize)]
-struct RowRecord<'a> {
-    #[serde(rename = "type")]
-    record_type: &'a str,
-    #[serde(flatten)]
-    row: &'a crate::ListingRow,
-}
-
-/// One summarise section record: the composed part's name and text under the
-/// record stream's `type` discriminator; the cache footer is a named section.
-#[derive(serde::Serialize)]
-struct SectionRecord<'a> {
-    #[serde(rename = "type")]
-    record_type: &'a str,
-    name: &'a str,
-    text: &'a str,
-}
-
-/// One cache-status block record: the block's own serde fields (from_id/
-/// from_ts/to_id/to_ts, the user/assistant/tool/thinking counts, chars,
-/// tokens_est, part_file) flattened under the record stream's `type`
-/// discriminator.
-#[derive(serde::Serialize)]
-struct BlockRecord<'a> {
-    #[serde(rename = "type")]
-    record_type: &'a str,
-    #[serde(flatten)]
-    block: &'a crate::summary_cache::Block,
-}
-
-/// The shared cache-status → record-stream render behind `summary_cache` and
-/// `cache_delete_latest`. Record 0 is the meta record carrying the session
-/// and the unsummarised tail (`null` when every message is covered); every
-/// data record is one cached block. The same records stream as pure JSONL to
-/// the overflow file — over `max_bytes` the fitting-prefix array is followed
-/// by the EOF marker naming that file; under the cap the bare array alone is
-/// returned and nothing is retained.
-pub(crate) fn cache_status_report(
-    tool: &str,
-    status: &crate::summary_cache::CacheStatus,
-) -> String {
-    let mut sink = crate::jsonl_sink::JsonlSink::new(
-        tool,
-        &status.session_id,
-        crate::report_cap::DEFAULT_MAX_BYTES,
-    );
-    sink.push_meta(&serde_json::json!({
-        "type": "meta",
-        "tool": tool,
-        "session_id": status.session_id,
-        "tail": serde_json::to_value(&status.tail).unwrap_or(serde_json::Value::Null),
-    }));
-    for block in &status.blocks {
-        sink.push(&BlockRecord {
-            record_type: "block",
-            block,
-        });
-    }
-    sink.finish()
-}
-
-/// One profile event record: the interesting-event's own serde fields
-/// (line_number, event_type, summary, gap_lines) flattened under the record
-/// stream's `type` discriminator.
-#[derive(serde::Serialize)]
-struct EventRecord<'a> {
-    #[serde(rename = "type")]
-    record_type: &'a str,
-    #[serde(flatten)]
-    event: &'a crate::rollout::InterestingEvent,
-}
-
-/// The `profile_session` record stream: record 0 is the meta record carrying
-/// the scalar profile fields (file size, line count, the first/last
-/// timestamps, the role counts, the index flag), every data record is one
-/// interesting event. The same records stream as pure JSONL to the overflow
-/// file — over `max_bytes` the fitting-prefix array is followed by the EOF
-/// marker naming that file; under the cap the bare array alone is returned
-/// and nothing is retained.
-fn profile_report(harness: &str, profile: &crate::rollout::SessionProfile) -> String {
-    let mut sink = crate::jsonl_sink::JsonlSink::new(
-        "profile_session",
-        &profile.session_id,
-        crate::report_cap::DEFAULT_MAX_BYTES,
-    );
-    let mut meta = serde_json::json!({
-        "type": "meta",
-        "tool": "profile_session",
-        "session_id": profile.session_id,
-        "harness": harness,
-        "file_size": profile.file_size,
-        "line_count": profile.line_count,
-        "first_ts": profile.first_ts,
-        "last_ts": profile.last_ts,
-        "role_counts": profile.role_counts,
-        "has_tantivy_index": profile.has_tantivy_index,
-    });
-    if let Some(model) = &profile.model {
-        meta["model"] = serde_json::to_value(model).unwrap_or(serde_json::Value::Null);
-    }
-    sink.push_meta(&meta);
-    for event in &profile.interesting_events {
-        sink.push(&EventRecord {
-            record_type: "event",
-            event,
-        });
-    }
-    sink.finish()
-}
-
-/// Read a session window respecting `full`, propagating read damage as a tool
-/// error. A payload that cannot be read is never reported as an empty session.
-fn read_window(
-    adapter: &dyn RolloutAdapter,
-    session_id: &str,
-    full: bool,
-) -> Result<Vec<crate::RolloutMessage>, String> {
-    if full {
-        adapter.read_session_mmap(session_id)
-    } else {
-        adapter.read_session_from_compaction(session_id)
-    }
-}
-
-/// Build the bounded record stream behind `extract_messages` and
-/// `extract_user_messages`. Selects the window (tail when `offset` is None,
-/// else an index range), clamps oversized records, then streams through the
-/// sink: the meta record carries the paging inputs (`bounds`: total_records,
-/// offset, limit, max_bytes, clamped_record_indices) and every data record is
-/// a `type=message` record. The byte fit is the sink's — over `max_bytes` the
-/// fitting-prefix array is followed by the EOF marker whose
-/// `records_returned`/`records_total` state the cut, and the `.jsonl` file
-/// carries every record in the window. The old "even one record exceeds
-/// max_bytes" hard error is dead: a record that cannot fit returns via the
-/// file, never as an error.
+/// Extract the selected session's messages through the shared columnar
+/// read-through and render the same delimited text used by the MCP tool.
 #[allow(clippy::too_many_arguments)]
-fn bounded_message_records(
-    tool: &str,
-    session_id: &str,
+pub fn extract_messages_via_pipeline(
+    adapter: &dyn crate::rollout::RolloutAdapter,
     harness: &str,
+    session_id: &str,
     full: bool,
-    messages: Vec<crate::RolloutMessage>,
-    limit: usize,
     offset: Option<usize>,
-    max_bytes: usize,
+    limit: usize,
     max_record_bytes: usize,
-) -> String {
+) -> Result<(String, String), String> {
+    let pipeline = crate::read_pipeline::ReadPipeline::new(adapter);
+    let through = pipeline.read_through(session_id)?;
+    let record_keys: Vec<String> = through
+        .records
+        .iter()
+        .map(|record| record.record_key.clone())
+        .collect();
+    let session_id = through.session_id;
+    let all = adapter.read_session_mmap(&session_id)?;
+    let stream_total = all.len();
+    let (messages, window_start) = if full {
+        (all, 0)
+    } else {
+        let markers = adapter.compaction_markers(&all);
+        let start = markers.last().copied().unwrap_or(0);
+        (all[start..].to_vec(), start)
+    };
     let total = messages.len();
     let (start, end) = crate::bound::window(total, offset, limit);
-    let windowed = &messages[start..end];
-
-    // Clamp oversized records; remember which (window-relative) indices.
-    let mut clamped_indices = Vec::new();
-    let mut clamped = Vec::with_capacity(windowed.len());
-    for (i, mut m) in windowed.iter().cloned().enumerate() {
-        if crate::bound::clamp_message(&mut m, max_record_bytes) {
-            clamped_indices.push(i);
-        }
-        clamped.push(m);
-    }
-
-    let mut sink = crate::jsonl_sink::JsonlSink::new(tool, session_id, max_bytes);
-    sink.push_meta(&serde_json::json!({
-        "type": "meta",
-        "tool": tool,
-        "session_id": session_id,
-        "harness": harness,
-        "full": full,
-        "bounds": {
-            "total_records": total,
-            "offset": start,
-            "limit": limit,
-            "max_bytes": max_bytes,
-            "clamped_record_indices": clamped_indices,
-        },
-    }));
-    for m in &clamped {
-        let mut message = crate::rollout::public_entry_record(
-            &serde_json::to_value(m).unwrap_or(serde_json::Value::Null),
-        );
-        if let Some(map) = message.as_object_mut() {
-            map.insert(
-                "type".to_string(),
-                serde_json::Value::String("message".to_string()),
-            );
-        }
-        sink.push(&message);
-    }
-    sink.finish()
+    let text = crate::output::render_messages(
+        "extract_messages",
+        &session_id,
+        harness,
+        full,
+        stream_total,
+        &messages,
+        &record_keys,
+        window_start,
+        start,
+        end,
+        max_record_bytes,
+    );
+    Ok((session_id, text))
 }
 
-/// Build the `extract_by_type` record stream: the same bounded shape as
-/// `extract_messages` — the meta record carries the type selection and the
-/// paging inputs, every data record is a `type=entry` record carrying the
-/// entry type, the timestamp and the raw record JSON (clamped). The old
-/// `#`-header + `type,timestamp,json` line format and the `# TRUNCATED:`
-/// trailer are dead; the old "even one record exceeds max_bytes" hard error
-/// is dead with them — overflow goes to the file + marker.
-#[allow(clippy::too_many_arguments)]
-fn extract_by_type_records(
+/// The `profile_session` command routed through the read pipeline end-to-end
+/// (GH #89 laws 1-3, 6-7): the session is resolved against the live session
+/// map and its per-harness columnar intermediate is clock-checked, rebuilt
+/// whole when absent/stale and read back off the parquet; the profile itself
+/// is then computed fresh off the store — the on-disk profile cache and its
+/// staleness heuristic are gone, the law-2 clock check is the freshness
+/// regime. Public: the CLI subcommand serves the same profile.
+pub fn profile_session_via_pipeline(
+    adapter: &dyn crate::rollout::RolloutAdapter,
     session_id: &str,
-    harness: &str,
-    full: bool,
-    selected_types: &[String],
-    entries: &[&crate::rollout::RolloutEntry],
-    notes: &[String],
-    window: &crate::rollout::CompactionWindow,
-    limit: usize,
-    offset: Option<usize>,
+) -> Result<crate::rollout::SessionProfile, String> {
+    let pipeline = crate::read_pipeline::ReadPipeline::new(adapter);
+    let through = pipeline.read_through(session_id)?;
+    adapter.profile_session(&through.session_id)
+}
+
+/// The `he_said_she_said_they_did` command routed through the read pipeline
+/// end-to-end (GH #89 laws 1-3, 6-7): the session is resolved against the
+/// live session map and its per-harness columnar intermediate is
+/// clock-checked, rebuilt whole when absent/stale and read back off the
+/// parquet; the report text then renders off the store as before. Public:
+/// the CLI subcommand of the same name serves the identical stream.
+pub fn he_said_she_said_they_did_via_pipeline(
+    adapter: &dyn crate::rollout::RolloutAdapter,
+    session_id: &str,
     max_bytes: usize,
-    max_record_bytes: usize,
-) -> String {
-    let total = entries.len();
-    let (start, end) = crate::bound::window(total, offset, limit);
-    let windowed = &entries[start..end];
-
-    // Serialize each record, clamping the JSON payload.
-    let mut clamped_indices = Vec::new();
-    let mut clamped_records = Vec::with_capacity(windowed.len());
-    for (i, e) in windowed.iter().enumerate() {
-        let (record, clamped) = crate::bound::clamp_record(&e.record, max_record_bytes);
-        if clamped {
-            clamped_indices.push(i);
-        }
-        clamped_records.push((e, record));
-    }
-
-    let mut sink = crate::jsonl_sink::JsonlSink::new("extract_by_type", session_id, max_bytes);
-    sink.push_meta(&serde_json::json!({
-        "type": "meta",
-        "tool": "extract_by_type",
-        "session_id": session_id,
-        "harness": harness,
-        "full": full,
-        "types": selected_types,
-        "notes": notes,
-        "window": window,
-        "bounds": {
-            "total_records": total,
-            "offset": start,
-            "limit": limit,
-            "max_bytes": max_bytes,
-            "clamped_record_indices": clamped_indices,
-        },
-    }));
-    for (e, record) in &clamped_records {
-        sink.push(&EntryRecord {
-            record_type: "entry",
-            entry_type: &e.entry_type,
-            ts: crate::rollout::entry_timestamp(e.timestamp.as_deref()),
-            record: record.clone(),
-        });
-    }
-    sink.finish()
-}
-
-/// One extracted-entry stream record: the entry type, its timestamp and the
-/// raw record JSON under the record stream's `type` discriminator.
-#[derive(serde::Serialize)]
-struct EntryRecord<'a> {
-    #[serde(rename = "type")]
-    record_type: &'static str,
-    entry_type: &'a str,
-    ts: String,
-    record: serde_json::Value,
-}
-
-/// Assemble the `he_said_she_said_they_did` report. Public: the CLI
-/// subcommand of the same name serves the identical stream.
-/// Three spoken sections in
-/// chronological order — HE SAID (verbatim user text, synthetic parts
-/// skipped), SHE SAID (assistant text parts only; never thinking, never tool
-/// results), THEY DID (every action as name+arguments, tool results excluded,
-/// compaction boundaries inline) — under a header, with a context section
-/// carrying the period covered, the compaction-point locations and the
-/// summary-cache blocks. Pure render: no writes, no LLM call, no term
-/// matching; the caller resolved the session and read the store read-only.
-/// One said stream record (`he_said` / `she_said`): the ts and the verbatim
-/// text under the record stream's `type` discriminator.
-#[derive(serde::Serialize)]
-struct SaidRecord<'a> {
-    #[serde(rename = "type")]
-    record_type: &'a str,
-    ts: &'a str,
-    text: &'a str,
-}
-
-/// One action stream record (`they_did`): the ts and the call name +
-/// arguments summary (a `tool_calls_summary` entry).
-#[derive(serde::Serialize)]
-struct ActionRecord<'a> {
-    #[serde(rename = "type")]
-    record_type: &'a str,
-    ts: &'a str,
-    call: &'a str,
+) -> Result<String, String> {
+    let pipeline = crate::read_pipeline::ReadPipeline::new(adapter);
+    let through = pipeline.read_through(session_id)?;
+    let session_id = through.session_id;
+    let messages = adapter.read_session_mmap(&session_id)?;
+    let markers = adapter.compaction_markers(&messages);
+    let status = crate::summary_cache::status(
+        &adapter.cache_root(),
+        &session_id,
+        &messages,
+        through.source_max,
+    );
+    he_said_she_said_they_did_report(
+        &session_id,
+        adapter.name(),
+        &messages,
+        &markers,
+        &status,
+        max_bytes,
+    )
 }
 
 /// One compaction-boundary stream record, inline at the point it occurred:
-/// the boundary's 1-based message id and ts.
-#[derive(serde::Serialize)]
-struct BoundaryRecord<'a> {
-    #[serde(rename = "type")]
-    record_type: &'a str,
-    message: usize,
-    ts: &'a str,
-}
-
+/// Assemble the `he_said_she_said_they_did` report as TEXT (laws 4-5): a
+/// header with the period, compaction points, cache blocks and watermark, then
+/// three named sections — HE SAID (user text verbatim), SHE SAID (assistant
+/// text only), THEY DID (call name + args, compaction boundaries inline) — as
+/// bullets. Capped by the text path (fail-closed overflow, file:// pointer).
 pub fn he_said_she_said_they_did_report(
     session_id: &str,
     harness: &str,
@@ -2174,72 +1876,63 @@ pub fn he_said_she_said_they_did_report(
     markers: &[usize],
     status: &crate::summary_cache::CacheStatus,
     max_bytes: usize,
-) -> String {
+) -> Result<String, String> {
     let n = messages.len();
     let (first, last) = crate::summary_cache::bounds(messages).unwrap_or_default();
-    let mut sink =
-        crate::jsonl_sink::JsonlSink::new("he_said_she_said_they_did", session_id, max_bytes);
-    // The CONTEXT section is the meta record: the period, the compaction
-    // points (1-based message ids), the summary-cache blocks and the high
-    // watermark (the first id a summarise_from may start at).
-    sink.push_meta(&serde_json::json!({
-        "type": "meta",
-        "tool": "he_said_she_said_they_did",
-        "session_id": session_id,
-        "harness": harness,
-        "period_first": first,
-        "period_last": last,
-        "messages": n,
-        "compaction_points": markers.iter().map(|i| i + 1).collect::<Vec<_>>(),
-        "cache_blocks": status
+    let mut out = format!(
+        "# he_said_she_said_they_did — {session_id} ({harness})\nperiod: {first} → {last} | messages: {n}\ncompaction_points: [{}]\ncache_blocks: [{}] | watermark: {}\n",
+        markers
+            .iter()
+            .map(|i| (i + 1).to_string())
+            .collect::<Vec<_>>()
+            .join(", "),
+        status
             .blocks
             .iter()
             .map(|b| format!("{}..={}", b.from_id, b.to_id))
-            .collect::<Vec<_>>(),
-        "watermark": status.blocks.last().map(|b| b.to_id + 1).unwrap_or(1),
-    }));
-    // HE SAID: the user's messages verbatim, synthetic/injected parts skipped.
-    let zero = "0".to_string();
+            .collect::<Vec<_>>()
+            .join(", "),
+        status.blocks.last().map(|b| b.to_id + 1).unwrap_or(1),
+    );
+    let zero = "-";
+    out.push_str("\n## HE SAID\n");
     for m in messages {
         if m.role != "user" || m.injected || m.content.is_empty() {
             continue;
         }
-        sink.push(&SaidRecord {
-            record_type: "he_said",
-            ts: m.timestamp.as_deref().unwrap_or(&zero),
-            text: &m.content,
-        });
+        out.push_str(&format!(
+            "- {} | {}\n",
+            m.timestamp.as_deref().unwrap_or(zero),
+            m.content.replace('\n', "\n  ")
+        ));
     }
-    // SHE SAID: the assistant's text parts only — never thinking, never tool
-    // results.
+    out.push_str("\n## SHE SAID\n");
     for m in messages {
         if m.role != "assistant" || m.content.trim().is_empty() {
             continue;
         }
-        sink.push(&SaidRecord {
-            record_type: "she_said",
-            ts: m.timestamp.as_deref().unwrap_or(&zero),
-            text: &m.content,
-        });
+        out.push_str(&format!(
+            "- {} | {}\n",
+            m.timestamp.as_deref().unwrap_or(zero),
+            m.content.replace('\n', "\n  ")
+        ));
     }
-    // THEY DID: every action as the call name + arguments summary, tool
-    // results excluded; the compaction boundary is inline at the point it
-    // occurred.
+    out.push_str("\n## THEY DID\n");
     for (i, m) in messages.iter().enumerate() {
         if markers.contains(&i) {
-            sink.push(&BoundaryRecord {
-                record_type: "compaction_boundary",
-                message: i + 1,
-                ts: m.timestamp.as_deref().unwrap_or(&zero),
-            });
+            out.push_str(&format!(
+                "- {} | [compaction boundary at message {}]\n",
+                m.timestamp.as_deref().unwrap_or(zero),
+                i + 1
+            ));
         }
         for call in &m.tool_calls_summary {
-            sink.push(&ActionRecord {
-                record_type: "they_did",
-                ts: m.timestamp.as_deref().unwrap_or(&zero),
-                call,
-            });
+            out.push_str(&format!(
+                "- {} | {}\n",
+                m.timestamp.as_deref().unwrap_or(zero),
+                call
+            ));
         }
     }
-    sink.finish()
+    crate::report_cap::cap_text("he_said_she_said_they_did", session_id, out, max_bytes)
 }

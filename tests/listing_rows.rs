@@ -25,7 +25,6 @@ fn fat_summary(children: usize, aliases: usize) -> SessionSummary {
         child_sessions: (0..children)
             .map(|i| format!("ses_child{i:05}0000000000000000000aa"))
             .collect(),
-        has_tantivy_index: true,
         backend_kind: Some(total_recall::BackendKind::File),
         ctime: Some(std::time::SystemTime::UNIX_EPOCH),
         mtime: Some(std::time::SystemTime::UNIX_EPOCH),
@@ -149,7 +148,6 @@ fn the_row_keeps_every_field_a_caller_navigates_with() {
             "end_time",
             "file_size",
             "has_compaction",
-            "has_tantivy_index",
             "line_count",
             "mtime",
             "parent_session_id",

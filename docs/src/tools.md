@@ -15,30 +15,52 @@ prefix derived from the server registration name.
 | `help` | Return the version and generated CLI help. | `--help`, `help` |
 | `skill` | Return the bundled usage guide. | `skill` |
 | `list_sessions` | List session summaries, including the session-level model when recorded. | `list` |
-| `profile_session` | Counts, timestamps, events, index status, and session-level model. | `profile` |
-| `extract_messages` | Extract normalized messages. | — |
+| `profile_session` | Counts, timestamps, events, and session-level model. | `profile` |
+| `extract_messages` | Extract normalized messages. | `extract-messages` |
 | `extract_user_messages` | Extract verbatim user messages. | `user-messages` |
 | `extract_by_type` | Extract selected message and derived entry types. | `extract-by-type` |
-| `index_sessions` | Build or refresh search indexes. | `index` |
-| `do_android_dream_of_electric_sheep` | Search indexed content and thinking. | `do-android-dream-of-electric-sheep` |
-| `summary_cache` | Inspect cached summary blocks and the unsummarised tail. | `summary-cache` |
-| `summarise_from` | Summarise from the first unsummarised message ID. | `summarise-from` |
-| `chat_with_mercury` | Send one message to Mercury 3. | `chat` |
-| `cache_delete_latest` | Delete the newest summary-cache block. | `cache-delete-latest` |
-| `he_said_she_said_they_did` | Read user text, assistant text, actions, and compaction boundaries. | `he-said-she-said-they-did` |
-| `prior_period_summary` | Summarise a prior period and orient the next session. | `prior-period-summary` |
-| `line_histogram` | Profile a file's line sizes or extract a line range. | — |
+| `search` | Lossless retrospective retrieval: search session content and thinking through the columnar read pipeline, then extract source records. | `search` |
+| `summary_cache` | Inspect cached summary blocks and the unsummarised tail without calling an LLM. | `summary-cache` |
+| `summarise_from` | Lossy context booting: summarise from the first unsummarised message ID. Opt-in LLM tool. | `summarise-from` |
+| `chat` | Lossy context booting: one-call summary-LLM key check and chat completion. Opt-in LLM tool. | `chat` |
+| `cache_delete_latest` | Delete the newest summary-cache block without calling an LLM. | `cache-delete-latest` |
+| `he_said_she_said_they_did` | Lossless current reading: user text, assistant text, actions, and compaction boundaries. | `he-said-she-said-they-did` |
+| `prior_period_summary` | Lossy context booting: summarise a prior period and orient the next session. Opt-in LLM tool. | `prior-period-summary` |
+| `line_histogram` | Profile a file's line sizes or extract a line range. | `line-histogram` |
 
-`extract_messages` and `line_histogram` are MCP-only. There are no CLI
-`extract` or `line-histogram` commands.
+`extract-messages` is store-backed and uses the global `--harness` and
+`--session` options. It also accepts the global extraction bounds such as
+`--full`, `--limit`, `--offset`, `--max-bytes`, and `--max-record-bytes`.
+`line-histogram` operates on a file and does not require a harness:
+
+```bash
+total-recall --harness codex --session <id> extract-messages
+total-recall line-histogram dump.txt --mode extract --line 42
+```
+
+## Three read modes
+
+Choose the mode by fidelity:
+
+| Mode | Tools | Fidelity and use |
+|---|---|---|
+| **In the now** | `he_said_she_said_they_did`; `extract_messages` or `extract_by_type` for verbatim records | **Lossless.** Read the current conversation: user text, assistant text, actions, and compaction boundaries. No LLM. |
+| **Retrospective** | `search`, then extraction | **Lossless.** Locate where something was said across session history, then read the source record. Search ranking selects records; it does not rewrite them. No LLM. |
+| **Context booting** | `summarise_from`, `prior_period_summary`, `chat` | **Lossy.** Optional LLM summaries compress history for orientation and can omit detail. Use a lossless tool when exact wording, evidence, or completeness matters. |
+
+CLI equivalents are `he-said-she-said-they-did`, `search`,
+`summarise-from`, `prior-period-summary`, and `chat`. Start with
+the two lossless modes; summary-LLM tools are opt-in. `summary_cache` and
+`cache_delete_latest` remain available without an LLM because they only inspect
+or modify cached summaries locally.
 
 ## Selecting sessions and windows
 
 A partial `session_id` selects the most recent matching session. An omitted or
 empty ID selects the most recent session for session-scoped MCP tools. The CLI
-accepts `--session <id>`; `index` and search accept repeatable `--sessions <id>`.
+accepts `--session <id>`; search also accepts repeatable `--sessions <id>`.
 
-MCP listing always uses its window. Indexing and search use their window when
+MCP listing always uses its window. Search uses its window when
 `session_id` is omitted or empty. `hours_back: 0` means that tool's default
 window, not the whole store. Use `all: true` for the whole MCP store; it cannot
 be combined with a non-zero `hours_back`. `directory` filters by a
@@ -47,13 +69,13 @@ case-insensitive literal substring of the session directory.
 | Operation | MCP default | CLI default | Whole store |
 |---|---|---|---|
 | List | 240 hours | `--hours 0`: unbounded | MCP `all: true`; CLI `--hours 0` |
-| Index | 24 hours | `--hours 0`: unbounded | MCP `all: true`; CLI `--hours 0` |
 | Search | 48 hours | `--hours 48` | MCP `all: true`; CLI `--hours 0` |
 | Prior-period rollouts table | 24 hours | 24 hours | Not configurable |
 
 MCP listings select at most 200 rows before applying the response byte budget.
-The meta record reports `window_count`, and overflow metadata reports
-`records_returned` and `records_total`.
+The listing's text header reports `window_count` and the exact row range shown
+with its `next_offset` continuation (#140: `offset`/`limit` are real paging
+params on `list_sessions`).
 
 ## Extraction
 
@@ -81,66 +103,118 @@ default. Pass `full: true` or `--full` for the whole session. User-message
 extraction and `he_said_she_said_they_did` always read the full session.
 
 MCP extraction defaults to the most recent 100 records, with `limit` capped at
-1000 and `max_bytes` capped at 8 MiB. `offset` is 0-based; omit it for the most
-recent page, or start at 0 and advance by the number of returned data records.
-There is no `next_offset` field.
+1000. Its default byte budget is the 8 MiB ceiling; report tools instead default
+to 16384 bytes. Every windowed output is TEXT with a header stating the exact
+range — `records {start}..{end} of {total}` — and the continuation
+`next_offset: {end}` (or `next_offset: none — fully covered`). `offset` is
+0-based; omit it for the most recent page, or start at 0 and continue with
+`offset = next_offset` (#149: the continuation is always explicit).
 
 CLI extraction is unbounded unless `--limit` or `--max-bytes` is supplied.
 `--max-record-bytes` independently clamps each record. Notices and truncation
 information go to stderr so stdout remains a data stream.
 
 For exact tool inputs and results, use `max_record_bytes: 0` or
-`--max-record-bytes 0`. A positive message clamp truncates `content` and
-`thinking`; `extract_by_type` instead emits a valid JSON preview marked
-`_truncated: true` when its record exceeds the clamp.
+`--max-record-bytes 0`. A positive `max_record_bytes` clips the record's text
+in the view and appends the law-3 pointer to the full record:
+`… [clipped N bytes — full record: sid://<session>?record=<key>]`.
 
 ## Output and overflow
 
-MCP `help`, `skill`, and `line_histogram` return text. Other MCP tools return a
-compact JSON array whose first element is a `type=meta` record.
+Every tool's primary output is TEXT (laws 4-5): each tool picks its own obvious
+format — a markdown bullet list for `list_sessions`, a delimited
+`--- #N [ROLE] ts ---` / `--- #N type=… ts=… ---` view for the extract tools,
+bullet hits for `search`, named sections for the summary tools. The MCP
+modality JSON-escapes the text via the standard crate (law 4); there is no
+record-array envelope and no JSONL sink.
 
-When a record array exceeds `max_bytes`, the response keeps a never-torn array
-prefix followed by an `--- [EOF-TRUNCATED] ---` marker. The marker names a
-private JSONL overflow file (mode 0600 on Unix) containing the complete selected
-stream, including the meta record. Files live under the system temporary
-directory in `total-recall/` and are removed by later capped calls once older
-than 24 hours. Use MCP `line_histogram` to inspect them.
+| Control | Contract |
+|---|---|
+| `max_bytes` | Default **16384** bytes for report tools and **8 MiB** for extraction; accepted from 1 through the hard ceiling of **8 MiB (8,388,608 bytes)**. Extraction also accepts 0 for its default; larger values are rejected, never unbounded. |
+| `max_record_bytes` | Per-record extraction clamp; **0** disables clamping and preserves exact tool inputs/results. Positive values accept 1..=8388608 bytes. A clamped record always carries its `sid://` pointer (law 3). |
+| `offset`/`limit` | Real paging; the header states `records start..end of total` and `next_offset` (or `none — fully covered`). `list_sessions` takes `offset`/`limit` too. |
+| Overflow file | Mode-600 plain-text **`.txt`** under **`$TMPDIR/total-recall/`** carrying the WHOLE output; pruned by later capped calls after **24 hours**. Publication is fail-closed: a write failure is an error, never a marker pointing at a missing file (#148). |
 
-CLI presentation is command-specific:
+When text exceeds `max_bytes`, the response is the text cut at a line boundary
+followed by the `--- [EOF-TRUNCATED] ---` marker naming the full file with a
+`file://` pointer and `next_offset` (the first full-report line NOT returned).
+Use MCP `line_histogram` (`mode=extract, start=next_offset`) to continue from
+the file.
 
-| Command | Default | Options |
+**Never shrink output by piping it through `head`, `tail`, or a filter**
+(`grep`, `jq`, ...) to cut it down. Those can silently discard the
+`--- [EOF-TRUNCATED] ---` marker and hide the overflow. Bound the call with
+`max_bytes`, page with `offset`/`next_offset`, and run `rg`/`line_histogram`
+against the overflow file, which always holds the complete stream. The same
+rule applies to CLI output: when `--max-bytes` is set, truncation notices go
+to stderr so stdout remains a data stream — read stderr before treating
+stdout as complete.
+
+CLI output is the same text the MCP tool serves:
+
+| Command | Output | Options |
 |---|---|---|
-| `list` | Text rows | `--markdown`, `--json` |
-| `profile` | Text | `--json`, `--no-cache` |
-| `user-messages` | JSON array | `--markdown`, `--json` |
-| `extract-by-type` | Raw `type,timestamp,json` lines | Presentation flags are ignored |
-| `he-said-she-said-they-did` | Bounded JSON record array | `--max-bytes` |
+| `list` | Markdown bullet list | `--hours`, `--max-bytes` |
+| `profile` | Markdown card | `--max-bytes` |
+| `user-messages` | Delimited text view | `--limit`, `--offset`, `--max-bytes`, `--max-record-bytes` |
+| `extract-by-type` | Delimited text view | same |
+| `he-said-she-said-they-did` | Text report | `--max-bytes` |
 
-Profile caching is on by default. `--no-cache` or MCP `cache: false` forces a
-recompute without updating the cache.
+The profile is computed fresh on every call, routed through the columnar read
+pipeline (live session map + clock-checked per-harness intermediate).
 
-## Indexing and search
+## Search
 
-Indexes cover message content and readable thinking. Codex encrypts reasoning at
-rest, so that content is unavailable. Search uses Tantivy query syntax over the
-`content` and `thinking` fields and returns up to 10 hits per searched session,
-merged by relevance.
+Search covers message content and readable thinking. Codex encrypts reasoning at
+rest, so that content is unavailable. The query is tokenized on
+whitespace/punctuation and matched case-insensitively; up to 10 hits per
+searched session are returned, merged by token-occurrence score.
 
-Search freshness-checks each index against the adapter's payload stamp and
-rebuilds it when the source changes. Missing or corrupt indexes are reported in
-the search metadata rather than treated as empty history.
+There is no index to build or refresh: each selected session is read through
+its per-harness columnar intermediate — the clock check reuses the parquet
+when it is fresh and rebuilds it whole when the source has moved — and a
+session that cannot be read is named in the `unreadable` list of the search
+metadata, never treated as empty history.
 
-Indexes and caches are disposable. Their locations are listed in
+For retrospective reading, use `search` to find candidate source records,
+then `extract_messages` or `extract_by_type` to read them verbatim. Search is
+a lossless selection step, not a lossy summary.
+
+Intermediates and caches are disposable. Their locations are listed in
 [Configuration](configuration.md#generated-files).
 
 ## Optional summaries
 
-`summarise_from`, `prior_period_summary`, and `chat_with_mercury` call an LLM.
-The other tools need no API key.
+`summarise_from`, `prior_period_summary`, and `chat` are the
+three lossy, LLM-backed read tools. They are opt-in: the default build compiles
+no LLM vendor, and MCP keeps all three out of `tools/list` until its
+compiled-in default provider's key is configured. The lossless inventory is
+unchanged.
+
+Build with `--features groq`, `--features mistral`, or both to compile a
+vendor. MCP discovery is enabled by `GROQ_API_KEY` in a Groq-first build
+or `MISTRAL_API_KEY` in a Mistral-only build. A vendor-free build exposes none of
+the three tools. CLI commands remain listed in help but fail before any request
+when the provider is unknown, not compiled in, or missing/empty its key.
+
+Keys may come from the process environment, the MCP registration's environment
+block, or a `.env` at or above the working directory. The CLI's global
+`--provider groq|mistral` selects the vendor for all three commands.
+`chat` also accepts an MCP `provider` parameter;
+`summarise_from` and `prior_period_summary` use the compiled-in default provider.
+No configured provider or key means no outbound request.
 
 Run `summary_cache` before `summarise_from`; `from_id` must equal the tail's
-first unsummarised message ID. `cache_delete_latest` rolls back one cached block
-and is not an LLM call.
+first unsummarised message ID. Both read through the columnar pipeline, and the
+summary ledger is valid only while the session's source clock is covered by the
+ledger's write clock — a stale ledger reads as absent, so coverage restarts at
+ID 1. `summarise_from` size-bounds the slice into chunks (one LLM call and one
+append-only block per chunk, so an over-cap slice is chunked, never a dead
+end), and every block record, footer, and ledger row states both figure pairs:
+the raw slice's chars/tokens and the prompt's actual bytes/tokens, plus the
+clipping policy in force (`tool->500B, text->1500B, thinking dropped`).
+`cache_delete_latest` rolls back one cached block locally and is not an LLM
+call.
 
 `prior_period_summary` covers work since the last compaction boundary, or the
 whole session when there is no boundary. It includes recent rollouts, available
@@ -158,4 +232,4 @@ Use MCP `tools/list` for the served schemas and `total-recall --help` or
 selects the store for either surface; see
 [Configuration](configuration.md#storage-roots). Unknown MCP fields and
 out-of-range numeric values are rejected by name. Report tools default to
-`max_bytes: 16384`; extraction defaults to 8 MiB.
+`max_bytes: 16384`; extraction defaults to the 8 MiB ceiling.

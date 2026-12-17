@@ -14,8 +14,8 @@ silicon, drawn bold enough to survive a 16 px taskbar glyph.
 ## Files
 
 - `noun_ArtificialIntelligence_8079168.svg` — the purchased vector (1200 pt
-  viewBox, single path, black on transparent). Source of truth for every
-  derived form: the site banner, the favicon and the installer icon.
+  viewBox, single path, black on transparent). Source of truth for the project
+  icon and its derivatives.
 - `noun_ArtificialIntelligence_8079168_@1200.png` — the 1200×1200 PNG render
   from the purchase.
 
@@ -23,12 +23,9 @@ Licensing and provenance: see [LICENCE.md](LICENCE.md) in this folder.
 
 ## Derived forms (elsewhere in the repo)
 
-- Site banner: the docs site draws `icon.svg` beside the "total-recall"
-  wordmark; under the dark themes the banner is colour-inverted, the same
-  trick `git-veil`'s `docs/site.css` ships.
-- Favicon: `docs/src/favicon.svg` + `favicon.png` (mdBook serves them from
-  the source root).
-- Installer: the windows build packs a multi-size `.ico` (256/48/32/16)
-  from a simplified small-form edit of `icon.svg` — interior detail thins
-  out at 16 px, so the small form drops the chip pins and thickens the
-  outline.
+- Site banner: `docs/src/assets/icon/icon.svg`, used by `docs/src/banner.js`.
+- Favicon: `docs/src/favicon.svg` + `docs/src/favicon.png` (mdBook serves
+  them from the source root).
+- Windows executable and installer icon: `windows/installer/total-recall.ico`.
+
+The Windows installer script and executable resource both use the `.ico`.

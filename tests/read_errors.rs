@@ -29,7 +29,6 @@ fn mock_missing_payload_is_an_error_on_every_read_path() {
         adapter.read_session_from_compaction("x").map(|_| ()),
         adapter.read_session_entries("x", true, false).map(|_| ()),
         adapter.profile_session("x").map(|_| ()),
-        adapter.profile_session_opts("x", false).map(|_| ()),
         adapter.extract_user_messages("x").map(|_| ()),
     ] {
         let err = e.expect_err("missing mock payload must not read as empty");
@@ -90,7 +89,7 @@ fn vibe_unreadable_payload_is_an_error_on_every_read_path() {
             .read_session_entries("2a421f21", true, false)
             .map(|_| ()),
         adapter.profile_session("2a421f21").map(|_| ()),
-        adapter.profile_session_opts("2a421f21", false).map(|_| ()),
+        adapter.profile_session("2a421f21").map(|_| ()),
         adapter.extract_user_messages("2a421f21").map(|_| ()),
     ] {
         let err = e.expect_err("unreadable vibe payload must not read as empty");
@@ -209,7 +208,7 @@ fn opencode_missing_database_is_an_error() {
             .read_session_entries("ses_x", true, false)
             .map(|_| ()),
         adapter.profile_session("ses_x").map(|_| ()),
-        adapter.profile_session_opts("ses_x", false).map(|_| ()),
+        adapter.profile_session("ses_x").map(|_| ()),
         adapter.extract_user_messages("ses_x").map(|_| ()),
     ] {
         let err = e.expect_err("missing opencode db must not read as empty");
@@ -268,7 +267,7 @@ fn mcp_extract_messages_reports_unreadable_payload_as_a_tool_error() {
         .args(["--harness", "vibe", "mcp"])
         .current_dir(&cwd)
         .env("TOTAL_RECALL_VIBE_ROOT", &*root)
-        .env_remove("INCEPTION_API_KEY")
+        .env_remove("GROQ_API_KEY")
         .env_remove("MISTRAL_API_KEY")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())

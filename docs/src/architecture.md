@@ -17,7 +17,10 @@ it is not a collection of durable search or profile caches.
    replace the previous artifact only after a complete write.
 3. **Pointers on every clip.** A clipped record carries a pointer. Use
    `file://` for an overflow file and `sid://<session-id>?record=<record-id>`
-   for a record-level continuation.
+   for a record-level continuation. The grammar, the append-only JSONL
+   assumption behind the line-number key, the SQLite part-key decision, and the
+   emitted-copied-resolved ownership rule are specified in
+   [the read pipeline's pointer proof slice](read-pipeline.md#pointer-proof-slice).
 4. **Textual transport.** MCP and CLI outputs are textual and use the standard
    encoding crate; callers never need to decode an implementation-specific
    binary envelope.

@@ -458,7 +458,6 @@ impl PiAdapter {
                     directory: None,
                     parent_session_id: None,
                     child_sessions: Vec::new(),
-                    has_tantivy_index: false,
                     backend_kind: Some(BackendKind::File),
                     ctime: std::fs::metadata(path).and_then(|m| m.created()).ok(),
                     mtime: std::fs::metadata(path).and_then(|m| m.modified()).ok(),
@@ -499,7 +498,6 @@ impl PiAdapter {
             directory,
             parent_session_id: None,
             child_sessions: Vec::new(),
-            has_tantivy_index: false,
             backend_kind: Some(BackendKind::File),
             ctime: std::fs::metadata(path).and_then(|m| m.created()).ok(),
             mtime: std::fs::metadata(path).and_then(|m| m.modified()).ok(),
@@ -520,11 +518,11 @@ impl RolloutAdapter for PiAdapter {
         "pi"
     }
 
-    fn shadow_index_root(&self) -> PathBuf {
+    fn cache_root(&self) -> PathBuf {
         self.root
             .parent()
             .unwrap_or(Path::new("."))
-            .join(".tantivy")
+            .join(".tr_cache")
     }
 
     fn list_sessions(&self) -> Vec<SessionSummary> {
@@ -568,23 +566,13 @@ impl RolloutAdapter for PiAdapter {
         Ok(slice_from_markers(messages, &markers))
     }
 
-    fn profile_session_opts(&self, session_id: &str, cache: bool) -> ReadResult<SessionProfile> {
+    fn profile_session(&self, session_id: &str) -> ReadResult<SessionProfile> {
         let canonical = self
             .resolve_canonical_id(session_id)
             .unwrap_or_else(|| session_id.to_string());
         let path = self
             .resolve_path(&canonical)
             .ok_or_else(|| no_session_error(&self.root, session_id))?;
-
-        let cache_path = crate::profile_cache::cache_path(&self.shadow_index_root(), &canonical);
-        if cache
-            && let Some(cached) = crate::profile_cache::read_fresh(
-                &cache_path,
-                crate::profile_cache::mtime_ms(&path).unwrap_or(0),
-            )
-        {
-            return Ok(cached);
-        }
 
         let data = std::fs::read(&path).map_err(|e| read_error(&path, &e))?;
         let text = String::from_utf8_lossy(&data);
@@ -668,13 +656,9 @@ impl RolloutAdapter for PiAdapter {
             first_ts,
             last_ts,
             role_counts,
-            has_tantivy_index: false,
             model: session_model,
             interesting_events,
         };
-        if cache {
-            crate::profile_cache::write(&cache_path, &profile);
-        }
         Ok(profile)
     }
 
@@ -754,7 +738,7 @@ impl RolloutAdapter for PiAdapter {
         std::fs::metadata(path)
             .and_then(|meta| meta.modified())
             .ok()
-            .and_then(super::system_time_secs)
+            .and_then(super::system_time_millis)
     }
 
     fn resolve_location(&self, session_id: &str) -> ReadResult<(String, PathBuf)> {

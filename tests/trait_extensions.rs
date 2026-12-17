@@ -20,8 +20,8 @@ fn test_data_path() -> String {
 }
 
 /// The mock's first message timestamp is `2026-09-10T10:00:00Z` — 1,789,034,400
-/// seconds after the Unix epoch (verified against the civil-days calendar).
-const FIRST_MSG_EPOCH_SECS: i64 = 1_789_034_400;
+/// milliseconds after the Unix epoch (law-2 clock resolution, #142).
+const FIRST_MSG_EPOCH_MILLIS: i64 = 1_789_034_400_000;
 
 /// A test-local wrapper that delegates everything to [`MockAdapter`] and
 /// overrides the two law-2 seams: `payload_stamp` reports a known stamp for
@@ -71,8 +71,8 @@ impl RolloutAdapter for StampAndLocationAdapter {
         self.inner.read_session_from_compaction(session_id)
     }
 
-    fn profile_session_opts(&self, session_id: &str, cache: bool) -> ReadResult<SessionProfile> {
-        self.inner.profile_session_opts(session_id, cache)
+    fn profile_session(&self, session_id: &str) -> ReadResult<SessionProfile> {
+        self.inner.profile_session(session_id)
     }
 
     fn extract_user_messages(&self, session_id: &str) -> ReadResult<Vec<String>> {
@@ -83,13 +83,13 @@ impl RolloutAdapter for StampAndLocationAdapter {
         self.inner.resolve_canonical_id(session_id)
     }
 
-    fn shadow_index_root(&self) -> PathBuf {
-        self.inner.shadow_index_root()
+    fn cache_root(&self) -> PathBuf {
+        self.inner.cache_root()
     }
 
     fn payload_stamp(&self, session_id: &str) -> Option<i64> {
         match session_id {
-            "mock" | "test" => Some(FIRST_MSG_EPOCH_SECS),
+            "mock" | "test" => Some(FIRST_MSG_EPOCH_MILLIS),
             _ => None,
         }
     }
@@ -205,7 +205,7 @@ fn payload_stamp_unknown_session_is_absent() {
 #[test]
 fn payload_stamp_known_vs_unknown() {
     let adapter = StampAndLocationAdapter::new(test_data_path());
-    assert_eq!(adapter.payload_stamp("test"), Some(FIRST_MSG_EPOCH_SECS));
+    assert_eq!(adapter.payload_stamp("test"), Some(FIRST_MSG_EPOCH_MILLIS));
     assert_eq!(adapter.payload_stamp("nope"), None);
 }
 
@@ -240,10 +240,12 @@ fn resolve_location_resolves_known_and_errors_unknown() {
 /// `record_stream` keys are stable: the same input always yields the same
 /// records, with `record_key` = the index string and `seq` dense from 0. The
 /// default derives one record per normalized message, kind mirroring role,
-/// and parses ISO8601 timestamps to epoch seconds.
+/// and parses ISO8601 timestamps to epoch seconds. Exercised on the wrapper
+/// (which keeps the default); the mock harness specializes the key to the
+/// JSONL line number — see tests/read_pipeline.rs.
 #[test]
 fn record_stream_record_keys_are_stable() {
-    let adapter = MockAdapter::new(test_data_path());
+    let adapter = StampAndLocationAdapter::new(test_data_path());
     let messages = adapter.read_session("test").unwrap();
 
     let first = adapter.record_stream("test").unwrap();
@@ -265,26 +267,28 @@ fn record_stream_record_keys_are_stable() {
         );
     }
 
-    assert_eq!(first[0].ts, Some(FIRST_MSG_EPOCH_SECS));
+    // RecordRef.ts is the message timestamp in SECONDS (a different clock
+    // from the law-2 payload stamp, which is millis).
+    assert_eq!(first[0].ts, Some(1_789_034_400));
 }
 
-/// `intermediate_root` mirrors the `shadow_index_root` pattern: a sibling of
-/// the store root's parent — same parent directory as the shadow root, a
-/// distinct name, never the payload itself.
+/// `intermediate_root` mirrors the `cache_root` pattern: a sibling of the
+/// store root's parent — same parent directory as the cache root, a distinct
+/// name, never the payload itself.
 #[test]
 fn intermediate_root_sibling_placement() {
     let adapter = MockAdapter::new(test_data_path());
-    let shadow = adapter.shadow_index_root();
+    let cache = adapter.cache_root();
     let intermediate = adapter.intermediate_root();
 
     assert_ne!(
-        intermediate, shadow,
-        "distinct from the tantivy shadow root"
+        intermediate, cache,
+        "distinct from the disposable cache root"
     );
     assert_eq!(
         intermediate.parent(),
-        shadow.parent(),
-        "siblings under the same parent (mirrors shadow_index_root)"
+        cache.parent(),
+        "siblings under the same parent (mirrors cache_root)"
     );
     assert_eq!(
         intermediate.file_name().and_then(|s| s.to_str()),

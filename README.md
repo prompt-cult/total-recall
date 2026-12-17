@@ -13,6 +13,70 @@ OpenCode, Codex, and Pi.
 - Optional LLM-backed summaries. Core log-mining tools need no API key.
 - Bounded responses with overflow files for large results.
 
+## Three read modes
+
+Choose the mode by fidelity, not convenience:
+
+| Mode | MCP tools / CLI | Fidelity and use |
+|---|---|---|
+| In the now | `he_said_she_said_they_did` / `he-said-she-said-they-did`, with `extract_messages` or `extract_by_type` | **Lossless.** Read the current conversation: user text, assistant text, actions, and compaction boundaries. Use extraction for verbatim records. No LLM. |
+| Retrospective | `search` / `search`, then extraction | **Lossless.** Find where something was said across sessions, then read the source record. Ranking selects records; it does not rewrite them. No LLM. |
+| Context booting | `summarise_from`, `prior_period_summary`, `chat` / `summarise-from`, `prior-period-summary`, `chat` | **Lossy.** Optional LLM summaries compress history for orientation and can omit detail. Use a lossless tool when exact wording, evidence, or completeness matters. |
+
+Start with the two lossless modes by default. The summary-LLM tools are
+opt-in: the default build has no LLM vendor, and an MCP server exposes those
+tools only when its compiled-in provider's key is configured. See
+[Configuration](https://prompt-cult.github.io/total-recall/configuration.html#optional-llm-summaries)
+for keys, providers, and privacy details.
+
+### Cost and selection: report versus retrospective search
+
+`he_said_she_said_they_did` is the **whole-session, per-call read**. It rereads
+the selected session from the source on every call: mmap plus full JSONL parse
+for legacy Vibe/Codex/Pi, indexed SQLite rows plus JSON parsing and
+normalisation for OpenCode, or all chunk files plus parsing/replay for unified
+Vibe. It then computes compaction markers and summary-cache status. Its output
+cap bounds the response, not the upstream work. The profile cache is separate
+and is never consulted by this report; existing summary blocks do not replace
+the source read.
+
+Use the report for a full, ordered account of one session: what participants
+said, what actions occurred, and where compaction boundaries fall. Prefer
+extraction when only exact records are needed.
+
+`search` reads the selected sessions through the per-harness columnar read
+pipeline: the live session map selects the scope, a clock check reuses the
+session's parquet intermediate when it is fresh and rebuilds it whole when it
+is not, and the query tokens are then matched against the store's message
+content and thinking. There is no separate index to build, refresh, or go
+stale. It returns at most 10 hits per session, with a 200-character matched
+fragment; a session that cannot be read is named in `unreadable`, never
+silently skipped.
+
+Choose the report for breadth within one known session. Choose `search` for
+targeted retrieval across session history, then extract the source record for
+exact evidence.
+
+## Overflow protection
+
+Every tool's output is TEXT (laws 4-5), bounded by `max_bytes` (default 16384
+for report tools, 8 MiB for extraction; hard ceiling 8 MiB / 8,388,608 bytes).
+An overflowing response is the text cut at a line boundary followed by an
+`--- [EOF-TRUNCATED] ---` marker that names the complete stream with a
+`file://` pointer (a private mode-600 `.txt` file under
+`$TMPDIR/total-recall/`, pruned after 24 hours by later capped calls) plus
+`next_offset`, the first full-report line not returned — publication is
+fail-closed, a write failure is an error (#148). Windowed outputs state
+`records start..end of total` and `next_offset` in their header; page with
+`offset = next_offset` (#149/#140). `max_record_bytes` clips individual
+records (`0` keeps them exact) and every clip carries its
+`sid://<session>?record=<key>` pointer to the full record (law 3).
+Never pipe output through `head`, `tail`, or a filter to shrink it: that can
+discard the marker and hide overflow. Extract from the overflow file with `jq`,
+`rg`, or MCP `line_histogram` instead. The
+[tool reference](https://prompt-cult.github.io/total-recall/tools.html#output-and-overflow)
+has the complete contract.
+
 ## Install
 
 ## Read pipeline and pointers
@@ -39,8 +103,7 @@ mise use github:prompt-cult/total-recall
 total-recall --help
 total-recall --harness vibe list
 total-recall --harness opencode --session <id> extract-by-type --type user --full
-total-recall --harness codex index --hours 24
-total-recall --harness pi do-android-dream-of-electric-sheep --query 'error handling'
+total-recall --harness pi search --query 'error handling'
 ```
 
 `--harness` is required for store-backed commands. `mistral-vibe` is an alias
@@ -74,10 +137,36 @@ should read. See [MCP setup](https://prompt-cult.github.io/total-recall/mcp-setu
 
 查询你的编码代理已经存储的会话历史。`total-recall` 既可以作为 MCP 服务器运行，也可以作为 CLI 运行，并在 Mistral Vibe、OpenCode、Codex 和 Pi 之上暴露同一套功能。
 
-- 对会话历史进行列举（list）、剖析（profile）、提取（extract）、索引（index）与搜索（search）。
-- 只读访问 harness 存储；索引与缓存是可丢弃的，且分开存放。
+- 对会话历史进行列举（list）、剖析（profile）、提取（extract）与搜索（search）。
+- 只读访问 harness 存储；中间产物与缓存是可丢弃的，且分开存放。
 - 可选的 LLM 支持的摘要。核心日志挖掘工具无需 API 密钥。
 - 大结果采用有界响应，并附溢出文件。
+
+### 三种读取模式
+
+按所需保真度选择模式，而不是图方便：
+
+| 模式 | MCP 工具 / CLI | 保真度与用途 |
+|---|---|---|
+| 当下读取 | `he_said_she_said_they_did` / `he-said-she-said-they-did`，以及 `extract_messages` 或 `extract_by_type` | **无损。** 读取当前对话：用户文本、助手文本、动作和压缩边界。逐字记录请用提取工具。不调用 LLM。 |
+| 回溯检索 | `search` / `search`，然后提取 | **无损。** 跨会话历史定位某段话，再读取源记录。排序只选择记录，不改写内容。不调用 LLM。 |
+| 上下文启动 | `summarise_from`、`prior_period_summary`、`chat` / `summarise-from`、`prior-period-summary`、`chat` | **有损。** 可选的 LLM 摘要压缩历史以帮助定位，可能遗漏细节。需要准确措辞、证据或完整性时，请使用无损工具。 |
+
+默认从两种无损模式开始。摘要 LLM 工具需要显式选择启用：默认构建不含 LLM 提供商，MCP 服务器只有在其编译内置提供商的密钥已配置时才会暴露这些工具。密钥、提供商和隐私详情参见[配置](https://prompt-cult.github.io/total-recall/configuration-CN.html#可选-llm-摘要)。
+
+### 成本与选择：报告 versus 回溯搜索
+
+`he_said_she_said_they_did` 是**每次调用读取整个会话**。它每次从源存储重新读取所选会话：旧版 Vibe、Codex 和 Pi 使用 mmap 并完整解析 JSONL；OpenCode 通过带索引的 SQLite 查询读取行，再解析 JSON 并规范化；统一存储的 Vibe 读取所有 chunk 文件并解析、回放。随后计算压缩标记和摘要缓存状态。输出上限只限制响应，不会减少上游工作；已有摘要块不能替代源读取。
+
+需要完整、有序地了解一个会话的参与者发言、动作和压缩边界时，使用该报告。只需要精确记录时，优先用提取工具。
+
+`search` 通过每个 harness 的列式读取管道搜索所选会话：实时会话映射确定范围，时钟检查在会话的 parquet 中间产物新鲜时复用它、过期时整体重建，然后将查询词与存储中的消息内容和思考比对。没有需要构建、刷新或过期的独立索引。每个会话最多返回 10 个命中，并带 200 字符的匹配片段；无法读取的会话会在 `unreadable` 中指名，绝不会被静默跳过。
+
+需要全面了解一个已知会话时，选择报告；需要在会话历史中定向检索时，选择 `search`，然后提取源记录作为精确证据。
+
+### 溢出保护
+
+每个工具的输出都是文本（法规 4-5），由 `max_bytes` 限制（报告工具默认 16384，提取默认 8 MiB；硬上限 8 MiB / 8,388,608 字节）。溢出的响应是按行边界切割的文本，后跟 `--- [EOF-TRUNCATED] ---` 标记：带 `file://` 指针指向 `$TMPDIR/total-recall/` 下私有的 mode-600 `.txt` 完整文件（24 小时后由后续受限调用清理），并带 `next_offset`（未返回的首个完整报告行号）——发布是失败关闭的，写失败即报错（#148）。带窗口的输出在头部写明 `records start..end of total` 与 `next_offset`；用 `offset = next_offset` 分页（#149/#140）。`max_record_bytes` 钳制单条记录（`0` 保持原样），每个剪辑都携带指向完整记录的 `sid://<会话>?record=<键>` 指针（法规 3）。绝不要用 `head`、`tail` 或过滤器缩小输出：那可能丢弃标记并隐藏溢出。应改用 `rg` 或 MCP `line_histogram` 读溢出文件。完整约定参见[工具参考](https://prompt-cult.github.io/total-recall/tools-CN.html#输出与溢出)。
 
 ### 安装
 
@@ -95,8 +184,7 @@ mise use github:prompt-cult/total-recall
 total-recall --help
 total-recall --harness vibe list
 total-recall --harness opencode --session <id> extract-by-type --type user --full
-total-recall --harness codex index --hours 24
-total-recall --harness pi do-android-dream-of-electric-sheep --query 'error handling'
+total-recall --harness pi search --query 'error handling'
 ```
 
 面向存储的命令必须提供 `--harness`。`mistral-vibe` 是 `vibe` 的别名。存储根目录按内置默认、harness 的非空环境覆盖、再全局 `--root <PATH>`（优先级最高）的顺序解析。例如：

@@ -540,7 +540,7 @@ fn spawn_mcp() -> (Mcp, common::scratch::ScratchRoot) {
         .args(["--harness", "opencode", "mcp"])
         .current_dir(&cwd)
         .env("TOTAL_RECALL_OPENCODE_ROOT", dir.join("fixture.db"))
-        .env_remove("INCEPTION_API_KEY")
+        .env_remove("GROQ_API_KEY")
         .env_remove("MISTRAL_API_KEY")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -572,14 +572,11 @@ fn reap(mcp: &mut Mcp) {
     let _ = std::fs::remove_dir_all(&mcp.cwd);
 }
 
-/// The record stream, parsed: the response is a bare compact JSON array —
-/// never torn — whose element 0 is the `type=meta` record and every later
-/// element a `type=todo_edit` record carrying `ts`, `action` and `todo`.
-/// Returns (meta, data records).
-fn parsed_stream(text: &str) -> (Value, Vec<Value>) {
-    let root: Value = serde_json::from_str(text).expect("bare compact JSON array");
-    let items: Vec<Value> = root.as_array().expect("bare compact JSON array").clone();
-    (items[0].clone(), items[1..].to_vec())
+/// The slice-4 TEXT stream, parsed: a `# …` header plus one
+/// `--- #N type=todo ts=… ---` block per todo edit; the block body is the
+/// edit JSON.
+fn parsed_stream(text: &str) -> (String, Vec<common::text::Block>) {
+    (common::text::header(text), common::text::blocks(text))
 }
 
 /// todo_history MCP tool + CLI subcommand are retired into
@@ -593,20 +590,17 @@ fn extract_by_type_todo_serves_the_edits() {
         serde_json::json!({"session_id": "ses_todo", "types": ["todo"]}),
     );
     assert!(!is_error, "no error on the folded type: {text}");
-    let (meta, records) = parsed_stream(&text);
-    assert_eq!(meta["tool"].as_str(), Some("extract_by_type"), "{meta}");
+    let (header, records) = parsed_stream(&text);
+    assert!(header.contains("extract_by_type"), "{header}");
     assert!(
-        meta["notes"]
-            .as_array()
-            .map(|a| a.is_empty())
-            .unwrap_or(false),
-        "opencode serves todos: {meta}"
+        !header.contains("note: type 'todo' unavailable"),
+        "opencode serves todos: {header}"
     );
-    assert!(!records.is_empty(), "todo entries present: {records:?}");
+    assert!(!records.is_empty(), "todo entries present: {text}");
     for record in &records {
-        assert_eq!(record["type"].as_str(), Some("entry"), "{record}");
-        assert_eq!(record["entry_type"].as_str(), Some("todo"), "{record}");
-        assert!(record["record"]["action"].is_string(), "{record}");
+        assert_eq!(record.kind, "type=todo", "{record:?}");
+        let body: Value = serde_json::from_str(record.body.trim()).unwrap();
+        assert!(body["action"].is_string(), "{body}");
     }
     reap(&mut mcp);
 }

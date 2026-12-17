@@ -162,6 +162,12 @@ pub struct RolloutEntry {
     pub entry_type: String,
     pub timestamp: Option<String>,
     pub record: serde_json::Value,
+    /// The source message's ordinal in the session's record stream, when the
+    /// entry derives from one message — what a clipped entry's `sid://`
+    /// `record=` pointer names. `None` for folded derived kinds (todo /
+    /// questions / model_change diffs), which carry no single source record.
+    #[serde(skip)]
+    pub msg_index: Option<usize>,
 }
 
 /// Remove internal normalized-message fields from a public record. Non-empty
@@ -193,7 +199,7 @@ pub fn entries_from_messages<'a>(
     let mut pending_summaries: Vec<String> = Vec::new();
     let mut pending_details: Vec<ToolCallDetail> = Vec::new();
     let mut next_tool_call = 0usize;
-    for m in messages {
+    for (mi, m) in messages.into_iter().enumerate() {
         if m.role == "assistant"
             && (!m.tool_calls_summary.is_empty() || !m.tool_call_details.is_empty())
         {
@@ -226,6 +232,7 @@ pub fn entries_from_messages<'a>(
             entry_type,
             timestamp: m.timestamp.clone(),
             record: public_entry_record(&record),
+            msg_index: Some(mi),
         });
         if let Some(t) = &m.thinking
             && !t.is_empty()
@@ -235,6 +242,7 @@ pub fn entries_from_messages<'a>(
                 entry_type: "thinking".to_string(),
                 timestamp: m.timestamp.clone(),
                 record: serde_json::json!({ "role": m.role, "thinking": t, "timestamp": m.timestamp }),
+                msg_index: Some(mi),
             });
         }
     }
@@ -934,10 +942,12 @@ pub trait RolloutAdapter: Send + Sync {
             .collect()
     }
 
-    /// Profile a session: file size, line count, role counts, interesting events
-    fn profile_session(&self, session_id: &str) -> ReadResult<SessionProfile> {
-        self.profile_session_opts(session_id, false)
-    }
+    /// Profile a session: file size, line count, role counts, interesting
+    /// events. Computed fresh on every call — the on-disk profile cache and
+    /// its staleness heuristic are gone; freshness is the law-2 clock check on
+    /// the columnar intermediate ([`RolloutAdapter::payload_stamp`] +
+    /// [`crate::read_pipeline::ColumnarStore::is_valid`]).
+    fn profile_session(&self, session_id: &str) -> ReadResult<SessionProfile>;
 
     /// Most recent session id. Default scans the full session list; adapters
     /// with a cheap store-side index override this.
@@ -973,26 +983,6 @@ pub trait RolloutAdapter: Send + Sync {
             self.name()
         ))
     }
-
-    /// Resolve a session selector for direct indexing. The default preserves
-    /// canonical-listing resolution; adapters with a cheap store-side match may
-    /// override it so indexing one session never needs a full payload listing.
-    fn resolve_index_session_id(&self, session_id: &str) -> Option<String> {
-        self.resolve_canonical_id(session_id)
-    }
-
-    /// `profile_session` with the opt-in on-disk profile cache. `cache = true`
-    /// serves the profile from `<shadow_root>/tr_<session-id>_meta.json` when
-    /// it is fresh (staleness checked against this adapter's cheap
-    /// time-updated source, 15 s tolerance); otherwise the profile is computed
-    /// as today and the cache is rewritten. Errors when the session cannot be
-    /// resolved or its payload cannot be read — never an all-zero profile.
-    ///
-    /// DEPRECATED (doc-level): the profile-cache staleness heuristic (15 s
-    /// tolerance against a cheap source stamp) is superseded by
-    /// [`RolloutAdapter::payload_stamp`] + a clock check, which give one
-    /// uniform per-session stamp across harnesses.
-    fn profile_session_opts(&self, session_id: &str, cache: bool) -> ReadResult<SessionProfile>;
 
     /// Extract only user messages (verbatim)
     fn extract_user_messages(&self, session_id: &str) -> ReadResult<Vec<String>>;
@@ -1086,9 +1076,9 @@ pub trait RolloutAdapter: Send + Sync {
             .collect()
     }
 
-    /// Law 2 — the clock check: the per-session last-touched stamp, seconds
-    /// since Unix epoch, for validating intermediates against time. Unknown
-    /// ⇒ treated as absent (`None`).
+    /// Law 2 — the clock check: the per-session last-touched stamp,
+    /// MILLISECONDS since Unix epoch (sub-second resolution, so a same-second
+    /// edit still invalidates — #142). Unknown ⇒ treated as absent (`None`).
     fn payload_stamp(&self, _session_id: &str) -> Option<i64> {
         None
     }
@@ -1132,33 +1122,14 @@ pub trait RolloutAdapter: Send + Sync {
     /// Root directory for co-located columnar/intermediate caches (laws 6/7):
     /// a sibling of the rollout store, never inside it.
     ///
-    /// Default: anchors on [`RolloutAdapter::shadow_index_root`], which every
-    /// adapter implements — the shadow root sits beside the store root, so the
-    /// shadow root's parent holds this root as a sibling of the store root.
+    /// Default: anchors on [`RolloutAdapter::cache_root`], which every
+    /// adapter implements — the cache root sits beside the store root, so the
+    /// cache root's parent holds this root as a sibling of the store root.
     fn intermediate_root(&self) -> PathBuf {
-        self.shadow_index_root()
+        self.cache_root()
             .parent()
             .unwrap_or_else(|| std::path::Path::new("."))
             .join(".tr_intermediates")
-    }
-
-    /// Materialize the harness-local columnar read-through artifact. The
-    /// source clock and record stream are obtained from this live adapter on
-    /// every call; no listing or profile cache participates in validity.
-    fn materialize_intermediate(&self, session_id: &str) -> ReadResult<PathBuf> {
-        let records = self.record_stream(session_id)?;
-        let rows = records
-            .iter()
-            .map(|record| crate::read_pipeline::MaterializedRecord {
-                record_key: record.record_key.clone(),
-                role: record.role.clone(),
-                timestamp: record.ts,
-            })
-            .collect::<Vec<_>>();
-        let source_max = self.payload_stamp(session_id).unwrap_or_default().max(0) as u64;
-        crate::read_pipeline::ColumnarStore::new(self.intermediate_root(), self.name())
-            .materialize(session_id, source_max, &rows)
-            .map_err(|err| format!("materialize {session_id}: {err:#}"))
     }
 
     /// Every `todowrite` flush of a session, in order, for `todo_history`:
@@ -1180,14 +1151,14 @@ pub trait RolloutAdapter: Send + Sync {
         Ok(todo_writes_from_messages(&messages))
     }
 
-    /// Root directory for the disposable per-session full-text shadow index
-    /// (`<root>/<session_id>/`). Sibling of the rollout store, never inside it.
+    /// Root directory for the disposable per-session caches the tool keeps
+    /// beside the store (today: the summary range ledger and its part files).
+    /// Sibling of the rollout store, never inside it, never committed.
     ///
-    /// DEPRECATED (doc-level): the tantivy search-pass auto-reindex and the
-    /// summary range ledger's independent freshness regime are superseded by
-    /// [`RolloutAdapter::payload_stamp`] + a clock check — one stamp per
-    /// session, valid or stale, everywhere.
-    fn shadow_index_root(&self) -> PathBuf;
+    /// The per-session full-text shadow index is gone: search reads through
+    /// the columnar intermediate ([`RolloutAdapter::intermediate_root`]) and
+    /// freshness is the law-2 clock check against [`RolloutAdapter::payload_stamp`].
+    fn cache_root(&self) -> PathBuf;
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -1209,10 +1180,6 @@ pub struct SessionSummary {
     pub directory: Option<String>,
     pub parent_session_id: Option<String>,
     pub child_sessions: Vec<String>,
-    /// DEPRECATED (doc-level): computed from cache state at render time;
-    /// superseded by [`RolloutAdapter::session_map`] (live, lean, uncapped).
-    /// Kept until listing callers move; do not add new readers.
-    pub has_tantivy_index: bool,
     /// Other directory/session names that resolve to the same underlying
     /// rollout payload as this canonical entry (e.g. a resumed session that
     /// kept its content but got a new directory name). Empty when the entry
@@ -1326,11 +1293,19 @@ fn map_entry_from_summary(summary: SessionSummary) -> MapEntry {
     }
 }
 
-/// A [`std::time::SystemTime`] as seconds since Unix epoch.
+/// A [`std::time::SystemTime`] as seconds since Unix epoch (display fields).
 fn system_time_secs(t: std::time::SystemTime) -> Option<i64> {
     t.duration_since(std::time::SystemTime::UNIX_EPOCH)
         .ok()
         .map(|d| d.as_secs() as i64)
+}
+
+/// A [`std::time::SystemTime`] as MILLISECONDS since Unix epoch — the law-2
+/// clock resolution (#142: same-second edits must still invalidate).
+fn system_time_millis(t: std::time::SystemTime) -> Option<i64> {
+    t.duration_since(std::time::SystemTime::UNIX_EPOCH)
+        .ok()
+        .map(|d| d.as_millis() as i64)
 }
 
 /// Seconds since Unix epoch for a timestamp string: a bare integer-seconds
@@ -1471,16 +1446,6 @@ pub struct ListingRow {
     /// session has none — an empty array says that already.
     #[serde(skip_serializing_if = "is_zero_count")]
     pub child_session_count: usize,
-    pub has_tantivy_index: bool,
-    /// DEPRECATED (doc-level): the summary-cache marker, computed from cache
-    /// state at render time; superseded by [`RolloutAdapter::session_map`]
-    /// (live, lean, uncapped). Kept until listing callers move; do not add
-    /// new readers.
-    /// What the session's summary cache covers through, set by the render
-    /// layer (never by the adapters): the last block's `to_id`/`to_ts`. Absent
-    /// when nothing is cached — a lean row carries no weight.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub summary_cache: Option<crate::summary_cache::CacheThrough>,
     /// The alias names, at most [`IDS_PER_LISTING_ROW`] of them.
     pub aliases: Vec<String>,
     /// How many alias names the row's session actually has. Absent when the
@@ -1539,8 +1504,6 @@ impl ListingRow {
             parent_session_id: summary.parent_session_id.clone(),
             child_sessions,
             child_session_count,
-            has_tantivy_index: summary.has_tantivy_index,
-            summary_cache: None,
             aliases,
             alias_count,
             read_error: summary.read_error.clone(),
@@ -1624,10 +1587,6 @@ pub struct SessionProfile {
     /// backfill source.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<ModelIdentity>,
-    /// DEPRECATED (doc-level): computed from cache state at render time;
-    /// superseded by [`RolloutAdapter::session_map`] (live, lean, uncapped).
-    /// Kept until callers move; do not add new readers.
-    pub has_tantivy_index: bool,
     pub interesting_events: Vec<InterestingEvent>,
 }
 
@@ -1767,10 +1726,12 @@ pub fn summarize_tool_call(name: &str, args_str: &str) -> String {
         "edit" => {
             let fp = args
                 .get("file_path")
+                .or_else(|| args.get("path"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("?");
             let old_len = args
                 .get("old_string")
+                .or_else(|| args.get("oldString"))
                 .and_then(|v| v.as_str())
                 .map(|s| s.len())
                 .unwrap_or(0);
@@ -1833,8 +1794,16 @@ pub fn messages_to_text(messages: &[RolloutMessage]) -> String {
 /// [`messages_to_text`] exactly; a message that contributes no lines
 /// contributes no block, and so no extra separator.
 pub fn message_to_text(msg: &RolloutMessage) -> Option<String> {
+    message_to_text_with_clip(msg).map(|(text, _)| text)
+}
+
+/// [`message_to_text`] plus whether the message's content was clipped by the
+/// size rule — the fact the honest prompt accounting reports, so a prompt's
+/// true size is never mistaken for the raw slice's.
+pub fn message_to_text_with_clip(msg: &RolloutMessage) -> Option<(String, bool)> {
     let mut lines = Vec::new();
     let role = msg.role.to_uppercase();
+    let mut clipped = false;
 
     for tc_summary in &msg.tool_calls_summary {
         lines.push(format!("  {} -> {}", role, redact_secrets(tc_summary)));
@@ -1847,6 +1816,7 @@ pub fn message_to_text(msg: &RolloutMessage) -> Option<String> {
             lines.push(format!("  TOOL RESULT: {}", truncated));
             if content.len() > 500 {
                 lines.push("  ... (truncated)".to_string());
+                clipped = true;
             }
         } else {
             let truncated = truncate_chars(&content, 1500);
@@ -1854,6 +1824,7 @@ pub fn message_to_text(msg: &RolloutMessage) -> Option<String> {
             lines.push(truncated.to_string());
             if content.len() > 1500 {
                 lines.push("... (truncated)".to_string());
+                clipped = true;
             }
         }
         lines.push(String::new());
@@ -1862,7 +1833,7 @@ pub fn message_to_text(msg: &RolloutMessage) -> Option<String> {
     if lines.is_empty() {
         None
     } else {
-        Some(lines.join("\n"))
+        Some((lines.join("\n"), clipped))
     }
 }
 
@@ -2024,6 +1995,7 @@ pub fn derived_entries(
                             entry_type: "todo".to_string(),
                             timestamp: Some(ts),
                             record: serde_json::to_value(&e).unwrap_or_default(),
+                            msg_index: None,
                         }
                     })
                     .collect()
@@ -2056,6 +2028,7 @@ pub fn derived_entries(
                                 "message": i + 1,
                                 "ts": ts.unwrap_or_default(),
                             }),
+                            msg_index: Some(i),
                         }
                     })
                     .collect()
@@ -2075,6 +2048,7 @@ pub fn derived_entries(
                         entry_type: "questions".to_string(),
                         timestamp: p.timestamp.clone(),
                         record: serde_json::to_value(&p).unwrap_or_default(),
+                        msg_index: None,
                     })
                     .collect()
             }
@@ -2096,6 +2070,7 @@ pub fn derived_entries(
                             "model": change.model,
                             "previous": change.previous,
                         }),
+                        msg_index: None,
                     })
                     .collect()
             }

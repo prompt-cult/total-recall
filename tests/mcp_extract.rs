@@ -47,7 +47,7 @@ fn spawn_mcp(
         .args(["--harness", "vibe", "mcp"])
         .current_dir(&cwd)
         .env("TOTAL_RECALL_VIBE_ROOT", root)
-        .env_remove("INCEPTION_API_KEY")
+        .env_remove("GROQ_API_KEY")
         .env_remove("MISTRAL_API_KEY")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -156,30 +156,31 @@ fn extract_messages_is_bounded_with_truncation_notice() {
         "payload under ceiling, got {}",
         text.len()
     );
-    let array: serde_json::Value =
-        serde_json::from_str(&text).expect("the response is a bare record array");
-    let records = array.as_array().expect("an array");
-    let meta = &records[0];
-    assert_eq!(meta["type"], "meta", "record 0 is the meta: {meta}");
-    assert_eq!(meta["tool"], "extract_messages", "{meta}");
-    let bounds = meta
-        .get("bounds")
-        .expect("the meta carries the paging inputs");
+    // Law 5: text header states the paging contract (#149): the default
+    // window is the most recent 100 of 3000, stated explicitly.
+    let header = common::text::header(&text);
+    assert!(header.contains("extract_messages"), "{header}");
+    let (start, end, total, next) = common::text::paging(&header).expect("paging line");
     assert_eq!(
-        bounds.get("total_records").and_then(|n| n.as_u64()),
-        Some(3000),
-        "the meta states the session's record count: {bounds}"
+        total, 3000,
+        "the header states the session's record count: {header}"
     );
     assert_eq!(
-        bounds.get("limit").and_then(|n| n.as_u64()),
-        Some(100),
-        "default limit 100"
+        (start, end),
+        (2900, 3000),
+        "default limit-100 tail window: {header}"
     );
-    assert!(bounds.get("clamped_record_indices").is_some(), "{bounds}");
-    let messages = &records[1..];
-    assert_eq!(messages.len(), 100, "the default window is 100 records");
-    for record in messages {
-        assert_eq!(record["type"], "message", "{record}");
+    assert!(
+        next.contains("none"),
+        "the tail window is fully covered: {header}"
+    );
+    let blocks = common::text::blocks(&text);
+    assert_eq!(blocks.len(), 100, "the default window is 100 blocks");
+    for b in &blocks {
+        assert!(
+            b.kind.starts_with('[') && b.kind.ends_with(']'),
+            "each block is a [ROLE]: {b:?}"
+        );
     }
     reap_mcp(&mut child, &cwd);
 }
@@ -202,13 +203,17 @@ fn extract_messages_next_offset_pages_through_session() {
             "session_id": "51a9645a", "full": true, "offset": 0, "limit": 100
         }),
     );
-    let a1: serde_json::Value = serde_json::from_str(&result_text(&p1)).unwrap();
-    let records1 = a1.as_array().unwrap();
-    assert_eq!(records1[0]["bounds"]["offset"], 0, "{records1:?}");
-    assert_eq!(records1[0]["bounds"]["total_records"], 250, "{records1:?}");
-    assert_eq!(records1.len() - 1, 100, "the page returns limit records");
-    let next = records1.len() - 1;
-    assert_eq!(next, 100);
+    let t1 = result_text(&p1);
+    let h1 = common::text::header(&t1);
+    let (s1, e1, tot1, next1) = common::text::paging(&h1).expect("paging line: {h1}");
+    assert_eq!((s1, e1, tot1), (0, 100, 250), "{h1}");
+    assert_eq!(
+        next1, "100",
+        "the header's next_offset is the continuation: {h1}"
+    );
+    let blocks1 = common::text::blocks(&t1);
+    assert_eq!(blocks1.len(), 100, "the page returns limit blocks");
+    let next = 100usize;
 
     // Page 2: follow the derived offset.
     let p2 = call_tool(
@@ -220,15 +225,15 @@ fn extract_messages_next_offset_pages_through_session() {
             "session_id": "51a9645a", "full": true, "offset": next, "limit": 100
         }),
     );
-    let a2: serde_json::Value = serde_json::from_str(&result_text(&p2)).unwrap();
-    let records2 = a2.as_array().unwrap();
-    assert_eq!(records2[0]["bounds"]["offset"].as_u64(), Some(100));
+    let t2 = result_text(&p2);
+    let h2 = common::text::header(&t2);
+    let (s2, e2, _tot2, _next2) = common::text::paging(&h2).expect("paging line: {h2}");
+    assert_eq!((s2, e2), (100, 200), "page 2 follows next_offset: {h2}");
+    let blocks2 = common::text::blocks(&t2);
 
     // Distinct pages, no overlap
-    let m1: std::collections::HashSet<String> =
-        records1[1..].iter().map(|m| m.to_string()).collect();
-    let m2: std::collections::HashSet<String> =
-        records2[1..].iter().map(|m| m.to_string()).collect();
+    let m1: std::collections::HashSet<String> = blocks1.iter().map(|b| b.body.clone()).collect();
+    let m2: std::collections::HashSet<String> = blocks2.iter().map(|b| b.body.clone()).collect();
     assert!(m1.is_disjoint(&m2), "pages must not overlap");
     reap_mcp(&mut child, &cwd);
 }
@@ -251,25 +256,17 @@ fn extract_user_messages_is_bounded() {
     );
     let text = result_text(&resp);
     assert!(text.len() <= 8 * 1024 * 1024, "user_messages under ceiling");
-    let array: serde_json::Value = serde_json::from_str(&text).unwrap();
-    let records = array.as_array().unwrap();
+    let header = common::text::header(&text);
+    assert!(header.contains("extract_user_messages"), "{header}");
+    let (_s, _e, total, _n) = common::text::paging(&header).expect("paging line: {header}");
     assert_eq!(
-        records[0]["tool"].as_str(),
-        Some("extract_user_messages"),
-        "the meta names the tool: {records:?}"
+        total, 2000,
+        "every fixture record is a user record: {header}"
     );
-    assert_eq!(
-        records[0]["bounds"]["total_records"].as_u64(),
-        Some(2000),
-        "every fixture record is a user record: {records:?}"
-    );
-    for record in &records[1..] {
-        assert_eq!(record["type"], "message", "{record}");
-        assert_eq!(record["role"], "user", "user messages only: {record}");
-        assert_eq!(
-            record["injected"], false,
-            "injected records are skipped: {record}"
-        );
+    let blocks = common::text::blocks(&text);
+    assert_eq!(blocks.len(), 100, "the default window is 100 blocks");
+    for b in &blocks {
+        assert_eq!(b.kind, "[USER]", "user messages only: {b:?}");
     }
     reap_mcp(&mut child, &cwd);
 }
@@ -320,52 +317,31 @@ fn extract_messages_small_max_bytes_drives_byte_cap() {
         "not a tool error: {resp}"
     );
     let text = result_text(&resp);
-    assert!(
-        text.contains("--- [EOF-TRUNCATED] ---"),
-        "the byte cap overflows into the marker: {text}"
-    );
-    let head = text
-        .split("--- [EOF-TRUNCATED] ---")
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_string();
+    let (head, tool, _rb, _tb, _tl, path, next) = common::text::marker(&text)
+        .expect("the byte cap overflows into the marker with its pointer");
+    assert_eq!(tool, "extract_messages");
     assert!(
         head.len() <= 50000,
-        "the array prefix respects max_bytes, got {}",
+        "the text prefix respects max_bytes, got {}",
         head.len()
     );
-    let array: serde_json::Value =
-        serde_json::from_str(&head).expect("the prefix parses — never torn");
-    let records = array.as_array().unwrap();
-    assert_eq!(records[0]["type"], "meta", "{records:?}");
-    let returned = records.len() - 1;
+    let head_blocks = common::text::blocks(&head);
     assert!(
-        returned < 100,
-        "byte cap cuts inside the window: {returned} records"
+        head_blocks.len() < 100,
+        "the byte cap cuts inside the window: {} blocks",
+        head_blocks.len()
     );
+    assert!(next > 1, "next_offset stated: {next}");
     assert!(
-        text.contains("records_returned: ") && text.contains("records_total: 100"),
-        "the marker states the cut against the window: {text}"
+        std::path::Path::new(&path).is_file(),
+        "the file:// pointer resolves: {path}"
     );
-    let path = text
-        .lines()
-        .find(|l| l.starts_with("full_report: "))
-        .unwrap()
-        .trim_start_matches("full_report: ")
-        .trim()
-        .to_string();
     let written = std::fs::read_to_string(&path).unwrap();
-    let file_lines = written.lines().count();
     assert_eq!(
-        file_lines, 101,
-        "the file carries the meta plus every record in the window"
+        common::text::blocks(&written).len(),
+        100,
+        "the file carries every block in the window"
     );
-    for line in written.lines() {
-        serde_json::from_str::<serde_json::Value>(line).unwrap_or_else(|e| {
-            panic!("every overflow-file line is one JSON object ({e}): {line}")
-        });
-    }
     reap_mcp(&mut child, &cwd);
 }
 
@@ -385,14 +361,15 @@ fn extract_messages_offset_past_end_is_not_truncated() {
         }),
     );
     let text = result_text(&resp);
-    let array: serde_json::Value = serde_json::from_str(&text).unwrap();
-    let records = array.as_array().unwrap();
+    let header = common::text::header(&text);
+    let (s, e, total, next) = common::text::paging(&header).expect("paging line: {header}");
+    assert_eq!((s, e, total), (50, 50, 50), "an empty window: {header}");
+    assert!(next.contains("none"), "{header}");
     assert_eq!(
-        records.len(),
-        1,
-        "an empty window is the meta record alone: {records:?}"
+        common::text::blocks(&text).len(),
+        0,
+        "no blocks in an empty window"
     );
-    assert_eq!(records[0]["bounds"]["total_records"], 50, "{records:?}");
     assert!(
         !text.contains("EOF-TRUNCATED"),
         "nothing was cut, no marker: {text}"
@@ -424,28 +401,14 @@ fn extract_messages_tiny_max_bytes_overflows_to_the_file() {
         "an overflowing extraction is NOT a tool error anymore: {resp}"
     );
     let text = result_text(&resp);
-    assert!(
-        text.contains("EOF-TRUNCATED") && text.contains("full_report"),
-        "the marker names the overflow file: {text}"
-    );
-    let path = text
-        .lines()
-        .find(|l| l.starts_with("full_report: "))
-        .unwrap()
-        .trim_start_matches("full_report: ")
-        .trim()
-        .to_string();
+    let (_head, tool, _rb, _tb, _tl, path, _next) =
+        common::text::marker(&text).expect("the marker names the overflow file");
+    assert_eq!(tool, "extract_messages");
     let written = std::fs::read_to_string(&path).unwrap();
-    let lines: Vec<&str> = written.lines().collect();
     assert_eq!(
-        lines.len(),
-        11,
-        "the file carries the meta plus all 10 records the response could not"
+        common::text::blocks(&written).len(),
+        10,
+        "the file carries all 10 records the response could not"
     );
-    for line in &lines {
-        serde_json::from_str::<serde_json::Value>(line).unwrap_or_else(|e| {
-            panic!("every overflow-file line is one JSON object ({e}): {line}")
-        });
-    }
     reap_mcp(&mut child, &cwd);
 }

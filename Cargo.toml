@@ -19,7 +19,7 @@ categories = [
 # holds the opencode store-vacuum runbook (docs/opencode-store-vacuum.md) and
 # the mdBook sources for the documentation site (docs/src); `book.toml` is that
 # site's build config; `rollouts/` holds sanitised sample sessions used by the
-# tests. `.tmp/`, `target/` and `.tantivy/` are gitignored and therefore already
+# tests. `.tmp/`, `target/`, `.tr_cache/` and `.tr_intermediates/` are gitignored and therefore already
 # absent, and the `test_borrow*` scratch was removed from the tree.
 exclude = [
     ".github/",
@@ -29,13 +29,15 @@ exclude = [
 ]
 
 [features]
-# LLM vendors are compile-time features. A vendor-free build
-# (`--no-default-features`) keeps every log-mining tool and makes no LLM call;
-# the LLM-backed tools fail with an explicit "not compiled into this build"
-# error instead.
-default = ["mercury", "mistral"]
-# Inception Mercury 3 (`--provider mercury`, the default).
-mercury = ["dep:dotenvy"]
+# Groq is compiled in by default: the released binaries must be able to run
+# the lossy tools, and Groq is the default provider. Every log-mining, help
+# and skill tool stays lossless and makes no LLM call; the key-bearing tools
+# are only advertised when a key is configured. Add `mistral` for the second
+# vendor, or build `--no-default-features` for a vendor-free binary that fails
+# LLM-backed calls with an explicit "not compiled into this build" error.
+default = ["groq"]
+# Groq (`--provider groq`, the default).
+groq = ["dep:dotenvy"]
 # Mistral (`--provider mistral`), an OpenAI-compatible chat completions API.
 mistral = ["dep:dotenvy"]
 
@@ -56,7 +58,6 @@ dotenvy = { version = "0.15", optional = true }
 rmcp = { version = "3.3", features = ["server", "transport-io"] }
 schemars = "0.8"
 rusqlite = { version = "0.32", features = ["bundled", "functions"] }
-tantivy = "0.26.2"
 
 [dev-dependencies]
 criterion = "0.5"

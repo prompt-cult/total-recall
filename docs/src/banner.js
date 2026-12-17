@@ -1,5 +1,8 @@
 (function () {
     "use strict";
+    var scriptUrl = document.currentScript && document.currentScript.src;
+    // mdBook keeps the configured docs/src prefix in the generated script URL.
+    var assetBase = scriptUrl ? new URL("../../", scriptUrl).href : document.baseURI;
     function installBanner() {
         var content = document.querySelector(".content");
         if (!content || document.querySelector(".total-recall-banner")) return;
@@ -7,7 +10,7 @@
         banner.className = "total-recall-banner";
         var image = document.createElement("img");
         image.alt = "";
-        image.src = new URL("assets/icon/icon.svg", document.baseURI).href;
+        image.src = new URL("assets/icon/icon.svg", assetBase).href;
         var wordmark = document.createElement("span");
         wordmark.textContent = "total-recall";
         banner.append(image, wordmark);

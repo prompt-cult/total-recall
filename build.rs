@@ -46,7 +46,14 @@ fn main() {
         let resource = PathBuf::from("windows/installer/total-recall.rc");
         println!("cargo:rerun-if-changed={}", resource.display());
         println!("cargo:rerun-if-changed=windows/installer/total-recall.ico");
-        let _ = embed_resource::compile(resource, embed_resource::NONE);
+        embed_resource::compile(&resource, embed_resource::NONE)
+            .manifest_required()
+            .unwrap_or_else(|error| {
+                panic!(
+                    "failed to compile required Windows resource {}: {error}",
+                    resource.display()
+                )
+            });
     }
 
     let explicit = env::var("TOTAL_RECALL_VERSION").ok();

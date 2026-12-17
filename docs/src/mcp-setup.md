@@ -86,25 +86,32 @@ pi mcp list
 
 ## Optional API key
 
-The examples above need no key. To enable LLM-backed tools, add
-`INCEPTION_API_KEY` to the same server environment. For example, in Vibe:
+The examples above need no key and expose only lossless tools. The default
+build also compiles no LLM vendor; use a provider-enabled release or build with
+`--features groq`, `--features mistral`, or both. Once a provider is
+compiled in, add its key to the same server environment to make the three
+opt-in summary-LLM tools appear in `tools/list`. For a Groq-first build:
 
 ```toml
-env = { HARNESS = "vibe", INCEPTION_API_KEY = "your-key" }
+env = { HARNESS = "vibe", GROQ_API_KEY = "your-key" }
 ```
 
-In OpenCode, add `"INCEPTION_API_KEY": "your-key"` to `environment`; in Codex,
+In OpenCode, add `"GROQ_API_KEY": "your-key"` to `environment`; in Codex,
 add it under `[mcp_servers.total-recall-codex.env]`; in Pi, pass another
-`--env INCEPTION_API_KEY=your-key` before `--`.
+`--env GROQ_API_KEY=your-key` before `--`.
 
-MCP always uses Mercury 3 for LLM calls. `--provider` is a CLI option and is not
-read by the `mcp` subcommand. See
+For a Mistral-only build, set `MISTRAL_API_KEY` instead. The three newly
+visible tools are `summarise_from`, `prior_period_summary`, and
+`chat`. Without a valid key, they stay hidden and direct calls
+are refused before any request. `chat` accepts an MCP
+`provider` field; the other two use the compiled-in default provider. The MCP
+server does not read the CLI's `--provider` flag. See
 [Configuration](configuration.md#optional-llm-summaries) for which tools need a
 key and what data they send.
 
 ## Confirm the binding
 
-Call the `harness` tool. Its meta record names the selected harness:
+Call the `harness` tool. Its single text line names the selected harness:
 
 ```json
 {"type":"meta","tool":"harness","harness":"opencode"}
