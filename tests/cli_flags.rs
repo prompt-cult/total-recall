@@ -28,6 +28,102 @@ fn bin(cwd: &Path) -> Command {
     cmd
 }
 
+struct McpChild {
+    child: std::process::Child,
+    reader: std::io::BufReader<std::process::ChildStdout>,
+    stdin: std::process::ChildStdin,
+    cwd: std::path::PathBuf,
+}
+
+impl McpChild {
+    fn spawn_vibe(root: &Path) -> Self {
+        use std::process::Stdio;
+
+        let cwd = child_cwd("cli_parity_mcp");
+        let mut child = Command::new(env!("CARGO_BIN_EXE_total-recall"))
+            .args(["--harness", "vibe", "mcp"])
+            .current_dir(&cwd)
+            .env("TOTAL_RECALL_VIBE_ROOT", root)
+            .env_remove("GROQ_API_KEY")
+            .env_remove("MISTRAL_API_KEY")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn MCP server for CLI parity");
+        let reader = std::io::BufReader::new(child.stdout.take().unwrap());
+        let stdin = child.stdin.take().unwrap();
+        Self {
+            child,
+            reader,
+            stdin,
+            cwd,
+        }
+    }
+
+    fn send(&mut self, value: serde_json::Value) {
+        use std::io::Write;
+
+        writeln!(self.stdin, "{}", serde_json::to_string(&value).unwrap()).unwrap();
+        self.stdin.flush().unwrap();
+    }
+
+    fn read_id(&mut self, id: i64) -> serde_json::Value {
+        use std::io::BufRead;
+
+        let mut line = String::new();
+        loop {
+            line.clear();
+            let count = self.reader.read_line(&mut line).unwrap();
+            assert!(count > 0, "MCP server closed before response id {id}");
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(line.trim())
+                && value.get("id").and_then(serde_json::Value::as_i64) == Some(id)
+            {
+                return value;
+            }
+        }
+    }
+
+    fn initialize(&mut self) {
+        self.send(serde_json::json!({
+            "jsonrpc":"2.0", "id":1, "method":"initialize",
+            "params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"cli-parity-test","version":"1"}}
+        }));
+        assert!(self.read_id(1).get("result").is_some());
+        self.send(serde_json::json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    }
+
+    fn call_tool(&mut self, id: i64, name: &str, arguments: serde_json::Value) -> String {
+        self.send(serde_json::json!({
+            "jsonrpc":"2.0", "id":id, "method":"tools/call",
+            "params":{"name":name,"arguments":arguments}
+        }));
+        let response = self.read_id(id);
+        assert_ne!(
+            response
+                .pointer("/result/isError")
+                .and_then(serde_json::Value::as_bool),
+            Some(true),
+            "MCP {name} returned an error: {response}"
+        );
+        response
+            .pointer("/result/content")
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|block| block.get("text").and_then(serde_json::Value::as_str))
+            .collect()
+    }
+}
+
+impl Drop for McpChild {
+    fn drop(&mut self) {
+        self.child.kill().ok();
+        self.child.wait().ok();
+        let _ = std::fs::remove_dir_all(&self.cwd);
+    }
+}
+
 #[test]
 fn version_flag_is_wired() {
     let err = match Cli::try_parse_from(["bin", "--version"]) {
@@ -157,7 +253,7 @@ fn user_messages_applies_record_clamp_without_other_bounds() {
 }
 
 #[test]
-fn extract_messages_cli_renders_the_selected_session() {
+fn extract_messages_cli_matches_mcp_record_stream() {
     let root = scratch("extract_messages_cli");
     let store = root.join("store");
     let session = "session_20261206_000000_extract_cli";
@@ -197,11 +293,34 @@ fn extract_messages_cli_renders_the_selected_session() {
     assert!(stdout.contains("first extract cli message"), "{stdout}");
     assert!(stdout.contains("--- #2 [ASSISTANT]"), "{stdout}");
     assert!(stdout.contains("second extract cli message"), "{stdout}");
+    let adapter = total_recall::VibeAdapter::with_root(&store);
+    let (_, mcp_path_output) = total_recall::mcp::extract_messages_via_pipeline(
+        &adapter,
+        "vibe",
+        "extract_cli",
+        false,
+        None,
+        usize::MAX,
+        usize::MAX,
+    )
+    .expect("MCP shared extract-messages path");
+    assert_eq!(
+        stdout, mcp_path_output,
+        "CLI and MCP implementation path must agree"
+    );
+    let mut mcp = McpChild::spawn_vibe(&store);
+    mcp.initialize();
+    let mcp_text = mcp.call_tool(
+        2,
+        "extract_messages",
+        serde_json::json!({"session_id":"extract_cli"}),
+    );
+    assert_eq!(stdout, mcp_text, "CLI and live MCP tool output must match");
     let _ = std::fs::remove_dir_all(cwd);
 }
 
 #[test]
-fn line_histogram_cli_extracts_without_a_harness() {
+fn line_histogram_cli_mirrors_mcp_tool() {
     let root = scratch("line_histogram_cli");
     let file = root.join("sample.txt");
     std::fs::write(&file, "first line\nsecond line\nthird line\n").unwrap();
@@ -223,7 +342,348 @@ fn line_histogram_cli_extracts_without_a_harness() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "second line\n");
+    let cli_text = String::from_utf8_lossy(&output.stdout);
+    let mcp_text = total_recall::mcp::line_histogram_output(
+        file.to_str().unwrap(),
+        Some("extract"),
+        Some(2),
+        None,
+        None,
+    )
+    .expect("MCP line-histogram extraction path");
+    assert_eq!(
+        cli_text, mcp_text,
+        "CLI and MCP implementation path must match"
+    );
+    let mut mcp = McpChild::spawn_vibe(&root);
+    mcp.initialize();
+    let live_mcp_text = mcp.call_tool(
+        2,
+        "line_histogram",
+        serde_json::json!({"file_path":file,"mode":"extract","line":2}),
+    );
+    assert_eq!(
+        cli_text, live_mcp_text,
+        "CLI and live MCP tool output must match"
+    );
+    assert_eq!(cli_text, "second line\n");
+    let _ = std::fs::remove_dir_all(cwd);
+}
+
+fn write_vibe_session(root: &Path, id: &str, records: &[serde_json::Value]) {
+    let dir = root.join(id);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut contents = records
+        .iter()
+        .map(serde_json::Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+    contents.push('\n');
+    std::fs::write(dir.join("messages.jsonl"), contents).unwrap();
+    std::fs::write(dir.join("meta.json"), r#"{"title":"cli boundary fixture"}"#).unwrap();
+}
+
+fn vibe_record(role: &str, content: &str, injected: bool) -> serde_json::Value {
+    serde_json::json!({
+        "role": role,
+        "content": content,
+        "timestamp": "2026-12-06T00:00:00Z",
+        "injected": injected
+    })
+}
+
+#[test]
+fn extract_messages_cli_covers_default_session_compaction_and_windows() {
+    let root = scratch("extract_cli_bounds");
+    let session = "session_20261206_000000_bounds";
+    let records = vec![
+        vibe_record("user", "before one", false),
+        vibe_record("assistant", "before two", false),
+        vibe_record("user", "context compaction", true),
+        vibe_record("assistant", "after marker", false),
+        vibe_record("user", &"long clipped body ".repeat(30), false),
+    ];
+    write_vibe_session(&root, session, &records);
+    let cwd = child_cwd("extract_cli_bounds");
+
+    // No --session selects the sole/recent session, and the default window
+    // starts at the last compaction marker.
+    let defaulted = bin(&cwd)
+        .args(["--harness", "vibe", "--root"])
+        .arg(&*root)
+        .arg("extract-messages")
+        .output()
+        .expect("run default extract-messages");
+    assert!(defaulted.status.success(), "{defaulted:?}");
+    let default_text = String::from_utf8_lossy(&defaulted.stdout);
+    assert!(
+        default_text.contains("session session_20261206_000000_bounds"),
+        "{default_text}"
+    );
+    assert!(
+        default_text.contains("context compaction"),
+        "{default_text}"
+    );
+    assert!(default_text.contains("after marker"), "{default_text}");
+    assert!(!default_text.contains("before one"), "{default_text}");
+
+    // Explicit full + offset/limit selects the same 1-based message range.
+    let window = bin(&cwd)
+        .args(["--harness", "vibe", "--root"])
+        .arg(&*root)
+        .args([
+            "--session",
+            "bounds",
+            "--full",
+            "--offset",
+            "1",
+            "--limit",
+            "2",
+            "extract-messages",
+        ])
+        .output()
+        .expect("run bounded extract-messages");
+    assert!(window.status.success(), "{window:?}");
+    let window_text = String::from_utf8_lossy(&window.stdout);
+    assert!(window_text.contains("before two"), "{window_text}");
+    assert!(window_text.contains("context compaction"), "{window_text}");
+    assert!(!window_text.contains("before one"), "{window_text}");
+    assert!(!window_text.contains("after marker"), "{window_text}");
+
+    // Omitted offset and limit mean all of the selected full stream; a past-end
+    // offset is a valid empty page and does not claim truncation.
+    let full = bin(&cwd)
+        .args(["--harness", "vibe", "--root"])
+        .arg(&*root)
+        .args(["--session", "bounds", "--full", "extract-messages"])
+        .output()
+        .expect("run unbounded extract-messages");
+    assert!(full.status.success(), "{full:?}");
+    let full_text = String::from_utf8_lossy(&full.stdout);
+    assert!(full_text.contains("before one"), "{full_text}");
+    assert!(full_text.contains("long clipped body"), "{full_text}");
+
+    let past_end = bin(&cwd)
+        .args(["--harness", "vibe", "--root"])
+        .arg(&*root)
+        .args([
+            "--session",
+            "bounds",
+            "--full",
+            "--offset",
+            "999",
+            "extract-messages",
+        ])
+        .output()
+        .expect("run past-end extract-messages");
+    assert!(past_end.status.success(), "{past_end:?}");
+    let past_text = String::from_utf8_lossy(&past_end.stdout);
+    assert!(past_text.contains("records 5..5 of 5"), "{past_text}");
+    assert!(!past_text.contains("EOF-TRUNCATED"), "{past_text}");
+
+    // Per-record clipping keeps a resolvable source pointer.
+    let clipped = bin(&cwd)
+        .args(["--harness", "vibe", "--root"])
+        .arg(&*root)
+        .args([
+            "--session",
+            "bounds",
+            "--full",
+            "--offset",
+            "4",
+            "--limit",
+            "1",
+            "--max-record-bytes",
+            "20",
+            "extract-messages",
+        ])
+        .output()
+        .expect("run clamped extract-messages");
+    assert!(clipped.status.success(), "{clipped:?}");
+    let clipped_text = String::from_utf8_lossy(&clipped.stdout);
+    assert!(clipped_text.contains("clipped"), "{clipped_text}");
+    assert!(
+        clipped_text.contains("sid://session_20261206_000000_bounds?record="),
+        "{clipped_text}"
+    );
+
+    // A missing explicit session reports an error, rather than silently
+    // returning a successful empty stream.
+    let missing = bin(&cwd)
+        .args(["--harness", "vibe", "--root"])
+        .arg(&*root)
+        .args(["--session", "not-present", "extract-messages"])
+        .output()
+        .expect("run missing-session extract-messages");
+    assert!(!missing.status.success());
+    assert!(
+        String::from_utf8_lossy(&missing.stderr).contains("no session matching"),
+        "{}",
+        String::from_utf8_lossy(&missing.stderr)
+    );
+    let _ = std::fs::remove_dir_all(cwd);
+}
+
+#[test]
+fn extract_messages_cli_overflow_and_second_harness_are_supported() {
+    let root = scratch("extract_cli_overflow");
+    let session = "session_20261206_000000_overflow";
+    let records = (0..8)
+        .map(|i| {
+            vibe_record(
+                "user",
+                &format!("overflow record {i} {}", "x".repeat(100)),
+                false,
+            )
+        })
+        .collect::<Vec<_>>();
+    write_vibe_session(&root, session, &records);
+    let cwd = child_cwd("extract_cli_overflow");
+    let capped = bin(&cwd)
+        .args(["--harness", "vibe", "--root"])
+        .arg(&*root)
+        .args([
+            "--session",
+            "overflow",
+            "--full",
+            "--max-bytes",
+            "100",
+            "extract-messages",
+        ])
+        .output()
+        .expect("run capped extract-messages");
+    assert!(capped.status.success(), "{capped:?}");
+    let capped_text = String::from_utf8_lossy(&capped.stdout);
+    assert!(capped_text.contains("EOF-TRUNCATED"), "{capped_text}");
+    let pointer = capped_text
+        .lines()
+        .find_map(|line| line.strip_prefix("full_report: file://"))
+        .expect("overflow notice contains a file pointer");
+    assert!(
+        Path::new(pointer).is_file(),
+        "overflow file must exist: {pointer}"
+    );
+
+    // OpenCode is a second supported harness; exercise the advertised CLI on
+    // its SQLite store rather than only testing Vibe fixtures.
+    let db = root.join("opencode.db");
+    common::opencode_fixture::create_fixture(&db);
+    let opencode = bin(&cwd)
+        .args(["--harness", "opencode", "--root"])
+        .arg(&db)
+        .args([
+            "--session",
+            common::opencode_fixture::SESSION,
+            "--full",
+            "extract-messages",
+        ])
+        .output()
+        .expect("run OpenCode extract-messages");
+    assert!(
+        opencode.status.success(),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&opencode.stdout),
+        String::from_utf8_lossy(&opencode.stderr)
+    );
+    assert!(String::from_utf8_lossy(&opencode.stdout).contains("inspect the tool payload"));
+    let _ = std::fs::remove_dir_all(cwd);
+}
+
+#[test]
+fn line_histogram_cli_covers_default_ranges_and_selector_errors() {
+    let root = scratch("line_histogram_bounds");
+    let file = root.join("sample.txt");
+    std::fs::write(&file, "one\ntwo words\nthree\nfour\n").unwrap();
+    let cwd = child_cwd("line_histogram_bounds");
+
+    let default = bin(&cwd)
+        .arg("line-histogram")
+        .arg(&file)
+        .output()
+        .expect("run default line-histogram");
+    assert!(default.status.success(), "{default:?}");
+    let default_text = String::from_utf8_lossy(&default.stdout);
+    assert!(default_text.contains("Total lines: 4"), "{default_text}");
+    assert!(
+        default_text.contains("Bucket Distribution"),
+        "{default_text}"
+    );
+    assert_eq!(
+        default_text,
+        total_recall::mcp::line_histogram_output(file.to_str().unwrap(), None, None, None, None)
+            .expect("MCP shared histogram path"),
+        "CLI and MCP line-histogram output must agree"
+    );
+
+    let range = bin(&cwd)
+        .arg("line-histogram")
+        .arg(&file)
+        .args(["--mode", "extract", "--start", "2", "--end", "3"])
+        .output()
+        .expect("run inclusive line range");
+    assert!(range.status.success(), "{range:?}");
+    assert_eq!(String::from_utf8_lossy(&range.stdout), "two words\nthree\n");
+
+    let past_end = bin(&cwd)
+        .arg("line-histogram")
+        .arg(&file)
+        .args(["--mode", "extract", "--line", "9"])
+        .output()
+        .expect("run past-end line selector");
+    assert!(!past_end.status.success());
+    assert!(String::from_utf8_lossy(&past_end.stderr).contains("out of range"));
+
+    for args in [
+        vec!["line-histogram", file.to_str().unwrap(), "--mode", "typo"],
+        vec![
+            "line-histogram",
+            file.to_str().unwrap(),
+            "--mode",
+            "extract",
+        ],
+        vec![
+            "line-histogram",
+            file.to_str().unwrap(),
+            "--mode",
+            "extract",
+            "--line",
+            "2",
+            "--start",
+            "1",
+            "--end",
+            "3",
+        ],
+    ] {
+        let invalid = bin(&cwd)
+            .args(&args)
+            .output()
+            .expect("run invalid line selector");
+        assert!(
+            !invalid.status.success(),
+            "args {args:?} unexpectedly succeeded"
+        );
+        assert!(!String::from_utf8_lossy(&invalid.stderr).trim().is_empty());
+    }
+
+    // A range that extends past EOF is clipped to the available inclusive
+    // lines, while a single nonexistent line is reported as out of range.
+    let range_past_end = bin(&cwd)
+        .arg("line-histogram")
+        .arg(&file)
+        .args(["--mode", "extract", "--start", "4", "--end", "8"])
+        .output()
+        .expect("run line range extending past EOF");
+    assert!(range_past_end.status.success(), "{range_past_end:?}");
+    assert_eq!(String::from_utf8_lossy(&range_past_end.stdout), "four\n");
+
+    let missing = root.join("missing.txt");
+    let unreadable = bin(&cwd)
+        .arg("line-histogram")
+        .arg(&missing)
+        .output()
+        .expect("run line-histogram on missing file");
+    assert!(!unreadable.status.success());
+    assert!(String::from_utf8_lossy(&unreadable.stderr).contains("no file at"));
     let _ = std::fs::remove_dir_all(cwd);
 }
 
