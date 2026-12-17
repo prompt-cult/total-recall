@@ -55,7 +55,11 @@ Be precise. Include file paths, function names, and specific details.
 
 /// Build the structured prompt with the conversation text injected.
 pub fn build_structured_prompt(messages: &[RolloutMessage]) -> String {
-    build_structured_prompt_stats(messages).0
+    // Keep the hot path focused on producing the prompt. The stats variant
+    // intentionally walks each message again to account for raw characters,
+    // clipped messages, and dropped thinking; callers that only need the
+    // prompt should not pay for that additional audit work.
+    STRUCTURED_PROMPT.replace("{conversation}", &messages_to_text(messages))
 }
 
 /// [`build_structured_prompt`] plus the honest accounting of what the prompt

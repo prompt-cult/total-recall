@@ -46,7 +46,7 @@ MCP publishes bare tool names. A client may display them with a
 | `skill` | `skill` | Return this file through the capped-text path. |
 | `list_sessions` | `list` | List rollout summaries with session-level model when recorded; MCP returns meta followed by `type=row` records. |
 | `profile_session` | `profile` | Profile one rollout with session-level model; MCP returns meta plus `type=event` records. Computed fresh on every call through the columnar read pipeline. |
-| `extract_messages` | — | MCP-only normalized message extraction; returns meta plus `type=message` records. There is no CLI `extract` command. |
+| `extract_messages` | `extract-messages` | Extract normalized messages as delimited text; uses global `--harness`, `--session`, and extraction bounds. |
 | `extract_user_messages` | `user-messages` | Extract verbatim user messages; injected records are skipped by default. |
 | `extract_by_type` | `extract-by-type` | Select `user\|assistant\|tool\|thinking\|todo\|compaction\|questions\|model_change\|all`. MCP returns meta plus `type=entry` records; the CLI emits raw `type,timestamp,json` lines. |
 | `search` | `search` | Lossless retrospective retrieval: search session content and thinking through the columnar read pipeline, then extract the source record. |
@@ -56,7 +56,7 @@ MCP publishes bare tool names. A client may display them with a
 | `cache_delete_latest` | `cache-delete-latest` | Roll the summary cache back one block. |
 | `he_said_she_said_they_did` | `he-said-she-said-they-did` | Lossless in-the-now report: user text, assistant text, actions, and compaction boundaries. |
 | `prior_period_summary` | `prior-period-summary` | Lossy context booting: orientation summary of a prior period. Opt-in LLM tool. |
-| `line_histogram` | — | MCP-only file profiler: line-size distribution or a bounded line range. There is no CLI `line-histogram` command. |
+| `line_histogram` | `line-histogram` | Profile a file by line-size distribution or extract a bounded line range. This command does not require a harness. |
 
 ## Three read modes
 
@@ -191,8 +191,9 @@ rg 'pattern' "$TMPDIR"/total-recall/list_sessions_*.txt
 line_histogram({"file_path": "file.jsonl"})
 ```
 
-For a local sweep, invoke the MCP `line_histogram` tool for each candidate
-path; do not run `total-recall line-histogram`, which is not a CLI command.
+For a local sweep, run `total-recall line-histogram <path>`; no harness is
+required. Add `--mode extract --line N` or `--mode extract --start N --end M`
+to print selected lines.
 
 ## Opt-in summary-LLM contract
 

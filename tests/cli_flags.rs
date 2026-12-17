@@ -157,6 +157,77 @@ fn user_messages_applies_record_clamp_without_other_bounds() {
 }
 
 #[test]
+fn extract_messages_cli_renders_the_selected_session() {
+    let root = scratch("extract_messages_cli");
+    let store = root.join("store");
+    let session = "session_20261206_000000_extract_cli";
+    let dir = store.join(session);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("messages.jsonl"),
+        concat!(
+            "{\"role\":\"user\",\"content\":\"first extract cli message\",\"timestamp\":\"2026-12-06T00:00:00Z\",\"injected\":false}\n",
+            "{\"role\":\"assistant\",\"content\":\"second extract cli message\",\"timestamp\":\"2026-12-06T00:00:01Z\"}\n"
+        ),
+    )
+    .unwrap();
+    std::fs::write(dir.join("meta.json"), r#"{"title":"synthetic"}"#).unwrap();
+
+    let cwd = child_cwd("extract_messages_cli");
+    let output = bin(&cwd)
+        .args([
+            "--harness",
+            "vibe",
+            "--root",
+            store.to_str().unwrap(),
+            "--session",
+            "extract_cli",
+            "extract-messages",
+        ])
+        .output()
+        .expect("run extract-messages");
+    assert!(
+        output.status.success(),
+        "extract-messages failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("--- #1 [USER]"), "{stdout}");
+    assert!(stdout.contains("first extract cli message"), "{stdout}");
+    assert!(stdout.contains("--- #2 [ASSISTANT]"), "{stdout}");
+    assert!(stdout.contains("second extract cli message"), "{stdout}");
+    let _ = std::fs::remove_dir_all(cwd);
+}
+
+#[test]
+fn line_histogram_cli_extracts_without_a_harness() {
+    let root = scratch("line_histogram_cli");
+    let file = root.join("sample.txt");
+    std::fs::write(&file, "first line\nsecond line\nthird line\n").unwrap();
+    let cwd = child_cwd("line_histogram_cli");
+    let output = bin(&cwd)
+        .args([
+            "line-histogram",
+            file.to_str().unwrap(),
+            "--mode",
+            "extract",
+            "--line",
+            "2",
+        ])
+        .output()
+        .expect("run line-histogram");
+    assert!(
+        output.status.success(),
+        "line-histogram failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "second line\n");
+    let _ = std::fs::remove_dir_all(cwd);
+}
+
+#[test]
 fn search_appears_in_help_and_index_commands_do_not() {
     let cwd = child_cwd("help_flag");
     let output = bin(&cwd)

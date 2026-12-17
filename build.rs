@@ -41,6 +41,21 @@ fn main() {
     println!("cargo:rerun-if-env-changed=TOTAL_RECALL_VERSION");
     println!("cargo:rerun-if-changed=build.rs");
 
+    #[cfg(windows)]
+    {
+        let resource = PathBuf::from("windows/installer/total-recall.rc");
+        println!("cargo:rerun-if-changed={}", resource.display());
+        println!("cargo:rerun-if-changed=windows/installer/total-recall.ico");
+        embed_resource::compile(&resource, embed_resource::NONE)
+            .manifest_required()
+            .unwrap_or_else(|error| {
+                panic!(
+                    "failed to compile required Windows resource {}: {error}",
+                    resource.display()
+                )
+            });
+    }
+
     let explicit = env::var("TOTAL_RECALL_VERSION").ok();
     let version = if let Some(value) = explicit.filter(|value| !value.trim().is_empty()) {
         normalise_version(&value)

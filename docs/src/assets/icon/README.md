@@ -14,8 +14,8 @@ silicon, drawn bold enough to survive a 16 px taskbar glyph.
 ## Files
 
 - `noun_ArtificialIntelligence_8079168.svg` — the purchased vector (1200 pt
-  viewBox, single path, black on transparent). Source of truth for every
-  derived form: the site banner, the favicon and the installer icon.
+  viewBox, single path, black on transparent). Source of truth for the project
+  icon and its derivatives.
 - `noun_ArtificialIntelligence_8079168_@1200.png` — the 1200×1200 PNG render
   from the purchase.
 
@@ -23,7 +23,9 @@ Licensing and provenance: see [LICENCE.md](LICENCE.md) in this folder.
 
 ## Derived forms (elsewhere in the repo)
 
+- Site banner: `docs/src/assets/icon/icon.svg`, used by `docs/src/banner.js`.
 - Favicon: `docs/src/favicon.svg` + `docs/src/favicon.png` (mdBook serves
-  them from the source root). These are the only shipped derivatives —
-  there is no site banner `icon.svg` and no Windows `.ico` installer
-  artifact in this repo; do not document ones that are absent.
+  them from the source root).
+- Windows executable and installer icon: `windows/installer/total-recall.ico`.
+
+The Windows installer script and executable resource both use the `.ico`.

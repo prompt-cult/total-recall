@@ -13,7 +13,7 @@ MCP 发布下面这些裸名称。客户端可能显示一个由服务器注册�
 | `skill` | 返回内置用法指南。 | `skill` |
 | `list_sessions` | 列出会话摘要，包括记录下来的会话级模型。 | `list` |
 | `profile_session` | 计数、时间戳、事件和会话级模型。 | `profile` |
-| `extract_messages` | 提取规范化消息。 | — |
+| `extract_messages` | 提取规范化消息。 | `extract-messages` |
 | `extract_user_messages` | 逐字提取用户消息。 | `user-messages` |
 | `extract_by_type` | 提取选定的消息与派生条目类型。 | `extract-by-type` |
 | `search` | 无损回溯检索：通过列式读取管道搜索会话的内容与思考，再提取源记录。 | `search` |
@@ -23,9 +23,16 @@ MCP 发布下面这些裸名称。客户端可能显示一个由服务器注册�
 | `cache_delete_latest` | 删除最新的摘要缓存块，不调用 LLM。 | `cache-delete-latest` |
 | `he_said_she_said_they_did` | 无损当下读取：用户文本、助手文本、动作和压缩边界。 | `he-said-she-said-they-did` |
 | `prior_period_summary` | 有损上下文启动：摘要上一周期并为下一个会话定位。需显式启用的 LLM 工具。 | `prior-period-summary` |
-| `line_histogram` | 剖析文件的行大小或提取一个行区间。 | — |
+| `line_histogram` | 剖析文件的行大小或提取一个行区间。 | `line-histogram` |
 
-`extract_messages` 和 `line_histogram` 仅存在于 MCP。没有 CLI 的 `extract` 或 `line-histogram` 命令。
+`extract-messages` 是面向存储的命令，使用全局 `--harness` 和 `--session` 选项，
+也接受 `--full`、`--limit`、`--offset`、`--max-bytes` 和 `--max-record-bytes` 等提取边界。
+`line-histogram` 处理文件，不需要 harness：
+
+```bash
+total-recall --harness codex --session <id> extract-messages
+total-recall line-histogram dump.txt --mode extract --line 42
+```
 
 ## 三种读取模式
 

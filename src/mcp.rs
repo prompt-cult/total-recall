@@ -884,53 +884,18 @@ impl TotalRecallServer {
             Err(e) => return Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
         };
         let adapter = self.adapter()?;
-        // Routed through the read pipeline (laws 1-3, 6-7): live session map,
-        // clock-checked per-harness columnar read-through, then the store read.
-        // The parquet's record keys back every clipped record's sid:// pointer.
-        let pipeline = crate::read_pipeline::ReadPipeline::new(adapter.as_ref());
-        let through = match pipeline.read_through(&params.session_id) {
-            Ok(through) => through,
-            Err(e) => return Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
-        };
-        let record_keys: Vec<String> = through
-            .records
-            .iter()
-            .map(|r| r.record_key.clone())
-            .collect();
-        let session_id = through.session_id;
-
-        // Read the FULL stream and slice the window from it, so a windowed
-        // record's pointer keys the record at its real stream position.
-        let all = match adapter.read_session_mmap(&session_id) {
-            Ok(m) => m,
-            Err(e) => return Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
-        };
-        let all_len = all.len();
-        let (messages, window_start) = if params.full {
-            (all, 0)
-        } else {
-            let markers = adapter.compaction_markers(&all);
-            let start = markers.last().copied().unwrap_or(0);
-            (all[start..].to_vec(), start)
-        };
-
-        // Textual delimited view; the cap is the text path's (fail-closed
-        // overflow with file:// pointer), per-record clamps carry sid:// pointers.
-        let total = messages.len();
-        let (start, end) = crate::bound::window(total, offset, limit);
-        let text = crate::output::render_messages(
-            "extract_messages",
-            &session_id,
+        let (session_id, text) = match extract_messages_via_pipeline(
+            adapter.as_ref(),
             self.harness(),
+            &params.session_id,
             params.full,
-            all_len,
-            &messages,
-            &record_keys,
-            window_start,
-            start,
-            end,
+            offset,
+            limit,
             max_record_bytes,
-        );
+        ) {
+            Ok(text) => text,
+            Err(e) => return Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
+        };
         capped_text("extract_messages", &session_id, text, max_bytes)
     }
 
@@ -1590,21 +1555,12 @@ impl TotalRecallServer {
         &self,
         Parameters(params): Parameters<LineHistogramParams>,
     ) -> Result<CallToolResult, McpError> {
-        let selectors = match line_selectors(
+        match line_histogram_output(
+            &params.file_path,
             params.mode.as_deref(),
             params.line,
             params.start,
             params.end,
-        ) {
-            Ok(selectors) => selectors,
-            Err(e) => return Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
-        };
-        match crate::report_cap::line_histogram(
-            std::path::Path::new(&params.file_path),
-            selectors.mode.as_deref(),
-            selectors.line,
-            selectors.start,
-            selectors.end,
         ) {
             Ok(out) => capped_text(
                 "line_histogram",
@@ -1791,6 +1747,72 @@ fn line_selectors(
         start,
         end,
     })
+}
+
+/// Execute the shared line-histogram validation and rendering path for MCP
+/// and CLI callers.
+pub fn line_histogram_output(
+    file_path: &str,
+    mode: Option<&str>,
+    line: Option<i64>,
+    start: Option<i64>,
+    end: Option<i64>,
+) -> Result<String, String> {
+    let selectors = line_selectors(mode, line, start, end)?;
+    crate::report_cap::line_histogram(
+        std::path::Path::new(file_path),
+        selectors.mode.as_deref(),
+        selectors.line,
+        selectors.start,
+        selectors.end,
+    )
+}
+
+/// Extract the selected session's messages through the shared columnar
+/// read-through and render the same delimited text used by the MCP tool.
+#[allow(clippy::too_many_arguments)]
+pub fn extract_messages_via_pipeline(
+    adapter: &dyn crate::rollout::RolloutAdapter,
+    harness: &str,
+    session_id: &str,
+    full: bool,
+    offset: Option<usize>,
+    limit: usize,
+    max_record_bytes: usize,
+) -> Result<(String, String), String> {
+    let pipeline = crate::read_pipeline::ReadPipeline::new(adapter);
+    let through = pipeline.read_through(session_id)?;
+    let record_keys: Vec<String> = through
+        .records
+        .iter()
+        .map(|record| record.record_key.clone())
+        .collect();
+    let session_id = through.session_id;
+    let all = adapter.read_session_mmap(&session_id)?;
+    let stream_total = all.len();
+    let (messages, window_start) = if full {
+        (all, 0)
+    } else {
+        let markers = adapter.compaction_markers(&all);
+        let start = markers.last().copied().unwrap_or(0);
+        (all[start..].to_vec(), start)
+    };
+    let total = messages.len();
+    let (start, end) = crate::bound::window(total, offset, limit);
+    let text = crate::output::render_messages(
+        "extract_messages",
+        &session_id,
+        harness,
+        full,
+        stream_total,
+        &messages,
+        &record_keys,
+        window_start,
+        start,
+        end,
+        max_record_bytes,
+    );
+    Ok((session_id, text))
 }
 
 /// The `profile_session` command routed through the read pipeline end-to-end

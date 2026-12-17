@@ -16,7 +16,7 @@ prefix derived from the server registration name.
 | `skill` | Return the bundled usage guide. | `skill` |
 | `list_sessions` | List session summaries, including the session-level model when recorded. | `list` |
 | `profile_session` | Counts, timestamps, events, and session-level model. | `profile` |
-| `extract_messages` | Extract normalized messages. | — |
+| `extract_messages` | Extract normalized messages. | `extract-messages` |
 | `extract_user_messages` | Extract verbatim user messages. | `user-messages` |
 | `extract_by_type` | Extract selected message and derived entry types. | `extract-by-type` |
 | `search` | Lossless retrospective retrieval: search session content and thinking through the columnar read pipeline, then extract source records. | `search` |
@@ -26,10 +26,17 @@ prefix derived from the server registration name.
 | `cache_delete_latest` | Delete the newest summary-cache block without calling an LLM. | `cache-delete-latest` |
 | `he_said_she_said_they_did` | Lossless current reading: user text, assistant text, actions, and compaction boundaries. | `he-said-she-said-they-did` |
 | `prior_period_summary` | Lossy context booting: summarise a prior period and orient the next session. Opt-in LLM tool. | `prior-period-summary` |
-| `line_histogram` | Profile a file's line sizes or extract a line range. | — |
+| `line_histogram` | Profile a file's line sizes or extract a line range. | `line-histogram` |
 
-`extract_messages` and `line_histogram` are MCP-only. There are no CLI
-`extract` or `line-histogram` commands.
+`extract-messages` is store-backed and uses the global `--harness` and
+`--session` options. It also accepts the global extraction bounds such as
+`--full`, `--limit`, `--offset`, `--max-bytes`, and `--max-record-bytes`.
+`line-histogram` operates on a file and does not require a harness:
+
+```bash
+total-recall --harness codex --session <id> extract-messages
+total-recall line-histogram dump.txt --mode extract --line 42
+```
 
 ## Three read modes
 

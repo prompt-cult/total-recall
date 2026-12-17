@@ -125,7 +125,7 @@ The binary writes only derived data outside the store:
 | columnar intermediate (per harness, per session) | `<intermediate root>/<harness>/<session_id>.parquet` + `.meta.json` |
 | summary-cache ledger | `<cache root>/tr_<session_id>_summary.csv` + `.meta.json` (law-2 clock pair) |
 | summary-cache parts | `<cache root>/tr_<session_id>_summary_parts/` |
-| response overflow files | `$TMPDIR/total-recall/` (mode-600 JSONL on Unix, pruned after 24 hours) |
+| response overflow files | `$TMPDIR/total-recall/` (plain-text `.txt`, mode 600 on Unix, pruned after 24 hours) |
 
 | Harness | Cache root | Intermediate root |
 |---------|------------|-------------------|
@@ -173,10 +173,9 @@ test runs at a fixture or scratch copy.
 ## Unreadable data is an error, not an empty result
 
 A payload that exists but cannot be read — permissions, I/O error, corrupt
-record — is never reported as an empty session. Every adapter read path returns
+record — is never reported as an empty session. Session reads return
 `Result<T, String>`: the failure surfaces as a tool error naming the path (or
-CLI exit 2), `index_sessions` propagates it rather than building an empty
-index, and a malformed JSONL line is skipped with a `WARN` carrying its line
+CLI exit 2). A malformed JSONL line is skipped with a `WARN` carrying its line
 number. Silently-shrinking results are treated as bugs.
 
 ## Reporting a vulnerability

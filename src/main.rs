@@ -195,36 +195,26 @@ pub enum Command {
     /// On overflow, an EOF marker names a JSONL file with the remaining records.
     #[command(name = "he-said-she-said-they-did")]
     HeSaidSheSaidTheyDid,
-    /// Parity placeholder: the CLI surface of the MCP `extract_messages`
-    /// tool. NOT IMPLEMENTED — invoking this subcommand panics with `todo!()`.
-    /// The CLI/MCP selector parity work (one shared selector set:
-    /// `--directory`, `--sessions`, `--hours`, `--session` on every read
-    /// command) is deferred until after the read-pipeline rewrite (GH #135).
-    /// Do not document this subcommand as working.
+    /// Extract messages from the selected session as delimited text.
     #[command(name = "extract-messages")]
-    ExtractMessages {
-        /// Parity placeholder selector (accepted, unused until the parity
-        /// work lands).
-        #[arg(long, value_name = "SUBSTR")]
-        directory: Option<String>,
-        /// Parity placeholder selector (accepted, unused until the parity
-        /// work lands).
-        #[arg(long, value_name = "id", conflicts_with = "session")]
-        sessions: Vec<String>,
-        /// Parity placeholder selector (accepted, unused until the parity
-        /// work lands).
-        #[arg(long, default_value_t = 0)]
-        hours: u64,
-    },
-    /// Parity placeholder: the CLI surface of the MCP `line_histogram` tool.
-    /// NOT IMPLEMENTED — invoking this subcommand panics with `todo!()`.
-    /// Deferred with the parity work (GH #135). Do not document this
-    /// subcommand as working.
+    ExtractMessages,
+    /// Show a file's line-size histogram or extract selected lines.
     #[command(name = "line-histogram")]
     LineHistogram {
-        /// File to profile (parity placeholder arg; unused until the parity
-        /// work lands).
+        /// File to profile or extract lines from.
         file_path: String,
+        /// histogram (default) or extract.
+        #[arg(long)]
+        mode: Option<String>,
+        /// Extract this 1-based line (requires --mode extract).
+        #[arg(long)]
+        line: Option<i64>,
+        /// Extract this inclusive 1-based range start (requires --mode extract).
+        #[arg(long)]
+        start: Option<i64>,
+        /// Extract this inclusive 1-based range end (requires --mode extract).
+        #[arg(long)]
+        end: Option<i64>,
     },
     /// Print the bundled skill guide.
     ///
@@ -249,16 +239,20 @@ pub enum Command {
 /// Print a command's text output; `--max-bytes` caps it fail-closed through
 /// the text path (overflow file + file:// pointer + next_offset marker).
 fn print_capped(tool: &str, scope: &str, text: String, max_bytes: usize) {
-    if max_bytes > 0 {
+    let output = if max_bytes > 0 {
         match total_recall::report_cap::cap_text(tool, scope, text, max_bytes) {
-            Ok(t) => println!("{t}"),
+            Ok(output) => output,
             Err(e) => {
                 eprintln!("error: {e}");
                 std::process::exit(2);
             }
         }
     } else {
-        println!("{text}");
+        text
+    };
+    print!("{output}");
+    if !output.ends_with('\n') {
+        println!();
     }
     let _ = std::io::stdout().flush();
 }
@@ -430,6 +424,26 @@ async fn main() -> Result<()> {
         std::process::exit(2);
     }
 
+    // `line-histogram` reads an arbitrary file and is independent of harness
+    // storage, like the MCP tool with the same name.
+    if let Command::LineHistogram {
+        ref file_path,
+        ref mode,
+        line,
+        start,
+        end,
+    } = cli.command
+    {
+        let output =
+            total_recall::mcp::line_histogram_output(file_path, mode.as_deref(), line, start, end)
+                .unwrap_or_else(|e| {
+                    eprintln!("error: {e}");
+                    std::process::exit(2);
+                });
+        print_capped("line_histogram", file_path, output, cli.max_bytes);
+        return Ok(());
+    }
+
     let harness_name = match cli.harness.as_deref() {
         Some(name) => name,
         None => {
@@ -440,6 +454,7 @@ async fn main() -> Result<()> {
             std::process::exit(2);
         }
     };
+
     let adapter = make_adapter(harness_name, cli.root.as_deref()).unwrap_or_else(|e| {
         eprintln!("error: {}", e);
         std::process::exit(2);
@@ -907,15 +922,24 @@ async fn main() -> Result<()> {
 
         Command::Mcp => {}
         Command::Chat { .. } => {}
-        // Parity placeholders (GH #135): the CLI surfaces of the MCP
-        // `extract_messages` and `line_histogram` tools are deliberately
-        // unimplemented `todo!()` stubs until the selector parity work
-        // lands after the read-pipeline rewrite.
-        Command::ExtractMessages { .. } | Command::LineHistogram { .. } => {
-            todo!(
-                "parity placeholder (GH #135): not implemented until after the read-pipeline rewrite"
-            )
+        Command::ExtractMessages => {
+            let limit = if cli.limit == 0 {
+                usize::MAX
+            } else {
+                cli.limit
+            };
+            let (session_id, text) = unwrap_read(total_recall::mcp::extract_messages_via_pipeline(
+                adapter.as_ref(),
+                adapter.name(),
+                &session_id,
+                cli.full,
+                cli.offset,
+                limit,
+                total_recall::bound::normalize_max_record_bytes(cli.max_record_bytes),
+            ));
+            print_capped("extract_messages", &session_id, text, cli.max_bytes);
         }
+        Command::LineHistogram { .. } => unreachable!("handled before harness setup"),
         Command::HeSaidSheSaidTheyDid => {
             // 0 = the tool's default cap; the CLI stream is capped the same
             // way the MCP envelope is.

@@ -22,7 +22,7 @@ edit-url-template = "https://github.com/prompt-cult/total-recall/edit/main/docs/
 # ayu — default and auto-dark both ayu). Canonical/OG meta injection runs as a
 # build-time post-process in docs/gen-seo.py so it works across mdBook
 # versions.
-additional-js = ["docs/src/theme-picker.js"]
+additional-js = ["docs/src/theme-picker.js", "docs/src/banner.js"]
 
 [output.html.search]
 enable = true
