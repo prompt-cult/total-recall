@@ -44,11 +44,11 @@ MCP publishes bare tool names. A client may display them with a
 | `harness` | — | Report the harness this MCP server is bound to. |
 | `help` | `--help` / `help` | Return help and version details: the built release version first, then the generated CLI help page. |
 | `skill` | `skill` | Return this file through the capped-text path. |
-| `list_sessions` | `list` | List rollout summaries with session-level model when recorded; MCP returns meta followed by `type=row` records. |
-| `profile_session` | `profile` | Profile one rollout with session-level model; MCP returns meta plus `type=event` records. Computed fresh on every call through the columnar read pipeline. |
+| `list_sessions` | `list` | List rollout summaries with session-level model when recorded; MCP returns a markdown bullet list, one line per session. |
+| `profile_session` | `profile` | Profile one rollout with session-level model; MCP returns a markdown profile card with one bullet per interesting event. Computed fresh on every call through the columnar read pipeline. |
 | `extract_messages` | `extract-messages` | Extract normalized messages as delimited text; uses global `--harness`, `--session`, and extraction bounds. |
 | `extract_user_messages` | `user-messages` | Extract verbatim user messages; injected records are skipped by default. |
-| `extract_by_type` | `extract-by-type` | Select `user\|assistant\|tool\|thinking\|todo\|compaction\|questions\|model_change\|all`. MCP returns meta plus `type=entry` records; the CLI emits raw `type,timestamp,json` lines. |
+| `extract_by_type` | `extract-by-type` | Select `user\|assistant\|tool\|thinking\|todo\|compaction\|questions\|model_change\|all`. MCP and the CLI return the delimited `--- #N type=… ts=… ---` text view. |
 | `search` | `search` | Lossless retrospective retrieval: search session content and thinking through the columnar read pipeline, then extract the source record. |
 | `summary_cache` | `summary-cache` | Inspect summary-cache blocks (raw AND prompt figures + clipping policy) and the unsummarised tail without calling an LLM. Ledger validity is the law-2 clock check. |
 | `summarise_from` | `summarise-from` | Lossy context booting: summarise from the first unsummarised 1-based message id, size-bounded into one chunk per LLM call (one append-only block each). Opt-in LLM tool. |
@@ -90,7 +90,7 @@ parse JSONL; OpenCode queries indexed SQLite message/part rows and parses and
 normalises the JSON; unified Vibe reads and parses/replays all chunk files (or
 journal segments). It never consults the separate `profile_session` cache, and
 existing summary-cache blocks do not satisfy or shorten the source read. Its
-meta record does include cache-block ranges and the watermark, but those are
+report header does include cache-block ranges and the watermark, but those are
 context, not cached report content. Prefer extraction for an exact record or a
 bounded slice rather than building the full report.
 
@@ -103,7 +103,7 @@ per-harness parquet intermediate is rebuilt whole by the clock check only when
 the source has moved since the last write.
 
 Search never silently drops a session. `unreadable` sessions are named in the
-meta record; `unmatched` IDs are reported separately. Nothing needs an explicit
+`# unreadable:` header line; `unmatched` IDs are reported separately. Nothing needs an explicit
 rebuild — the next call retries:
 
 ```bash
@@ -148,9 +148,12 @@ for `extract_by_type`, named `###` sections for the summary tools.
 | Overflow file | Mode-600 plain-text `.txt` under `$TMPDIR/total-recall/`, carrying the WHOLE output. Pruned by later capped calls after 24 hours. Publication is fail-closed (#148): a write failure is an error, never a marker. |
 
 When text would exceed `max_bytes`, the response is the text cut at a line
-boundary followed by the `--- [EOF-TRUNCATED] ---` marker naming the full file
-with a `file://` pointer and `next_offset` (the first full-report line NOT
-returned). Continue with `line_histogram` `mode=extract start=next_offset`.
+boundary followed by the `--- [EOF-TRUNCATED] ---` marker: exactly `tool`,
+`returned_bytes`, `total_bytes`, `total_lines`, `full_report: file://<path>`,
+`next_offset` (the first full-report line NOT returned), and `note`. There is
+no histogram block in the marker — the line histogram is a separate
+`line_histogram` call. Continue with `line_histogram`
+`mode=extract start=next_offset`.
 
 ### Never shrink output with `head`, `tail`, or a filter
 
