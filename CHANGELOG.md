@@ -5,6 +5,23 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.33.4] - 2026-12-27
+
+### Fixed
+
+- The overflow contract is stated consistently across the MCP tool
+  descriptions, the CLI help, and the shipped skill: a response over
+  `max_bytes` is the rendered text cut at a line boundary followed by the
+  `--- [EOF-TRUNCATED] ---` marker (`tool`, `returned_bytes`, `total_bytes`,
+  `total_lines`, `full_report: file://<path>`, `next_offset`, `note`), and the
+  overflow file is the WHOLE text as a mode-600 plain-text `.txt` under
+  `$TMPDIR/total-recall/`, pruned after 24 hours — the line histogram is a
+  separate `line_histogram` call, continued with `mode=extract
+  start=next_offset`. The retired JSON record-array and pure-JSONL overflow
+  descriptions are gone from the tool descriptions, the CLI help, and the
+  skill; the README overflow recipe reads the plain-text file with `rg` or
+  `line_histogram`.
+
 ## [0.33.3] - 2026-12-17
 
 ### Added

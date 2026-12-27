@@ -190,9 +190,13 @@ pub enum Command {
     },
     /// Report what the participants said and did in a session.
     ///
-    /// Returns a compact JSON record array covering the period, compaction
-    /// points, summary-cache blocks, watermark, and the conversation/actions.
-    /// On overflow, an EOF marker names a JSONL file with the remaining records.
+    /// Prints the text report covering the period, compaction points,
+    /// summary-cache blocks, watermark, and the conversation/actions: a
+    /// header line plus the HE SAID / SHE SAID / THEY DID bullet sections.
+    /// On overflow the text is cut at a line boundary and the
+    /// `--- [EOF-TRUNCATED] ---` marker naming the overflow file follows —
+    /// the WHOLE report as a mode-600 plain-text `.txt` under
+    /// `$TMPDIR/total-recall/`, with `next_offset`.
     #[command(name = "he-said-she-said-they-did")]
     HeSaidSheSaidTheyDid,
     /// Extract messages from the selected session as delimited text.
@@ -223,7 +227,10 @@ pub enum Command {
     Skill {
         /// Byte cap on the output. 0 = unbounded (default; stdout is a
         /// stream). Over the cap the text is cut at a line boundary and the
-        /// overflow file (with its line histogram) is named on stdout.
+        /// `--- [EOF-TRUNCATED] ---` marker naming the overflow file follows
+        /// on stdout — the WHOLE guide as a mode-600 plain-text `.txt` under
+        /// `$TMPDIR/total-recall/`. The line histogram is a separate
+        /// `line-histogram` call, never part of the marker.
         #[arg(long, default_value_t = 0)]
         max_bytes: usize,
     },
