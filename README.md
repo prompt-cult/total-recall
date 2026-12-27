@@ -72,8 +72,8 @@ fail-closed, a write failure is an error (#148). Windowed outputs state
 records (`0` keeps them exact) and every clip carries its
 `sid://<session>?record=<key>` pointer to the full record (law 3).
 Never pipe output through `head`, `tail`, or a filter to shrink it: that can
-discard the marker and hide overflow. Extract from the overflow file with `jq`,
-`rg`, or MCP `line_histogram` instead. The
+discard the marker and hide overflow. Extract from the overflow file with `rg`
+or MCP `line_histogram` instead. The
 [tool reference](https://prompt-cult.github.io/total-recall/tools.html#output-and-overflow)
 has the complete contract.
 
