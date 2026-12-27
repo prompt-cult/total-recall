@@ -5,6 +5,23 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.34.0] - 2026-12-27
+
+### Added
+
+- `fast-check`: a time-bounded exact-literal scan over the session stores, as a
+  fast pre-filter that finds hits without indexing and without extraction. One
+  text line per hit (timestamp | session | record | redacted excerpt). The
+  opencode store is scanned by a time-indexed `instr()` query (raw and
+  JSON-body-escaped needle, legacy-gap arm included); the vibe, codex and pi
+  stores by a raw-line byte scan in a modification-time window. Output rides
+  the standard capped-text path: line-boundary cut, the
+  `--- [EOF-TRUNCATED] ---` marker, the mode-600 `.txt` overflow file, and
+  `next_offset` continuation.
+- The override-scoping law (the rules are defaults; a user's override is
+  ticket-scoped and the defaults reset with it) is stated in the CLI help, the
+  MCP `help` tool, and the bundled skill.
+
 ## [0.33.4] - 2026-12-27
 
 ### Fixed

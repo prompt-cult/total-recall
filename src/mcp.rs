@@ -697,7 +697,7 @@ impl TotalRecallServer {
 
     #[tool(
         name = "help",
-        description = "Total-recall MCP tool: return help and version details — the built release version on the first line, followed by the CLI's generated help page (clap) as text. MCP is the preferred mode for harness agents; the core session-mining actions are also available through the CLI. Points to the `skill` tool (or `total-recall skill` on the CLI) for the full tool surface and usage guide. No parameters."
+        description = "Total-recall MCP tool: return help and version details — the built release version on the first line, followed by the CLI's generated help page (clap) as text. MCP is the preferred mode for harness agents; the core session-mining actions are also available through the CLI. Points to the `skill` tool (or `total-recall skill` on the CLI) for the full tool surface and usage guide. No parameters.\n\n## Defaults Law\nEvery rule here is a DEFAULT. The user may override any rule, but an override\nis scoped to the ticket it was given on — when that ticket ends, the defaults\nreset. Additional or follow-on work does NOT inherit an override. When the\nuser's words suggest an override was meant to cover a batch of work and it is\nambiguous, ASK (Q&A) before acting; otherwise revert to the defaults."
     )]
     async fn help_tool(&self) -> Result<CallToolResult, McpError> {
         capped_text(

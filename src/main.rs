@@ -33,10 +33,17 @@ MCP is the preferred mode. The core session-mining actions are also available \
 through the CLI; MCP publishes bare tool names and record-shaped tools return \
 compact JSON arrays.
 
+## Defaults Law
+Every rule here is a DEFAULT. The user may override any rule, but an override
+is scoped to the ticket it was given on — when that ticket ends, the defaults
+reset. Additional or follow-on work does NOT inherit an override. When the
+user's words suggest an override was meant to cover a batch of work and it is
+ambiguous, ASK (Q&A) before acting; otherwise revert to the defaults.
+
 Run `total-recall skill` (CLI) or the `skill` MCP tool for the full usage guide."
 )]
 #[command(
-    after_help = "Run `total-recall skill` (CLI) or the `skill` MCP tool for the full tool-surface and usage guide. The `mcp` subcommand is the preferred mode: run as an MCP server in a harness."
+    after_help = "Run `total-recall skill` (CLI) or the `skill` MCP tool for the full tool-surface and usage guide. The `mcp` subcommand is the preferred mode: run as an MCP server in a harness.\n\nDefaults Law\nEvery rule here is a DEFAULT. The user may override any rule, but an override is scoped to the ticket it was given on — when that ticket ends, the defaults reset. Additional or follow-on work does NOT inherit an override. When the user's words suggest an override was meant to cover a batch of work and it is ambiguous, ASK (Q&A) before acting; otherwise revert to the defaults."
 )]
 pub struct Cli {
     /// Select the harness (`vibe`, `opencode`, `codex`, or `pi`;
@@ -187,6 +194,17 @@ pub enum Command {
         /// Directory substring filter (empty-session-list mode)
         #[arg(long)]
         directory: Option<String>,
+    },
+    /// Time-bounded exact-literal scan over a harness's session store (fast
+    /// pre-filter: finds hits without indexing and without extraction).
+    #[command(name = "fast-check")]
+    FastCheck {
+        /// The exact literal to find (case-sensitive, no regex).
+        #[arg(long, required = true)]
+        literal: String,
+        /// Hours back on the record clock. 0 = unbounded. Default 48.
+        #[arg(long, default_value_t = 48)]
+        hours: u64,
     },
     /// Report what the participants said and did in a session.
     ///
@@ -448,6 +466,59 @@ async fn main() -> Result<()> {
                     std::process::exit(2);
                 });
         print_capped("line_histogram", file_path, output, cli.max_bytes);
+        return Ok(());
+    }
+
+    // `fast-check` is the time-bounded exact-literal scan: its own dual-needle
+    // match — SQL over the opencode store, a raw-line scan over the vibe,
+    // codex and pi file stores — one redacted line per hit, straight to the
+    // capped print path. It takes no session.
+    if let Command::FastCheck { ref literal, hours } = cli.command {
+        let harness = match cli.harness.as_deref() {
+            Some(name) => total_recall::harness::canonical_harness(name),
+            None => {
+                eprintln!(
+                    "error: --harness is required ({})",
+                    total_recall::harness::valid_harnesses()
+                );
+                std::process::exit(2);
+            }
+        };
+        let report = match harness.as_str() {
+            "opencode" => total_recall::fast_check::run(literal, hours, cli.root.as_deref()),
+            "vibe" | "codex" | "pi" => {
+                total_recall::fast_check::jsonl::run(&harness, literal, hours, cli.root.as_deref())
+            }
+            other => {
+                eprintln!(
+                    "error: unknown harness '{other}'. Valid values: {}",
+                    total_recall::harness::valid_harnesses()
+                );
+                std::process::exit(2);
+            }
+        }
+        .unwrap_or_else(|e| {
+            eprintln!("error: {e}");
+            std::process::exit(2);
+        });
+        // 0 = the 16 KiB house flood-control default (the he-said precedent),
+        // never the unbounded doctrine. The overflow scope is the window
+        // shape — never the query text (the scope is rendered into the
+        // overflow FILENAME).
+        let max_bytes = if cli.max_bytes == 0 {
+            total_recall::report_cap::DEFAULT_MAX_BYTES
+        } else {
+            cli.max_bytes
+        };
+        print_capped(
+            "fast-check",
+            &total_recall::fast_check::overflow_scope(hours),
+            report.text,
+            max_bytes,
+        );
+        if report.hit_count == 0 {
+            std::process::exit(1);
+        }
         return Ok(());
     }
 
@@ -929,6 +1000,7 @@ async fn main() -> Result<()> {
 
         Command::Mcp => {}
         Command::Chat { .. } => {}
+        Command::FastCheck { .. } => {}
         Command::ExtractMessages => {
             let limit = if cli.limit == 0 {
                 usize::MAX
