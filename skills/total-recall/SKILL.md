@@ -233,3 +233,10 @@ total-recall --provider mistral chat "hello"
 Or call MCP `chat` with `{"message":"hello"}` (optionally
 `"provider":"mistral"`). This command is harness-free. `skill`, `help`,
 `line_histogram`, and all lossless log-mining tools need no API key.
+
+## Defaults Law
+Every rule here is a DEFAULT. The user may override any rule, but an override
+is scoped to the ticket it was given on — when that ticket ends, the defaults
+reset. Additional or follow-on work does NOT inherit an override. When the
+user's words suggest an override was meant to cover a batch of work and it is
+ambiguous, ASK (Q&A) before acting; otherwise revert to the defaults.
