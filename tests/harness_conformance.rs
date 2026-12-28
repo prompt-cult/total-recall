@@ -916,17 +916,21 @@ fn untimestamped_summary_blocks_are_allowed() {
     assert!(status.tail.is_none(), "{status:?}");
 }
 
-/// Black-box search contract per harness: search needs no index — it reads
-/// through the columnar pipeline (live map + law-2 clock check) and finds the
-/// probe term; after new content lands with a moved source clock, the next
-/// search finds it too, with no explicit rebuild command and no
+/// Black-box search contract per harness: `search` reads only the indexed
+/// store. A session whose per-harness columnar intermediate is absent or
+/// stale fails with the house `unindexed session` error naming fast-check —
+/// never empty results. The indexed session searches as ever; a fresh
+/// read-through index (whole rebuild under the law-2 clock check) makes new
+/// content findable with no rebuild command and no
 /// not_indexed/stale/corrupt vocabulary in the outcome.
 #[test]
-fn search_reads_through_the_pipeline_with_no_shadow_index() {
+fn search_requires_the_indexed_store_and_points_at_fast_check() {
     for (name, factory) in factories() {
         let fixture = factory();
         let adapter = fixture.adapter.as_ref();
         assert!(adapter.payload_stamp(&fixture.partial).is_some(), "{name}");
+        let pipeline = total_recall::read_pipeline::ReadPipeline::new(adapter);
+        pipeline.read_through(&fixture.partial).unwrap();
         let outcome = total_recall::search::search(
             adapter,
             std::slice::from_ref(&fixture.partial),
@@ -941,8 +945,36 @@ fn search_reads_through_the_pipeline_with_no_shadow_index() {
             "{name}: {:?}",
             outcome.unreadable
         );
+        assert!(
+            outcome.unindexed.is_empty(),
+            "{name}: {:?}",
+            outcome.unindexed
+        );
 
+        // The session grows past the intermediate's written time: the index
+        // is stale, i.e. absent, and search fails with the unindexed error.
+        std::thread::sleep(Duration::from_millis(25));
         fixture.touch_with_new_content();
+        let err = total_recall::search::search(
+            adapter,
+            std::slice::from_ref(&fixture.partial),
+            "freshsearchprobe",
+            0,
+            None,
+        )
+        .expect_err("a stale index must not search as empty");
+        assert!(
+            err.contains("unindexed session") && err.contains("fast-check"),
+            "{name}: {err}"
+        );
+
+        // "(or index it)": a fresh read-through index (whole rebuild) finds
+        // the content added after the first search.
+        let through = pipeline.read_through(&fixture.partial).unwrap();
+        assert!(
+            through.rebuilt,
+            "{name}: the stale intermediate must rebuild whole"
+        );
         let outcome = total_recall::search::search(
             adapter,
             std::slice::from_ref(&fixture.partial),
@@ -952,13 +984,8 @@ fn search_reads_through_the_pipeline_with_no_shadow_index() {
         )
         .unwrap();
         assert!(
-            outcome.unreadable.is_empty(),
-            "{name}: {:?}",
-            outcome.unreadable
-        );
-        assert!(
             outcome.hits.iter().any(|h| h.session_id == fixture.id),
-            "content added after the first search is found with no rebuild: {name}: {:?}",
+            "content added after the stale error is found after reindex: {name}: {:?}",
             outcome.hits
         );
     }

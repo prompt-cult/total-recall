@@ -179,7 +179,8 @@ pub enum Command {
         #[arg(long)]
         system: Option<String>,
     },
-    /// Full-text search across sessions, read through the columnar pipeline
+    /// Full-text search across sessions in the indexed store (unindexed
+    /// sessions fail: see fast-check)
     #[command(name = "search")]
     Search {
         /// Search query: whitespace/punctuation-separated tokens, matched
@@ -944,9 +945,12 @@ async fn main() -> Result<()> {
             } else {
                 sessions
             };
-            // Re-homed onto the read pipeline: live session selection, then a
-            // clock-checked columnar read-through per session before the
-            // store scan — no shadow index exists to build or go stale.
+            // Over the indexed store: live session selection, then each
+            // selected session gated on its per-harness columnar
+            // intermediate (the law-2 clock check — no auto-indexing on the
+            // search pass) before the store scan. A session out of the
+            // indexed store fails with `unindexed session … - see fast-check
+            // (or index it)` instead of empty results (GH #170).
             match total_recall::search::search(
                 adapter.as_ref(),
                 &sessions,
@@ -974,6 +978,13 @@ async fn main() -> Result<()> {
                             ", {} unreadable: {}",
                             outcome.unreadable.len(),
                             outcome.unreadable.join(", ")
+                        );
+                    }
+                    if !outcome.unindexed.is_empty() {
+                        header += &format!(
+                            ", {} unindexed: {} - see fast-check",
+                            outcome.unindexed.len(),
+                            outcome.unindexed.join(", ")
                         );
                     }
                     out += &header;

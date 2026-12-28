@@ -101,6 +101,19 @@ fn build_fixture(root: &std::path::Path) {
         )
         .unwrap();
     }
+
+    // Index every fixture session (any read command's read-through does the
+    // same): `search` reads only the indexed store.
+    let adapter = total_recall::OpenCodeAdapter::with_root(root.join("fixture.db"));
+    for id in [
+        "ses_alpha0000000000000000000000aa",
+        "ses_beta00000000000000000000000bb",
+        "ses_old0000000000000000000000000c",
+    ] {
+        total_recall::read_pipeline::ReadPipeline::new(&adapter)
+            .read_through(id)
+            .expect("index the fixture session");
+    }
 }
 
 struct Mcp {

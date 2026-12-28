@@ -44,6 +44,21 @@ pub fn no_session_error(root: &Path, session_id: &str) -> String {
     )
 }
 
+/// Render the search-time failure for sessions that are not in the indexed
+/// store (no columnar intermediate covering the source clock — law 2:
+/// stale means absent). Terse by design: it names the two right moves and
+/// does not lecture — `fast-check` simple literal strings for unindexed or
+/// live sessions (a live session goes stale the moment it grows), or index
+/// the session and search again.
+pub fn unindexed_session_error(session_ids: &[String]) -> String {
+    let ids = session_ids.join(", ");
+    if session_ids.len() == 1 {
+        format!("unindexed session {ids} - see fast-check (or index it)")
+    } else {
+        format!("unindexed sessions {ids} - see fast-check (or index it)")
+    }
+}
+
 /// One native tool call carried by an assistant message. The summary remains
 /// the compact human-readable form; these fields keep the stable identity and
 /// full input available to raw extraction and result pairing.
