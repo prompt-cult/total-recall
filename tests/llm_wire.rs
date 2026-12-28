@@ -1,6 +1,6 @@
-//! Wire/guardrail tests for the `ChatModel` trait impls — everything runs
+//! Wire/guardrail tests for the `ChatModel` trait impl — everything runs
 //! against a `TcpListener` mock on 127.0.0.1:0, never the real API.
-//! Replaces the purged GroqChat guardrail/redaction suites.
+//! Replaces the purged per-vendor guardrail/redaction suites.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -9,7 +9,7 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
-use total_recall::llm::{ChatModel, GroqChat, MAX_INPUT_TOKENS_PER_CALL, MistralChat};
+use total_recall::llm::{ChatModel, Client, MAX_INPUT_TOKENS_PER_CALL, ProviderDef, provider_def};
 
 struct MockServer {
     url: String,
@@ -116,10 +116,23 @@ fn chat_json(content: &str) -> String {
     .to_string()
 }
 
+fn groq_def() -> &'static ProviderDef {
+    provider_def("groq").expect("groq is in the provider table")
+}
+
+fn mistral_def() -> &'static ProviderDef {
+    provider_def("mistral").expect("mistral is in the provider table")
+}
+
+fn ollama_def() -> &'static ProviderDef {
+    provider_def("ollama").expect("ollama is in the provider table")
+}
+
 #[tokio::test]
 async fn chat_once_round_trips_through_the_trait() {
     let server = MockServer::start(vec![(200, chat_json("pong"))]).await;
-    let model: Box<dyn ChatModel> = Box::new(MistralChat::with_endpoint(
+    let model: Box<dyn ChatModel> = Box::new(Client::with_endpoint(
+        mistral_def(),
         "test-key".into(),
         "mistral-small-latest".into(),
         server.url.clone(),
@@ -135,9 +148,10 @@ async fn chat_once_round_trips_through_the_trait() {
 #[tokio::test]
 async fn reasoning_effort_is_sent_only_by_the_reasoning_model() {
     let server = MockServer::start(vec![(200, chat_json("ok"))]).await;
-    let groq = GroqChat::with_endpoint("k".into(), "groq-3".into(), server.url.clone());
+    let groq = Client::with_endpoint(groq_def(), "k".into(), "groq-3".into(), server.url.clone());
     groq.chat_once("", "hi", 100).await.unwrap();
-    let mistral = MistralChat::with_endpoint(
+    let mistral = Client::with_endpoint(
+        mistral_def(),
         "k".into(),
         "mistral-small-latest".into(),
         server.url.clone(),
@@ -160,13 +174,34 @@ async fn reasoning_effort_is_sent_only_by_the_reasoning_model() {
 }
 
 #[tokio::test]
+async fn ollama_sends_no_reasoning_effort_and_the_default_model() {
+    let server = MockServer::start(vec![(200, chat_json("ok"))]).await;
+    let ollama = Client::with_endpoint(
+        ollama_def(),
+        "k".into(),
+        "mimo-v2.6-flash".into(),
+        server.url.clone(),
+    );
+    assert_eq!(ollama.vendor(), "ollama");
+    ollama.chat_once("", "hi", 100).await.unwrap();
+    let bodies = server.request_bodies();
+    assert_eq!(bodies.len(), 1);
+    assert!(
+        !bodies[0].contains("reasoning_effort"),
+        "ollama omits it: {}",
+        bodies[0]
+    );
+    assert!(bodies[0].contains("mimo-v2.6-flash"), "{}", bodies[0]);
+}
+
+#[tokio::test]
 async fn http_error_is_labelled_with_the_vendor() {
     let server = MockServer::start(vec![(
         402,
         r#"{"error":{"message":"free tier quota exceeded"}}"#.to_string(),
     )])
     .await;
-    let model = MistralChat::with_endpoint("k".into(), "m".into(), server.url.clone());
+    let model = Client::with_endpoint(mistral_def(), "k".into(), "m".into(), server.url.clone());
     let err = model.chat_once("", "hi", 100).await.unwrap_err();
     let msg = format!("{err:#}");
     assert!(msg.contains("mistral API error 402"), "{msg}");
@@ -176,7 +211,7 @@ async fn http_error_is_labelled_with_the_vendor() {
 #[tokio::test]
 async fn secrets_are_redacted_on_the_wire() {
     let server = MockServer::start(vec![(200, chat_json("ok"))]).await;
-    let model = GroqChat::with_endpoint("k".into(), "m".into(), server.url.clone());
+    let model = Client::with_endpoint(groq_def(), "k".into(), "m".into(), server.url.clone());
     let secret = "sk-abc123def456ghi789jkl012mno345pqr678stu901vwx234yz567";
     model
         .chat_once("", &format!("my key is {secret} please help"), 100)
@@ -194,7 +229,7 @@ async fn secrets_are_redacted_on_the_wire() {
 #[tokio::test]
 async fn input_cap_is_enforced_before_any_request() {
     let server = MockServer::start(vec![(200, chat_json("ok"))]).await;
-    let model = MistralChat::with_endpoint("k".into(), "m".into(), server.url.clone());
+    let model = Client::with_endpoint(mistral_def(), "k".into(), "m".into(), server.url.clone());
     let huge = "x".repeat(MAX_INPUT_TOKENS_PER_CALL * 4 + 100);
     let err = model.compact("", &huge).await.unwrap_err();
     assert!(format!("{err:#}").contains("prompt too large"));
@@ -204,7 +239,7 @@ async fn input_cap_is_enforced_before_any_request() {
 #[tokio::test]
 async fn compact_batch_pairs_runs_all_calls_in_order() {
     let server = MockServer::start(vec![(200, chat_json("ok"))]).await;
-    let model = GroqChat::with_endpoint("k".into(), "m".into(), server.url.clone());
+    let model = Client::with_endpoint(groq_def(), "k".into(), "m".into(), server.url.clone());
     let out = model
         .compact_batch_pairs(vec![
             ("s".into(), "p1".into()),

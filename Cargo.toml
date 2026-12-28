@@ -40,6 +40,8 @@ default = ["groq"]
 groq = ["dep:dotenvy"]
 # Mistral (`--provider mistral`), an OpenAI-compatible chat completions API.
 mistral = ["dep:dotenvy"]
+# Ollama (`--provider ollama`), an OpenAI-compatible chat completions API.
+ollama = ["dep:dotenvy"]
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }
