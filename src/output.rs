@@ -119,6 +119,12 @@ pub fn render_search(outcome: &SearchOutcome) -> String {
             outcome.unreadable.join(", ")
         ));
     }
+    if !outcome.unindexed.is_empty() {
+        out.push_str(&format!(
+            "# unindexed: {} - see fast-check\n",
+            outcome.unindexed.join(", ")
+        ));
+    }
     for hit in &outcome.hits {
         out.push_str(&format!(
             "- {:.4} | {} | {} | {}{} | {}\n",
@@ -420,6 +426,7 @@ pub fn render_hit(hit: &Hit) -> String {
         sessions_with_hits: 0,
         unmatched: vec![],
         unreadable: vec![],
+        unindexed: vec![],
         hits: vec![hit.clone()],
     })
 }

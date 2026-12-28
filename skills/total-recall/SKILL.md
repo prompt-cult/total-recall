@@ -131,6 +131,13 @@ Hits are `- score | session_id | ts | ROLE | fragment` bullets ordered by
 token-occurrence score; `[thinking]` marks a match in reasoning. Unreadable
 sessions are named in the `# unreadable:` header line.
 
+**Do not `index` or `search` current (live) sessions.** The index goes
+stale the moment the session keeps growing and is immediately useless.
+`search` reads only the indexed store and fails with
+`unindexed session <id> - see fast-check (or index it)` for anything
+without a fresh index. Use `fast-check` with simple literal strings instead
+(repeat for more strings).
+
 ## Response shapes and overflow
 
 MCP transport is JSON-RPC 2.0 over stdio. Every tool returns TEXT (laws 4-5):

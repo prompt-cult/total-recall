@@ -468,10 +468,13 @@ fn test_opencode_reasoning_e2e_searchable_as_thinking_via_pipeline() {
     .unwrap();
     drop(conn);
 
-    // Black-box contract: search works with NO pre-built index — it reads
-    // through the columnar pipeline (live map + clock check + whole rebuild
-    // of the per-harness parquet) and then scans the store's messages.
+    // Black-box contract: search reads only the indexed store — the session
+    // is indexed through the columnar pipeline read-through (live map + clock
+    // check + whole rebuild of the per-harness parquet), and then search
+    // scans the store's messages.
     let adapter = OpenCodeAdapter::with_root(&path);
+    let pipeline = total_recall::read_pipeline::ReadPipeline::new(&adapter);
+    pipeline.read_through("ses_fixture0001aaaa").unwrap();
     let outcome = total_recall::search::search(&adapter, &[], "electriczebra", 0, None).unwrap();
     assert_eq!(outcome.sessions_searched, 1);
     assert!(outcome.unreadable.is_empty(), "{:?}", outcome.unreadable);
@@ -496,34 +499,46 @@ fn test_opencode_reasoning_e2e_searchable_as_thinking_via_pipeline() {
         .join("ses_fixture0001aaaa.parquet");
     assert!(artifact.is_file(), "read-through artifact: {artifact:?}");
 
-    // The clock check is the only freshness regime: moving the source clock
-    // past the intermediate's written time invalidates it, and the next
-    // read-through rebuilds it whole — no explicit rebuild command exists.
-    // Content added after the first search is then found by search.
+    // The clock check is the only freshness regime: content added past the
+    // intermediate's written time makes the index stale, i.e. absent, and
+    // search fails with the unindexed error naming fast-check instead of
+    // silently returning nothing.
+    std::thread::sleep(std::time::Duration::from_millis(25));
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
     let conn = Connection::open(&path).unwrap();
-    let future_ms = 4_000_000_000_000i64; // 2096 in ms — past any written_at
     conn.execute(
         "INSERT INTO message (id, session_id, time_created, time_updated, data)
          VALUES ('msg6', 'ses_fixture0001aaaa', ?1, ?1, ?2)",
-        rusqlite::params![future_ms, r#"{"role":"user","time":{"created":6000}}"#],
+        rusqlite::params![stamp, r#"{"role":"user","time":{"created":6000}}"#],
     )
     .unwrap();
     conn.execute(
         "INSERT INTO part (id, message_id, session_id, time_created, time_updated, data)
          VALUES ('part8', 'msg6', 'ses_fixture0001aaaa', ?1, ?1, ?2)",
         rusqlite::params![
-            future_ms,
+            stamp,
             r#"{"type":"text","text":"the latezebra arrives after the first search"}"#
         ],
     )
     .unwrap();
     conn.execute(
         "UPDATE session SET time_updated = ?1 WHERE id = 'ses_fixture0001aaaa'",
-        rusqlite::params![future_ms],
+        rusqlite::params![stamp],
     )
     .unwrap();
     drop(conn);
-    let pipeline = total_recall::read_pipeline::ReadPipeline::new(&adapter);
+    let err = total_recall::search::search(&adapter, &[], "latezebra", 0, None)
+        .expect_err("a stale index must not search as empty");
+    assert!(
+        err.contains("unindexed session") && err.contains("fast-check"),
+        "{err}"
+    );
+
+    // "(or index it)": a fresh read-through index (whole rebuild) makes the
+    // new content findable — no explicit rebuild command exists.
     let through = pipeline.read_through("ses_fixture0001aaaa").unwrap();
     assert!(
         through.rebuilt,
@@ -539,7 +554,7 @@ fn test_opencode_reasoning_e2e_searchable_as_thinking_via_pipeline() {
             .hits
             .iter()
             .any(|h| h.fragment.contains("latezebra")),
-        "search after the clock-check rebuild must find the new content:\n{:?}",
+        "search after the reindex must find the new content:\n{:?}",
         outcome.hits
     );
 }

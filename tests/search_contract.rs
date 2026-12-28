@@ -1,14 +1,20 @@
-//! Black-box contract for the re-homed `search` command (GH #89 slice 2):
-//! full-text search over sessions with NO shadow index — the session is
-//! selected from the LIVE session map and read through the columnar pipeline
-//! (clock check + whole rebuild of the per-harness parquet when stale), then
-//! the query tokens are matched against the store's messages. Contracts proven
-//! here, against a fixture store, through the CLI and MCP surfaces only:
+//! Black-box contract for the re-homed `search` command (GH #89 slice 2,
+//! amended by GH #170): full-text search over sessions with NO shadow index —
+//! the session is selected from the LIVE session map, gated on the indexed
+//! store (the per-harness columnar intermediate covering the source clock),
+//! then the query tokens are matched against the store's messages. Contracts
+//! proven here, against a fixture store, through the CLI and MCP surfaces
+//! only:
 //!
-//! - search finds a hit with no index ever built, and never creates a
-//!   `.tantivy` directory — the intermediate lives under `.tr_intermediates`;
-//! - a changed payload is found by the next search with no explicit rebuild
-//!   (the law-2 clock check is the only freshness regime);
+//! - a search against an unindexed session fails with the house
+//!   `unindexed session` error naming fast-check (and index) — never empty
+//!   results — on the CLI and the MCP `search` tool alike;
+//! - a search against indexed sessions behaves exactly as before, and never
+//!   creates a `.tantivy` directory — the intermediate lives under
+//!   `.tr_intermediates`;
+//! - a changed payload goes stale and errors the same way; a fresh
+//!   read-through index surfaces the new content (the law-2 clock check is
+//!   the only freshness regime);
 //! - the MCP `search` tool returns the record array (meta + hit records) and
 //!   names unmatched session ids in `unmatched`; the removed index tools are
 //!   absent from tools/list;
@@ -87,6 +93,16 @@ fn assert_intermediate(root: &Path) {
     );
 }
 
+/// "Index it": materialize the per-harness columnar intermediate through the
+/// read pipeline — what any read command's read-through does. `search` itself
+/// reads only the indexed store and never builds one.
+fn index_session(root: &Path) {
+    let adapter = adapter(root);
+    total_recall::read_pipeline::ReadPipeline::new(&adapter)
+        .read_through(SESSION_ID)
+        .expect("index the fixture session");
+}
+
 /// Child working directory outside the repo: dotenv must never walk up to
 /// the developer's .env from a spawned total-recall process.
 fn child_cwd(tag: &str) -> PathBuf {
@@ -120,9 +136,60 @@ fn run(root: &Path, command: &str) -> std::process::Output {
 }
 
 #[test]
-fn cli_search_finds_hits_with_no_index_and_materializes_the_intermediate() {
+fn search_over_an_unindexed_session_errors_naming_fast_check() {
+    let root = common::scratch::scratch("search_unindexed_error");
+    let _path = payload(&root, "unindexedprobe");
+
+    // Library: the selected session is not in the indexed store, so the
+    // search fails with the house unindexed error instead of returning empty
+    // results. The message names fast-check and index.
+    let adapter = adapter(&root);
+    let err = total_recall::search::search(
+        &adapter,
+        &[SESSION_ID.to_string()],
+        "unindexedprobe",
+        0,
+        None,
+    )
+    .expect_err("an unindexed session must not search as empty");
+    assert!(err.contains("unindexed session"), "{err}");
+    assert!(err.contains(SESSION_ID), "{err}");
+    assert!(err.contains("fast-check"), "{err}");
+    assert!(err.contains("index"), "{err}");
+
+    // The window form ("every session in its directory / hours window")
+    // fails the same way.
+    let err = total_recall::search::search(&adapter, &[], "unindexedprobe", 0, None)
+        .expect_err("an all-unindexed window must not search as empty");
+    assert!(err.contains("unindexed session"), "{err}");
+    assert!(err.contains("fast-check"), "{err}");
+
+    // CLI path: non-zero exit, the error on stderr names fast-check.
+    let output = run(&root, "--session abcdef01 search --query unindexedprobe");
+    assert!(!output.status.success(), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("unindexed session"), "{stderr}");
+    assert!(stderr.contains(SESSION_ID), "{stderr}");
+    assert!(stderr.contains("fast-check"), "{stderr}");
+
+    // MCP path: a tool error carrying the same message.
+    let mut mcp = Mcp::spawn();
+    let (err, text) = mcp.call(
+        "search",
+        json!({"query":"mcpprobe","session_id":SESSION_PARTIAL,"hours_back":0}),
+    );
+    assert!(err, "an unindexed session must be a tool error: {text}");
+    assert!(text.contains("unindexed session"), "{text}");
+    assert!(text.contains(SESSION_ID), "{text}");
+    assert!(text.contains("fast-check"), "{text}");
+}
+
+#[test]
+fn search_over_indexed_sessions_behaves_exactly_as_before() {
     let root = common::scratch::scratch("search_contract_basic");
     let _path = payload(&root, "the contractprobe term is here");
+    index_session(&root);
+    assert_intermediate(&root);
 
     // Library-level contract through the public search entry point.
     let adapter = adapter(&root);
@@ -138,6 +205,7 @@ fn cli_search_finds_hits_with_no_index_and_materializes_the_intermediate() {
     assert_eq!(outcome.sessions_with_hits, 1);
     assert!(outcome.unmatched.is_empty());
     assert!(outcome.unreadable.is_empty(), "{:?}", outcome.unreadable);
+    assert!(outcome.unindexed.is_empty(), "{:?}", outcome.unindexed);
     assert!(
         outcome
             .hits
@@ -147,7 +215,6 @@ fn cli_search_finds_hits_with_no_index_and_materializes_the_intermediate() {
         outcome.hits
     );
     assert_no_shadow_index(&root);
-    assert_intermediate(&root);
 
     // CLI contract: same outcome through the binary.
     let output = run(&root, "--session abcdef01 search --query contractprobe");
@@ -161,30 +228,109 @@ fn cli_search_finds_hits_with_no_index_and_materializes_the_intermediate() {
     assert!(!stdout.contains("not indexed"), "{stdout}");
     assert!(!stdout.contains("stale"), "{stdout}");
     assert_no_shadow_index(&root);
+
+    // MCP contract: same outcome through the tool.
+    let mut mcp = Mcp::spawn();
+    index_session(&mcp.root);
+    let (err, text) = mcp.call(
+        "search",
+        json!({"query":"mcpprobe","session_id":SESSION_PARTIAL,"hours_back":0}),
+    );
+    assert!(!err, "{text}");
+    let header = common::text::header(&text);
+    assert!(header.contains("# search — query:"), "{header}");
+    assert!(
+        header.contains("1 selected, 1 searched, 1 with hits"),
+        "{header}"
+    );
+    let hits = common::text::bullets(&text);
+    assert_eq!(hits.len(), 1, "one hit bullet: {text}");
+    assert!(hits[0].contains(SESSION_ID), "{:?}", hits[0]);
+    assert!(hits[0].contains("mcpprobe"), "{:?}", hits[0]);
+    assert_no_shadow_index(&mcp.root);
+    assert_intermediate(&mcp.root);
+}
+
+/// The mixed window: the indexed session searches as before and the
+/// unindexed neighbor is named with the fast-check pointer, never silently
+/// skipped.
+#[test]
+fn search_names_unindexed_sessions_in_a_mixed_window() {
+    let root = common::scratch::scratch("search_mixed_window");
+    let _path = payload(&root, "indexedprobe content");
+    // A second, readable session that is never indexed.
+    let other = "session_20261211_140000_ffee02";
+    let other_dir = session_dir(&root).parent().unwrap().join(other);
+    std::fs::create_dir_all(&other_dir).unwrap();
+    std::fs::write(
+        other_dir.join("meta.json"),
+        serde_json::json!({"title":"unindexed","start_time":"2026-12-11T14:00:00Z","end_time":"2026-12-11T14:00:00Z"}).to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        other_dir.join("messages.jsonl"),
+        format!(
+            "{}\n",
+            json!({"role":"user","content":"otherprobe","tool_calls_summary":[],
+                   "timestamp":"2026-12-11T14:00:00Z","injected":false})
+        ),
+    )
+    .unwrap();
+    index_session(&root);
+
+    let adapter = adapter(&root);
+    let outcome = total_recall::search::search(&adapter, &[], "probe", 0, None).unwrap();
+    assert_eq!(outcome.sessions_selected, 2);
+    assert_eq!(
+        outcome.sessions_searched, 1,
+        "the unindexed session is not searched"
+    );
+    assert_eq!(outcome.unindexed, [other]);
+    assert!(
+        outcome.hits.iter().all(|h| h.session_id == SESSION_ID),
+        "only the indexed session yields hits: {:?}",
+        outcome.hits
+    );
+
+    let text = total_recall::output::render_search(&outcome);
+    assert!(
+        text.contains("# unindexed: ") && text.contains(other),
+        "{text}"
+    );
+    assert!(text.contains("fast-check"), "{text}");
 }
 
 #[test]
-fn cli_search_finds_changed_payload_with_no_explicit_rebuild() {
+fn search_goes_stale_when_the_session_grows_and_points_at_fast_check() {
     let root = common::scratch::scratch("search_contract_clock");
-    let path = payload(&root, "beforeprobe");
+    let _path = payload(&root, "beforeprobe");
+    index_session(&root);
     let adapter = adapter(&root);
     let first =
         total_recall::search::search(&adapter, &[SESSION_ID.to_string()], "beforeprobe", 0, None)
             .unwrap();
     assert_eq!(first.hits.len(), 1, "{first:?}");
 
-    // Change the payload AND push the source clock past the intermediate's
-    // written time: the law-2 clock check must invalidate, the next search
-    // rebuilds whole, and the new content is found — no rebuild command.
+    // The session keeps growing past the intermediate's written time: the
+    // index goes stale the moment a live session grows, and search fails
+    // with the unindexed error naming fast-check instead of empty results.
+    std::thread::sleep(std::time::Duration::from_millis(25));
     payload(&root, "afterprobe");
-    let future = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
-    std::fs::File::options()
-        .write(true)
-        .open(&path)
-        .unwrap()
-        .set_modified(future)
-        .unwrap();
+    let err =
+        total_recall::search::search(&adapter, &[SESSION_ID.to_string()], "afterprobe", 0, None)
+            .expect_err("a stale index must not search as empty");
+    assert!(err.contains("unindexed session"), "{err}");
+    assert!(err.contains(SESSION_ID), "{err}");
+    assert!(err.contains("fast-check"), "{err}");
+    let output = run(&root, "--session abcdef01 search --query afterprobe");
+    assert!(!output.status.success(), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("unindexed session"), "{stderr}");
+    assert!(stderr.contains("fast-check"), "{stderr}");
 
+    // "(or index it)": a fresh read-through index — whole rebuild under the
+    // law-2 clock check, no rebuild command — makes the new content findable
+    // and the old payload is replaced, not doubled.
     let pipeline = total_recall::read_pipeline::ReadPipeline::new(&adapter);
     let through = pipeline.read_through(SESSION_ID).unwrap();
     assert!(
@@ -200,7 +346,7 @@ fn cli_search_finds_changed_payload_with_no_explicit_rebuild() {
             .hits
             .iter()
             .any(|h| h.fragment.contains("afterprobe")),
-        "the rebuilt read-through must surface the new content:\n{:?}",
+        "the rebuilt index must surface the new content:\n{:?}",
         outcome.hits
     );
     assert!(
@@ -372,6 +518,7 @@ impl Drop for Mcp {
 #[test]
 fn mcp_search_returns_the_hit_record_array_and_retires_the_index_tools() {
     let mut mcp = Mcp::spawn();
+    index_session(&mcp.root);
 
     // tools/list advertises `search`; the deleted index tools are gone.
     let tools = mcp.tools();
@@ -447,6 +594,7 @@ fn mcp_search_returns_the_hit_record_array_and_retires_the_index_tools() {
 fn search_names_unreadable_sessions_and_does_not_count_them_as_searched() {
     let root = common::scratch::scratch("search_unreadable");
     let _path = payload(&root, "searchable probe content");
+    index_session(&root);
     // A second session whose payload is a directory (EISDIR on read).
     let broken_dir = session_dir(&root)
         .parent()

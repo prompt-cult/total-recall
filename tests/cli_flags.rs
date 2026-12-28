@@ -779,6 +779,25 @@ fn search_global_session_selects_only_that_session() {
     std::fs::create_dir_all(&broken).unwrap();
     std::fs::write(broken.join("meta.json"), r#"{"title":"broken synthetic"}"#).unwrap();
 
+    // Index only the selected session: any read command's pipeline
+    // read-through materializes its intermediate, and `search` reads only
+    // the indexed store.
+    let index_cwd = child_cwd("search_global_session_index");
+    let indexed = bin(&index_cwd)
+        .args([
+            "--harness",
+            "vibe",
+            "--root",
+            store.to_str().unwrap(),
+            "--session",
+            "alpha",
+            "profile",
+        ])
+        .output()
+        .expect("index the selected session through profile");
+    assert!(indexed.status.success(), "{indexed:?}");
+    let _ = std::fs::remove_dir_all(&index_cwd);
+
     let cwd = child_cwd("search_global_session");
     let output = bin(&cwd)
         .args([
@@ -815,7 +834,7 @@ fn search_global_session_selects_only_that_session() {
         "unrelated broken store was read: {stderr}"
     );
 
-    // The read-through materialized only the selected session's
+    // The indexing read-through materialized only the selected session's
     // per-harness intermediate; the shadow index root never appears.
     let intermediate_root = root.join(".tr_intermediates");
     assert!(
