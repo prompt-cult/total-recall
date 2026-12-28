@@ -13,6 +13,7 @@ pub mod rollout;
 pub mod search;
 pub mod sid_uri;
 pub mod summary_cache;
+pub mod ticket_store;
 pub mod todo_history;
 pub mod version;
 

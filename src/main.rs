@@ -208,6 +208,25 @@ pub enum Command {
         #[arg(long, default_value_t = 48)]
         hours: u64,
     },
+    /// Novate or adopt a ticket between sessions (the shared ticket store).
+    ///
+    /// Moves ticket --id to a new owner session id and records the novation
+    /// as a comment naming the before owner + ticket and the after owner +
+    /// ticket. Owner-gated like every ticket mutation: --from-session must
+    /// name the ticket's current owner — a mismatch is refused and names the
+    /// true owner. The ticket body and history are untouched.
+    #[command(name = "transfer-ticket")]
+    TransferTicket {
+        /// Ticket number in the shared ticket store.
+        #[arg(long)]
+        id: i64,
+        /// The ticket's current owning session id (the owner gate).
+        #[arg(long)]
+        from_session: String,
+        /// The target owner session id the ticket is novated to.
+        #[arg(long)]
+        to_session: String,
+    },
     /// Report what the participants said and did in a session.
     ///
     /// Prints the text report covering the period, compaction points,
@@ -520,6 +539,32 @@ async fn main() -> Result<()> {
         );
         if report.hit_count == 0 {
             std::process::exit(1);
+        }
+        return Ok(());
+    }
+
+    // `transfer-ticket` is harness-free: it moves a ticket to a new owner
+    // session id in the shared ticket store (the sqlite DB behind the ticket
+    // tools) and records the novation as one comment — never a rollout store.
+    if let Command::TransferTicket {
+        id,
+        ref from_session,
+        ref to_session,
+    } = cli.command
+    {
+        match total_recall::ticket_store::transfer_ticket(
+            &total_recall::ticket_store::ticket_db_path(),
+            id,
+            from_session,
+            to_session,
+        ) {
+            Ok(novation) => {
+                println!("{}", novation.summary());
+            }
+            Err(e) => {
+                eprintln!("error: {e}");
+                std::process::exit(2);
+            }
         }
         return Ok(());
     }
@@ -1031,6 +1076,7 @@ async fn main() -> Result<()> {
             print_capped("extract_messages", &session_id, text, cli.max_bytes);
         }
         Command::LineHistogram { .. } => unreachable!("handled before harness setup"),
+        Command::TransferTicket { .. } => unreachable!("handled before harness setup"),
         Command::HeSaidSheSaidTheyDid => {
             // 0 = the tool's default cap; the CLI stream is capped the same
             // way the MCP envelope is.
