@@ -5,6 +5,32 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.35.0] - 2026-12-28
+
+### Added
+
+- Ollama as the third summary-LLM provider (GH #168): `--provider ollama`,
+  `OLLAMA_API_KEY`, the OpenAI-compatible `ollama.com/v1/chat/completions`
+  endpoint, and `mimo-v2.6-flash` as the default model. The model is
+  overridable from the environment (`TOTAL_RECALL_LLM_MODEL`, fallback
+  `OLLAMA_MODEL`) without a rebuild. Selection precedence follows table
+  order: `GROQ_API_KEY`, then `MISTRAL_API_KEY`, then `OLLAMA_API_KEY`.
+  Like Mistral, Ollama is not a reasoning provider, so no
+  `reasoning_effort` field is sent. Every surface that names the providers
+  gained Ollama: the MCP tool descriptions, the CLI `--provider` help, the
+  bundled skill, and the documentation (English and the Chinese mirror),
+  plus the `mcp-setup` key list.
+- Cargo feature `ollama` for parity with the per-vendor `groq` and
+  `mistral` features.
+
+### Fixed
+
+- The provider table rationalisation (GH #167): the per-vendor `ChatModel`
+  impls are one static `PROVIDERS` table with one generic `Client` and one
+  override path, and the Mistral model override resolves through the same
+  shared path as Groq's (`TOTAL_RECALL_LLM_MODEL`, fallback
+  `MISTRAL_MODEL`) instead of being ignored.
+
 ## [0.34.0] - 2026-12-27
 
 ### Added

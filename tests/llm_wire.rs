@@ -124,6 +124,10 @@ fn mistral_def() -> &'static ProviderDef {
     provider_def("mistral").expect("mistral is in the provider table")
 }
 
+fn ollama_def() -> &'static ProviderDef {
+    provider_def("ollama").expect("ollama is in the provider table")
+}
+
 #[tokio::test]
 async fn chat_once_round_trips_through_the_trait() {
     let server = MockServer::start(vec![(200, chat_json("pong"))]).await;
@@ -167,6 +171,27 @@ async fn reasoning_effort_is_sent_only_by_the_reasoning_model() {
     );
     assert!(bodies[0].contains("groq-3"));
     assert!(bodies[1].contains("mistral-small-latest"));
+}
+
+#[tokio::test]
+async fn ollama_sends_no_reasoning_effort_and_the_default_model() {
+    let server = MockServer::start(vec![(200, chat_json("ok"))]).await;
+    let ollama = Client::with_endpoint(
+        ollama_def(),
+        "k".into(),
+        "mimo-v2.6-flash".into(),
+        server.url.clone(),
+    );
+    assert_eq!(ollama.vendor(), "ollama");
+    ollama.chat_once("", "hi", 100).await.unwrap();
+    let bodies = server.request_bodies();
+    assert_eq!(bodies.len(), 1);
+    assert!(
+        !bodies[0].contains("reasoning_effort"),
+        "ollama omits it: {}",
+        bodies[0]
+    );
+    assert!(bodies[0].contains("mimo-v2.6-flash"), "{}", bodies[0]);
 }
 
 #[tokio::test]

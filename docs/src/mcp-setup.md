@@ -88,9 +88,10 @@ pi mcp list
 
 The examples above need no key and expose only lossless tools. The default
 build also compiles no LLM vendor; use a provider-enabled release or build with
-`--features groq`, `--features mistral`, or both. Once a provider is
-compiled in, add its key to the same server environment to make the three
-opt-in summary-LLM tools appear in `tools/list`. For a Groq-first build:
+`--features groq`, `--features mistral`, `--features ollama`, or a
+combination. Once a provider is compiled in, add its key to the same server
+environment to make the three opt-in summary-LLM tools appear in
+`tools/list`. For a Groq-first build:
 
 ```toml
 env = { HARNESS = "vibe", GROQ_API_KEY = "your-key" }
@@ -100,7 +101,8 @@ In OpenCode, add `"GROQ_API_KEY": "your-key"` to `environment`; in Codex,
 add it under `[mcp_servers.total-recall-codex.env]`; in Pi, pass another
 `--env GROQ_API_KEY=your-key` before `--`.
 
-For a Mistral-only build, set `MISTRAL_API_KEY` instead. The three newly
+For a Mistral-only build, set `MISTRAL_API_KEY` instead; for an Ollama-only
+build, set `OLLAMA_API_KEY`. The three newly
 visible tools are `summarise_from`, `prior_period_summary`, and
 `chat`. Without a valid key, they stay hidden and direct calls
 are refused before any request. `chat` accepts an MCP

@@ -214,7 +214,7 @@ pub struct SummariseFromParams {
     )]
     pub from_id: i64,
     #[schemars(
-        description = "Optional LLM provider name: `groq` or `mistral`. Omit for the provider selected from the environment (whichever vendor key is configured)."
+        description = "Optional LLM provider name: `groq`, `mistral` or `ollama`. Omit for the provider selected from the environment (whichever vendor key is configured)."
     )]
     #[serde(default)]
     pub provider: String,
@@ -235,7 +235,7 @@ pub struct ChatParams {
     #[serde(default)]
     pub system: String,
     #[schemars(
-        description = "Optional summary-LLM provider name: `groq` or `mistral`. Omit for the provider selected from the environment."
+        description = "Optional summary-LLM provider name: `groq`, `mistral` or `ollama`. Omit for the provider selected from the environment."
     )]
     #[serde(default)]
     pub provider: String,
@@ -262,7 +262,7 @@ pub struct PriorPeriodSummaryParams {
     #[serde(default = "default_hours")]
     pub hours_back: i64,
     #[schemars(
-        description = "Optional LLM provider name: `groq` or `mistral`. Omit for the provider selected from the environment (whichever vendor key is configured)."
+        description = "Optional LLM provider name: `groq`, `mistral` or `ollama`. Omit for the provider selected from the environment (whichever vendor key is configured)."
     )]
     #[serde(default)]
     pub provider: String,
@@ -1182,7 +1182,7 @@ impl TotalRecallServer {
 
     #[tool(
         name = "chat",
-        description = "Total-recall MCP tool: THE one-call key check — chat once with the selected summary-LLM provider and get the reply as TEXT — a `# chat` header (model, max_tokens), the reply text, and a `---` footer line with elapsed_s, the prompt/completion/total token counts, and the finish_reason. The key guard runs FIRST: the selected provider's key (GROQ_API_KEY for Groq, MISTRAL_API_KEY for Mistral) missing or empty and the call is refused with the setup places named — the MCP environment block (docs/src/mcp-setup.md), an export in the shell, or a .env at/above the working directory — and the request is never attempted. Params: message (required), max_tokens (default 4000, ceiling 32000), system (optional), provider (optional; groq|mistral; default = the provider selected from the environment). Over the 16384-byte cap the text is cut at a line boundary and followed by the `--- [EOF-TRUNCATED] ---` marker (tool, returned_bytes, total_bytes, total_lines, full_report: file://<path>, next_offset, note); the WHOLE text is the mode-600 plain-text `.txt` overflow file under `$TMPDIR/total-recall/`, pruned after 24 hours. Continue with line_histogram mode=extract start=next_offset; the line histogram is a separate line_histogram call, never part of the marker."
+        description = "Total-recall MCP tool: THE one-call key check — chat once with the selected summary-LLM provider and get the reply as TEXT — a `# chat` header (model, max_tokens), the reply text, and a `---` footer line with elapsed_s, the prompt/completion/total token counts, and the finish_reason. The key guard runs FIRST: the selected provider's key (GROQ_API_KEY for Groq, MISTRAL_API_KEY for Mistral, OLLAMA_API_KEY for Ollama) missing or empty and the call is refused with the setup places named — the MCP environment block (docs/src/mcp-setup.md), an export in the shell, or a .env at/above the working directory — and the request is never attempted. Params: message (required), max_tokens (default 4000, ceiling 32000), system (optional), provider (optional; groq|mistral|ollama; default = the provider selected from the environment). Over the 16384-byte cap the text is cut at a line boundary and followed by the `--- [EOF-TRUNCATED] ---` marker (tool, returned_bytes, total_bytes, total_lines, full_report: file://<path>, next_offset, note); the WHOLE text is the mode-600 plain-text `.txt` overflow file under `$TMPDIR/total-recall/`, pruned after 24 hours. Continue with line_histogram mode=extract start=next_offset; the line histogram is a separate line_histogram call, never part of the marker."
     )]
     async fn chat(
         &self,

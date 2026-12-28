@@ -10,8 +10,8 @@
 //! Selection is by environment, zero preference: [`from_env`] uses the
 //! explicitly requested provider when given, otherwise whichever provider's
 //! key is configured first in table order (`GROQ_API_KEY`, then
-//! `MISTRAL_API_KEY`). The model resolves as `TOTAL_RECALL_LLM_MODEL`, then
-//! the provider's own `*_MODEL` variable, then the table default. A user
+//! `MISTRAL_API_KEY`, then `OLLAMA_API_KEY`). The model resolves as
+//! `TOTAL_RECALL_LLM_MODEL`, then the provider's own `*_MODEL` variable, then the table default. A user
 //! signs up to a new provider by adding one table row, not by touching the
 //! call sites.
 
@@ -104,12 +104,20 @@ pub static PROVIDERS: &[ProviderDef] = &[
         default_model: "mistral-small-latest",
         reasoning_effort: None,
     },
+    ProviderDef {
+        name: "ollama",
+        key_env: "OLLAMA_API_KEY",
+        model_env: "OLLAMA_MODEL",
+        api_url: "https://ollama.com/v1/chat/completions",
+        default_model: "mimo-v2.6-flash",
+        reasoning_effort: None,
+    },
 ];
 
 /// Every vendor this build knows about, in selection-precedence order. A
 /// derived read-out of the [`PROVIDERS`] names — the table is the single
 /// source of truth (`provider_table_invariants` ties the two together).
-pub const KNOWN_VENDORS: &[&str] = &["groq", "mistral"];
+pub const KNOWN_VENDORS: &[&str] = &["groq", "mistral", "ollama"];
 /// The vendors compiled into this build — all of them; selection is by env key.
 pub const VENDORS: &[&str] = KNOWN_VENDORS;
 
@@ -118,11 +126,11 @@ pub fn provider_def(name: &str) -> Option<&'static ProviderDef> {
     PROVIDERS.iter().find(|p| p.name == name)
 }
 
-#[cfg(any(feature = "groq", feature = "mistral"))]
+#[cfg(any(feature = "groq", feature = "mistral", feature = "ollama"))]
 fn load_dotenv() {
     let _ = dotenvy::dotenv();
 }
-#[cfg(not(any(feature = "groq", feature = "mistral")))]
+#[cfg(not(any(feature = "groq", feature = "mistral", feature = "ollama")))]
 fn load_dotenv() {}
 
 // --- Wire shapes ---
@@ -728,6 +736,10 @@ mod tests {
         provider_def("mistral").expect("mistral is in PROVIDERS")
     }
 
+    fn ollama_def() -> &'static ProviderDef {
+        provider_def("ollama").expect("ollama is in PROVIDERS")
+    }
+
     #[test]
     fn pick_vendor_explicit_wins() {
         let got = pick_vendor(Some("mistral"), &[Some("k1"), None]).unwrap();
@@ -738,24 +750,33 @@ mod tests {
 
     #[test]
     fn pick_vendor_unknown_is_refused() {
-        let e = pick_vendor(Some("bogus"), &[Some("k"), Some("k")]).unwrap_err();
+        let e = pick_vendor(Some("bogus"), &[Some("k"), Some("k"), Some("k")]).unwrap_err();
         assert!(e.contains("bogus"), "{e}");
-        assert!(e.contains("groq") && e.contains("mistral"), "{e}");
+        assert!(
+            e.contains("groq") && e.contains("mistral") && e.contains("ollama"),
+            "{e}"
+        );
     }
 
     #[test]
     fn pick_vendor_env_fallback_order() {
         // Only mistral's key is set -> mistral.
-        let got = pick_vendor(None, &[None, Some("k")]).unwrap();
+        let got = pick_vendor(None, &[None, Some("k"), None]).unwrap();
         assert_eq!(got, mistral_def());
         // Only groq's key is set -> groq.
-        let got = pick_vendor(None, &[Some("k"), None]).unwrap();
+        let got = pick_vendor(None, &[Some("k"), None, None]).unwrap();
         assert_eq!(got, groq_def());
         // Both -> groq first (documented precedence).
-        let got = pick_vendor(None, &[Some("k1"), Some("k2")]).unwrap();
+        let got = pick_vendor(None, &[Some("k1"), Some("k2"), None]).unwrap();
+        assert_eq!(got, groq_def());
+        // Only ollama's key is set -> ollama.
+        let got = pick_vendor(None, &[None, None, Some("k")]).unwrap();
+        assert_eq!(got, ollama_def());
+        // All three -> groq first (table order is the precedence).
+        let got = pick_vendor(None, &[Some("k1"), Some("k2"), Some("k3")]).unwrap();
         assert_eq!(got, groq_def());
         // Empty strings are not keys.
-        assert!(pick_vendor(None, &[Some("  "), Some("")]).is_err());
+        assert!(pick_vendor(None, &[Some("  "), Some(""), Some(" ")]).is_err());
     }
 
     #[test]
@@ -763,6 +784,19 @@ mod tests {
         let e = pick_vendor(None, &[]).unwrap_err();
         assert!(e.contains("GROQ_API_KEY"), "{e}");
         assert!(e.contains("MISTRAL_API_KEY"), "{e}");
+        assert!(e.contains("OLLAMA_API_KEY"), "{e}");
+    }
+
+    #[test]
+    fn ollama_row_serves_mimo_with_an_ollama_model_override() {
+        let def = ollama_def();
+        assert_eq!(def.key_env, "OLLAMA_API_KEY");
+        assert_eq!(def.model_env, "OLLAMA_MODEL");
+        assert_eq!(def.api_url, "https://ollama.com/v1/chat/completions");
+        assert_eq!(def.default_model, "mimo-v2.6-flash");
+        assert_eq!(def.reasoning_effort, None);
+        // Table order is the selection precedence: ollama is appended last.
+        assert_eq!(PROVIDERS[PROVIDERS.len() - 1].name, "ollama");
     }
 
     #[test]

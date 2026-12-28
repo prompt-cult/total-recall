@@ -243,7 +243,7 @@ fn unknown_provider_is_refused_naming_the_known_providers() {
         "the error must name the failure and the bad value: {text}"
     );
     assert!(
-        text.contains("groq") && text.contains("mistral"),
+        text.contains("groq") && text.contains("mistral") && text.contains("ollama"),
         "the error must name the known providers: {text}"
     );
     assert!(
