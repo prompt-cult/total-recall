@@ -92,8 +92,9 @@ jobs:
         shell: pwsh
         run: |
           choco install nsis -y --no-progress
+          $nsisDir = 'C:\Program Files (x86)\NSIS'
           $releaseVersion = $env:VERSION.TrimStart('v')
-          & makensis "/DVERSION=$releaseVersion" windows/installer/total-recall.nsi
+          & "$nsisDir\makensis.exe" "/DVERSION=$releaseVersion" windows/installer/total-recall.nsi
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item "windows/installer/total-recall-$($env:VERSION.TrimStart('v'))-setup.exe" dist/ -Force
       # The archive name is the contract with mise/aqua/ubi: <name>_<version>_<target-triple>.tar.gz
