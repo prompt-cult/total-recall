@@ -5,6 +5,21 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.36.0] - 2026-12-28
+
+### Added
+
+- `transfer_ticket` (GH #173): novate or adopt a ticket between sessions. The
+  CLI (`transfer-ticket --id N --from-session A --to-session B`) and the MCP
+  `transfer_ticket` tool move a ticket to a new owner session id in the shared
+  ticket store (the sqlite DB behind the ticket tools) and record the novation
+  as a comment naming the before owner + ticket and the after owner + ticket.
+  Owner-gated like every ticket mutation: the caller names the ticket's
+  current owner, and a mismatch is refused and names the true owner. Covered
+  red-to-green by synthetic session-and-ticket fixtures for all four
+  harnesses (vibe, opencode, codex, pi); tests run against fixture databases
+  only.
+
 ## [0.35.1] - 2026-12-28
 
 ### Fixed

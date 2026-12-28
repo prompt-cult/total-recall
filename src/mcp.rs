@@ -287,6 +287,22 @@ pub struct SkillParams {
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct TransferTicketParams {
+    #[schemars(
+        description = "Ticket number in the shared ticket store.",
+        range(min = 1)
+    )]
+    pub id: i64,
+    #[schemars(
+        description = "The ticket's CURRENT owning session id (the owner gate): a mismatch is refused and names the true owner."
+    )]
+    pub from_session: String,
+    #[schemars(description = "The target owner session id the ticket is novated to.")]
+    pub to_session: String,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct HeSaidSheSaidTheyDidParams {
     #[schemars(description = "Session ID (partial match). Empty = most recent.")]
     #[serde(default)]
@@ -555,6 +571,7 @@ const LINE_CHEAP: &str = "pass line >= 1 (1-based), or mode: extract with start 
 const START_CHEAP: &str = "pass start >= 1 (1-based) with end, or mode: extract with line";
 const END_CHEAP: &str = "pass end >= 1 (1-based) with start";
 const FROM_ID_CHEAP: &str = "pass from_id >= 1 (1-based message id) — the first unsummarised id, which summary_cache reports as tail.from_id";
+const ID_CHEAP: &str = "pass id >= 1 (the ticket number in the shared ticket store)";
 
 /// The bounded-extraction bounds of `extract_messages`,
 /// `extract_user_messages` and `extract_by_type`, validated in the house form
@@ -1568,6 +1585,31 @@ impl TotalRecallServer {
                 out,
                 crate::report_cap::DEFAULT_MAX_BYTES,
             ),
+            Err(e) => Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
+        }
+    }
+
+    #[tool(
+        name = "transfer_ticket",
+        description = "Total-recall MCP tool: novate or adopt a ticket between sessions — move ticket `id` to a new owner session id in the shared ticket store (the sqlite DB behind the ticket tools) and record the novation as a comment naming the before owner + ticket and the after owner + ticket. Owner-gated like every ticket mutation: `from_session` must name the ticket's current owner — a mismatch is refused and names the true owner. The ticket body and history are untouched. On success prints `transfer_ticket: ticket <id> novated from <from> to <to>`."
+    )]
+    async fn transfer_ticket(
+        &self,
+        Parameters(params): Parameters<TransferTicketParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let id = match number("transfer_ticket", "id", params.id, 1, i64::MAX, ID_CHEAP) {
+            Ok(v) => v,
+            Err(e) => return Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
+        };
+        match crate::ticket_store::transfer_ticket(
+            &crate::ticket_store::ticket_db_path(),
+            id,
+            &params.from_session,
+            &params.to_session,
+        ) {
+            Ok(novation) => Ok(CallToolResult::success(vec![ContentBlock::text(
+                novation.summary(),
+            )])),
             Err(e) => Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
         }
     }
