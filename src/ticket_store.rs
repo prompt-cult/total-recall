@@ -8,8 +8,10 @@
 //! one transaction: the owner row is re-pointed (owner-gated on the current
 //! owner, the namespace key of every ticket mutation) and one comment records
 //! the novation as the before/after pair (before owner + ticket, after owner +
-//! ticket). Nothing else on the ticket changes: the body and the history ride
-//! along intact.
+//! ticket), stamped with the mover as author. As the reference novate does,
+//! the mover is stamped `last_actor`, `observed_session` is COALESCEd with the
+//! mover, and `updated_at` is bumped. Nothing else on the ticket changes: the
+//! body and the history ride along intact.
 //!
 //! DB SAFETY: [`transfer_ticket`] takes the store path explicitly and opens it
 //! READ_WRITE only (never CREATE — a missing store is an error, never a silent
@@ -131,14 +133,14 @@ pub fn transfer_ticket(
         .transaction()
         .map_err(|e| format!("transfer_ticket: cannot write the ticket store: {e}"))?;
     tx.execute(
-        "UPDATE ticket SET rollout_id = ?1, updated_at = ?2 WHERE id = ?3 AND deleted = 0",
-        params![to_session, now, id],
+        "UPDATE ticket SET rollout_id = ?1, observed_session = COALESCE(observed_session, ?2), last_actor = ?3, updated_at = ?4 WHERE id = ?5 AND deleted = 0",
+        params![to_session, from_session, from_session, now, id],
     )
     .map_err(|e| format!("transfer_ticket: cannot write the ticket store: {e}"))?;
     tx.execute(
         "INSERT INTO ticket_comment (ticket_id, created_at, content, author_rollout_id, author_session_id)
-         VALUES (?1, ?2, ?3, NULL, NULL)",
-        params![id, now, comment],
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![id, now, comment, from_session, from_session],
     )
     .map_err(|e| format!("transfer_ticket: cannot write the ticket store: {e}"))?;
     tx.commit()

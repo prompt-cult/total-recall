@@ -34,6 +34,7 @@ const TICKET_SCHEMA: &str = "CREATE TABLE ticket (
         todo TEXT NOT NULL,
         status TEXT NOT NULL DEFAULT 'pending',
         rollout_id TEXT NOT NULL,
+        observed_session TEXT,
         last_actor TEXT,
         md_content TEXT, type TEXT NOT NULL DEFAULT 'unknown', deleted INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE ticket_comment (
@@ -195,6 +196,30 @@ fn owner_of(db: &Path, id: i64) -> String {
     conn.query_row("SELECT rollout_id FROM ticket WHERE id = ?1", [id], |r| {
         r.get(0)
     })
+    .unwrap()
+}
+
+/// The reference-write fields of a ticket row: `last_actor`,
+/// `observed_session`, `updated_at` (ticket-store.ts novate).
+fn reference_fields(db: &Path, id: i64) -> (Option<String>, Option<String>, String) {
+    let conn = Connection::open(db).unwrap();
+    conn.query_row(
+        "SELECT last_actor, observed_session, updated_at FROM ticket WHERE id = ?1",
+        [id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )
+    .unwrap()
+}
+
+/// The author stamp of a ticket's single comment (ticket-store.ts
+/// appendComment): `(author_rollout_id, author_session_id)`.
+fn comment_author_of(db: &Path, id: i64) -> (Option<String>, Option<String>) {
+    let conn = Connection::open(db).unwrap();
+    conn.query_row(
+        "SELECT author_rollout_id, author_session_id FROM ticket_comment WHERE ticket_id = ?1",
+        [id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
     .unwrap()
 }
 
@@ -375,6 +400,83 @@ fn transfer_cli_moves_owner_and_records_novation() {
     ] {
         assert!(comments[0].contains(needle), "comment names {needle}");
     }
+}
+
+// --- reference-write alignment (ticket-store.ts novate + appendComment) ---
+
+/// The reference novate stamps the mover (the current owner handing over) as
+/// `last_actor` and bumps `updated_at`.
+#[test]
+fn transfer_write_stamps_last_actor_and_bumps_updated_at() {
+    let home = scratch("transfer_ref_actor");
+    let db = make_ticket_db(&home);
+    let ticket = seed_ticket(&db, "reference fields", "ses_before_ref");
+    let (_, _, updated_before) = reference_fields(&db, ticket);
+    transfer_ticket(&db, ticket, "ses_before_ref", "ses_after_ref").expect("fixture novation");
+    let (last_actor, _, updated_after) = reference_fields(&db, ticket);
+    assert_eq!(
+        last_actor.as_deref(),
+        Some("ses_before_ref"),
+        "the mover is stamped last_actor"
+    );
+    assert!(
+        updated_after > updated_before,
+        "updated_at bumped: {updated_before} -> {updated_after}"
+    );
+}
+
+/// The reference novate COALESCEs `observed_session`: filled with the mover
+/// when empty, preserved when already set.
+#[test]
+fn transfer_write_coalesces_observed_session() {
+    let home = scratch("transfer_ref_observed");
+    let db = make_ticket_db(&home);
+
+    let empty = seed_ticket(&db, "observed empty", "ses_before_obs");
+    transfer_ticket(&db, empty, "ses_before_obs", "ses_after_obs").expect("fixture novation");
+    let (_, observed, _) = reference_fields(&db, empty);
+    assert_eq!(
+        observed.as_deref(),
+        Some("ses_before_obs"),
+        "empty observed_session filled with the mover"
+    );
+
+    let preset = seed_ticket(&db, "observed preset", "ses_before_obs");
+    Connection::open(&db)
+        .unwrap()
+        .execute(
+            "UPDATE ticket SET observed_session = 'ses_original_observer' WHERE id = ?1",
+            [preset],
+        )
+        .unwrap();
+    transfer_ticket(&db, preset, "ses_before_obs", "ses_after_obs").expect("fixture novation");
+    let (_, observed, _) = reference_fields(&db, preset);
+    assert_eq!(
+        observed.as_deref(),
+        Some("ses_original_observer"),
+        "already-set observed_session preserved"
+    );
+}
+
+/// appendComment stamps the author from the caller; the novation comment
+/// stamps the mover (from_session) in both author fields.
+#[test]
+fn transfer_comment_stamps_mover_as_author() {
+    let home = scratch("transfer_ref_author");
+    let db = make_ticket_db(&home);
+    let ticket = seed_ticket(&db, "comment author", "ses_before_cmt");
+    transfer_ticket(&db, ticket, "ses_before_cmt", "ses_after_cmt").expect("fixture novation");
+    let (author_rollout_id, author_session_id) = comment_author_of(&db, ticket);
+    assert_eq!(
+        author_rollout_id.as_deref(),
+        Some("ses_before_cmt"),
+        "comment author_rollout_id is the mover"
+    );
+    assert_eq!(
+        author_session_id.as_deref(),
+        Some("ses_before_cmt"),
+        "comment author_session_id is the mover"
+    );
 }
 
 // --- MCP stdio plumbing (the mcp_extract.rs pattern) ---
