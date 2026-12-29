@@ -50,6 +50,7 @@ MCP publishes bare tool names. A client may display them with a
 | `extract_user_messages` | `user-messages` | Extract verbatim user messages; injected records are skipped by default. |
 | `extract_by_type` | `extract-by-type` | Select `user\|assistant\|tool\|thinking\|todo\|compaction\|questions\|model_change\|all`. MCP and the CLI return the delimited `--- #N type=… ts=… ---` text view. |
 | `search` | `search` | Lossless retrospective retrieval: search session content and thinking through the columnar read pipeline, then extract the source record. |
+| `fast_check` | `fast-check` | Lossless fast pre-filter: a time-bounded exact-literal scan over the store (case-sensitive, no regex), without indexing or extraction. Same scan as the CLI `fast-check`. |
 | `summary_cache` | `summary-cache` | Inspect summary-cache blocks (raw AND prompt figures + clipping policy) and the unsummarised tail without calling an LLM. Ledger validity is the law-2 clock check. |
 | `summarise_from` | `summarise-from` | Lossy context booting: summarise from the first unsummarised 1-based message id, size-bounded into one chunk per LLM call (one append-only block each). Opt-in LLM tool. |
 | `chat` | `chat` | Lossy context booting: one-call summary-LLM key check and chat completion. Opt-in LLM tool. |
@@ -57,6 +58,14 @@ MCP publishes bare tool names. A client may display them with a
 | `he_said_she_said_they_did` | `he-said-she-said-they-did` | Lossless in-the-now report: user text, assistant text, actions, and compaction boundaries. |
 | `prior_period_summary` | `prior-period-summary` | Lossy context booting: orientation summary of a prior period. Opt-in LLM tool. |
 | `line_histogram` | `line-histogram` | Profile a file by line-size distribution or extract a bounded line range. This command does not require a harness. |
+| `transfer_ticket` | `transfer-ticket` | Novate or adopt a ticket between sessions (the shared ticket store). |
+
+CLI/MCP parity: MCP tools and CLI commands are the same surface (the table
+above is the map). Two intentional asymmetries: the CLI `mcp` subcommand
+starts the server (there is no `mcp` tool — the server is the tool surface),
+and the MCP `harness` tool reports `harness: <name>` (the CLI has no
+`harness` command; the binding is `--harness` / `HARNESS`). Every other
+command maps both ways.
 
 ## Three read modes
 
@@ -65,7 +74,7 @@ Choose by fidelity, not convenience:
 | Mode | Use | Fidelity |
 |---|---|---|
 | **In the now** | `he_said_she_said_they_did` for the full current-conversation report; `extract_messages` or `extract_by_type` for verbatim source records. | **Lossless.** User text, assistant text, actions, and compaction boundaries. No LLM. |
-| **Retrospective** | `search` to locate where something was said, then extraction to read the source. | **Lossless.** Search ranking selects records; it does not summarise them. No LLM. |
+| **Retrospective** | `search` to locate where something was said, then extraction to read the source. `fast_check` is the exact-literal pre-filter for unindexed or live sessions. | **Lossless.** Search ranking selects records; it does not summarise them. No LLM. |
 | **Context booting** | `summarise_from`, `prior_period_summary`, or `chat` when the user asks for orientation. | **Lossy.** LLM summaries compress history and can omit detail. Never substitute them for exact wording or evidence. |
 
 Start with the two lossless modes. Summary-LLM tools are opt-in: the default
@@ -111,6 +120,14 @@ total-recall --harness <name> search --query '<query>' --sessions <id>
 ```
 
 MCP `search` takes the same selector shape as the other window tools.
+
+`fast_check` (CLI `fast-check`) is the exact-literal pre-filter: a
+time-bounded scan (case-sensitive, no regex) over the store with no indexing
+and no extraction. It returns a `# fast-check — literal … | window … | cutoff
+… | harness …` header, one `- timestamp | session_id | message_id | excerpt`
+bullet per match (the raw literal or its JSON-body-escaped form), and a
+`# fast-check — hits … | elapsed_s …` trailer, through the same overflow
+contract below. `hours: 0` is unbounded; 1 or more bounds to the last N hours.
 
 ## Search
 

@@ -80,6 +80,27 @@ pub fn run(literal: &str, hours: u64, root: Option<&Path>) -> Result<FastCheckRe
     Ok(FastCheckReport { text, hit_count })
 }
 
+/// The shared CLI + MCP dispatch: run the harness-appropriate scan for a
+/// literal over a store — the opencode columnar scan or the per-harness jsonl
+/// scan. One code path, so the CLI `fast-check` command and the MCP
+/// `fast_check` tool cannot drift apart.
+pub fn run_harness(
+    harness: &str,
+    literal: &str,
+    hours: u64,
+    root: Option<&Path>,
+) -> Result<FastCheckReport, String> {
+    let canonical = crate::harness::canonical_harness(harness);
+    match canonical.as_str() {
+        "opencode" => run(literal, hours, root),
+        "vibe" | "codex" | "pi" => jsonl::run(&canonical, literal, hours, root),
+        other => Err(format!(
+            "unknown harness '{other}'. Valid values: {}",
+            crate::harness::valid_harnesses()
+        )),
+    }
+}
+
 /// The report header: the literal (debug-quoted), the window, the cutoff and
 /// the harness the scan ran against.
 fn render_header(literal: &str, hours: u64, harness: &str, cutoff: i64) -> String {
