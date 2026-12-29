@@ -199,6 +199,13 @@ pub enum Command {
     },
     /// Time-bounded exact-literal scan over a harness's session store (fast
     /// pre-filter: finds hits without indexing and without extraction).
+    ///
+    /// Same scan the MCP `fast_check` tool serves. Returns a header line
+    /// (literal, window, cutoff, harness), one hit bullet per match, and a
+    /// trailer with the hit count. Over `--max-bytes` the text is cut at a
+    /// line boundary and the `--- [EOF-TRUNCATED] ---` marker naming the
+    /// overflow file follows — the WHOLE report as a mode-600 plain-text
+    /// `.txt` under `$TMPDIR/total-recall/`, with `next_offset`.
     #[command(name = "fast-check")]
     FastCheck {
         /// The exact literal to find (case-sensitive, no regex).
@@ -493,31 +500,25 @@ async fn main() -> Result<()> {
     // `fast-check` is the time-bounded exact-literal scan: its own dual-needle
     // match — SQL over the opencode store, a raw-line scan over the vibe,
     // codex and pi file stores — one redacted line per hit, straight to the
-    // capped print path. It takes no session.
+    // capped print path. It takes no session. The harness is required and is
+    // dispatched through the shared `fast_check::run_harness` path (the MCP
+    // `fast_check` tool serves the same scan).
     if let Command::FastCheck { ref literal, hours } = cli.command {
-        let harness = match cli.harness.as_deref() {
-            Some(name) => total_recall::harness::canonical_harness(name),
-            None => {
-                eprintln!(
-                    "error: --harness is required ({})",
-                    total_recall::harness::valid_harnesses()
-                );
-                std::process::exit(2);
-            }
-        };
-        let report = match harness.as_str() {
-            "opencode" => total_recall::fast_check::run(literal, hours, cli.root.as_deref()),
-            "vibe" | "codex" | "pi" => {
-                total_recall::fast_check::jsonl::run(&harness, literal, hours, cli.root.as_deref())
-            }
-            other => {
-                eprintln!(
-                    "error: unknown harness '{other}'. Valid values: {}",
-                    total_recall::harness::valid_harnesses()
-                );
-                std::process::exit(2);
-            }
+        // `--harness` is required and dispatched by the shared run_harness;
+        // a missing one is refused before any store is read.
+        if cli.harness.is_none() {
+            eprintln!(
+                "error: --harness is required ({})",
+                total_recall::harness::valid_harnesses()
+            );
+            std::process::exit(2);
         }
+        let report = total_recall::fast_check::run_harness(
+            cli.harness.as_deref().unwrap_or_default(),
+            literal,
+            hours,
+            cli.root.as_deref(),
+        )
         .unwrap_or_else(|e| {
             eprintln!("error: {e}");
             std::process::exit(2);

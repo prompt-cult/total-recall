@@ -315,6 +315,26 @@ pub struct HeSaidSheSaidTheyDidParams {
     pub max_bytes: i64,
 }
 
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FastCheckParams {
+    #[schemars(
+        description = "The exact literal to find (case-sensitive, no regex). Required. An empty literal matches every record and is refused before any store is read."
+    )]
+    pub literal: String,
+    #[schemars(
+        description = "Hours back on the record clock. 0 or omitted = unbounded (the whole store); 1 or more bounds the scan to the last N hours. Unlike the window tools this is the scan's own window, so 0 is unbounded here."
+    )]
+    #[serde(default)]
+    pub hours: i64,
+    #[schemars(
+        description = "Flood-control cap on the returned text, bytes: 1 or more, up to the 8 MiB ceiling. Default: 16384. Over the cap the text is cut at a line boundary and followed by the `--- [EOF-TRUNCATED] ---` marker (tool, returned_bytes, total_bytes, total_lines, full_report: file://<path>, next_offset, note); the WHOLE text is the mode-600 plain-text `.txt` overflow file under `$TMPDIR/total-recall/`, pruned after 24 hours. Continue with line_histogram mode=extract start=next_offset; the line histogram is a separate line_histogram call, never part of the marker.",
+        range(min = 1, max = "crate::bound::MAX_BYTES_CEILING")
+    )]
+    #[serde(default = "default_max_bytes")]
+    pub max_bytes: i64,
+}
+
 fn default_hours() -> i64 {
     24
 }
@@ -461,10 +481,10 @@ Total-recall: log mining of agent session rollouts as a long-term memory store.
 
 Run as an MCP server in a harness (the `mcp` subcommand). MCP publishes \
 harness, skill, help, list_sessions, profile_session, extract_messages, \
-extract_user_messages, extract_by_type, search, he_said_she_said_they_did, \
-summary_cache, \
+extract_user_messages, extract_by_type, search, fast_check, \
+he_said_she_said_they_did, summary_cache, \
 summarise_from, cache_delete_latest, prior_period_summary, line_histogram, \
-and chat.
+transfer_ticket, and chat.
 
 Run the `skill` tool (or `total-recall skill` on the CLI) for the full usage guide.
 ";
@@ -802,7 +822,7 @@ impl TotalRecallServer {
 
     #[tool(
         name = "search",
-        description = "Total-recall MCP tool: full-text search across sessions in the indexed store — live session selection, then each selected session gated on its per-harness columnar intermediate (the clock check; the search pass never builds one). A session that is not in the indexed store fails with `unindexed session <id> - see fast-check (or index it)` instead of empty results — use fast-check with simple literal strings for unindexed or live sessions. Returns TEXT: a header with the query, scope and the sessions searched/with-hits counts (plus unmatched and unreadable id lists), then one bullet per hit (score | session_id | ts | ROLE | fragment), relevance-ordered by token-occurrence score (top 10 per session merged). The session_id (partial match) selects one session, or, when empty, the window (hours_back, default 48; directory; or all: true). Over max_bytes the text overflows to a file named by the EOF marker's file:// pointer."
+        description = "Total-recall MCP tool: full-text search across sessions in the indexed store — live session selection, then each selected session gated on its per-harness columnar intermediate (the clock check; the search pass never builds one). A session that is not in the indexed store fails with `unindexed session <id> - see fast-check (or index it)` instead of empty results — use the `fast_check` MCP tool (CLI `fast-check`) with simple literal strings for unindexed or live sessions. Returns TEXT: a header with the query, scope and the sessions searched/with-hits counts (plus unmatched and unreadable id lists), then one bullet per hit (score | session_id | ts | ROLE | fragment), relevance-ordered by token-occurrence score (top 10 per session merged). The session_id (partial match) selects one session, or, when empty, the window (hours_back, default 48; directory; or all: true). Over max_bytes the text overflows to a file named by the EOF marker's file:// pointer."
     )]
     async fn search(
         &self,
@@ -1584,6 +1604,58 @@ impl TotalRecallServer {
                 &params.file_path,
                 out,
                 crate::report_cap::DEFAULT_MAX_BYTES,
+            ),
+            Err(e) => Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
+        }
+    }
+
+    /// `fast_check`: the time-bounded exact-literal scan over the bound
+    /// harness's store — the fast pre-filter that finds hits without indexing
+    /// and without extraction. Wired to the SAME `total_recall::fast_check`
+    /// code paths the CLI `fast-check` command uses (opencode columnar +
+    /// per-harness jsonl), harness-bound like every MCP instance (the tool
+    /// takes no harness parameter).
+    #[tool(
+        name = "fast_check",
+        description = "Total-recall MCP tool: time-bounded exact-literal scan over the bound harness's session store — the fast pre-filter that finds hits without indexing and without extraction. Same code path as the CLI `fast-check` command (opencode columnar + per-harness jsonl); the harness is the server's binding, never a parameter. Returns TEXT: a `# fast-check — literal … | window … | cutoff … | harness …` header, one `- timestamp | session_id | message_id | excerpt` hit bullet per match (the raw literal or its JSON-body-escaped form), and a `# fast-check — hits … | elapsed_s …` trailer. Over max_bytes the text is cut at a line boundary and followed by the `--- [EOF-TRUNCATED] ---` marker (tool, returned_bytes, total_bytes, total_lines, full_report: file://<path>, next_offset, note); the WHOLE text is the mode-600 plain-text `.txt` overflow file under `$TMPDIR/total-recall/`, pruned after 24 hours. Continue with line_histogram mode=extract start=next_offset; the line histogram is a separate line_histogram call, never part of the marker."
+    )]
+    async fn fast_check(
+        &self,
+        Parameters(params): Parameters<FastCheckParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let max_bytes = match number(
+            "fast_check",
+            "max_bytes",
+            params.max_bytes,
+            1,
+            crate::bound::MAX_BYTES_CEILING as i64,
+            REPORT_MAX_BYTES_CHEAP,
+        ) {
+            Ok(v) => v as usize,
+            Err(e) => return Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
+        };
+        let hours = match number(
+            "fast_check",
+            "hours",
+            params.hours,
+            0,
+            i64::MAX,
+            HOURS_CHEAP,
+        ) {
+            Ok(v) => v as u64,
+            Err(e) => return Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
+        };
+        match crate::fast_check::run_harness(
+            &self.harness,
+            &params.literal,
+            hours,
+            self.root.as_deref(),
+        ) {
+            Ok(report) => capped_text(
+                "fast-check",
+                &crate::fast_check::overflow_scope(hours),
+                report.text,
+                max_bytes,
             ),
             Err(e) => Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
         }

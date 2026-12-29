@@ -5,6 +5,28 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.37.0] - 2026-12-29
+
+### Added
+
+- `fast_check` MCP tool: CLI/MCP parity for the fast-check exact-literal scan.
+  The MCP `fast_check` tool serves the same TEXT contract as the CLI
+  `fast-check` command (header + hit bullets + trailer, the `--- [EOF-TRUNCATED]
+  ---` overflow marker with a `file://` full-report pointer and `next_offset`)
+  over the same shared `fast_check::run_harness` code path, harness-bound like
+  every MCP instance. Covered red-to-green in `tests/mcp_fast_check.rs`.
+
+### Fixed
+
+- CLI/MCP parity audited in both directions and enforced by
+  `tests/mcp_parity_audit.rs`: every CLI command maps to an MCP tool and back.
+  The two intentional asymmetries are named rather than silently dropped (CLI
+  `mcp` = server bootstrap; MCP `harness` = reports the bound harness).
+- Help and docs brought up to date across the clap texts, the MCP tool
+  descriptions (including the `search` wording), `docs/src/tools.md`,
+  `docs/src/tools-CN.md`, and `skills/total-recall/SKILL.md`, with the overflow
+  contract worded consistently.
+
 ## [0.36.0] - 2026-12-28
 
 ### Added

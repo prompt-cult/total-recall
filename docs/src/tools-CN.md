@@ -17,6 +17,7 @@ MCP 发布下面这些裸名称。客户端可能显示一个由服务器注册�
 | `extract_user_messages` | 逐字提取用户消息。 | `user-messages` |
 | `extract_by_type` | 提取选定的消息与派生条目类型。 | `extract-by-type` |
 | `search` | 无损回溯检索：通过列式读取管道搜索会话的内容与思考，再提取源记录。 | `search` |
+| `fast_check` | 无损快速预过滤：对存储做时间有界的精确字面量扫描，不需要索引或提取。 | `fast-check` |
 | `summary_cache` | 检查缓存的摘要块与未摘要的尾部，不调用 LLM。 | `summary-cache` |
 | `summarise_from` | 有损上下文启动：从第一个未摘要的消息 ID 开始摘要。需显式启用的 LLM 工具。 | `summarise-from` |
 | `chat` | 有损上下文启动：调用一次摘要 LLM 来检查密钥并聊天。需显式启用的 LLM 工具。 | `chat` |
@@ -24,6 +25,11 @@ MCP 发布下面这些裸名称。客户端可能显示一个由服务器注册�
 | `he_said_she_said_they_did` | 无损当下读取：用户文本、助手文本、动作和压缩边界。 | `he-said-she-said-they-did` |
 | `prior_period_summary` | 有损上下文启动：摘要上一周期并为下一个会话定位。需显式启用的 LLM 工具。 | `prior-period-summary` |
 | `line_histogram` | 剖析文件的行大小或提取一个行区间。 | `line-histogram` |
+| `transfer_ticket` | 在会话之间转让或认领一张工单（共享工单存储）。 | `transfer-ticket` |
+
+### CLI/MCP 对等性与有意的不对称
+
+MCP 工具与 CLI 命令是同一套工具面；上表是权威映射。有两处不对称是有意为之，并在此指名而非静默丢弃：CLI 的 `mcp` 子命令用于启动服务器（没有 `mcp` 工具——服务器本身就是工具面），MCP 的 `harness` 工具以 `harness: <名字>` 报告所绑定的 harness（CLI 没有 `harness` 命令；绑定来自 `--harness` 标志或 `HARNESS` 环境变量）。除此之外，每个 CLI 命令都映射到一个 MCP 工具并可反向映射。
 
 `extract-messages` 是面向存储的命令，使用全局 `--harness` 和 `--session` 选项，
 也接受 `--full`、`--limit`、`--offset`、`--max-bytes` 和 `--max-record-bytes` 等提取边界。
@@ -41,7 +47,7 @@ total-recall line-histogram dump.txt --mode extract --line 42
 | 模式 | 工具 | 保真度与用途 |
 |---|---|---|
 | **当下读取** | `he_said_she_said_they_did`；逐字记录使用 `extract_messages` 或 `extract_by_type` | **无损。** 读取当前对话：用户文本、助手文本、动作和压缩边界。不调用 LLM。 |
-| **回溯检索** | `search`，然后提取 | **无损。** 在会话历史中定位某段话，再读取源记录。搜索排序只选择记录，不改写内容。不调用 LLM。 |
+| **回溯检索** | `search`，然后提取；`fast_check` 用于精确字面量预过滤 | **无损。** 在会话历史中定位某段话，再读取源记录。`fast_check` 不需要索引或提取即可找到命中。搜索排序只选择记录，不改写内容。不调用 LLM。 |
 | **上下文启动** | `summarise_from`、`prior_period_summary`、`chat` | **有损。** 可选的 LLM 摘要压缩历史以帮助定位，可能遗漏细节。需要准确措辞、证据或完整性时，请使用无损工具。 |
 
 CLI 等价命令为 `he-said-she-said-they-did`、`search`、
@@ -101,6 +107,7 @@ CLI 输出与 MCP 工具提供的文本相同：
 | `user-messages` | 分隔文本视图 | `--limit`、`--offset`、`--max-bytes`、`--max-record-bytes` |
 | `extract-by-type` | 分隔文本视图 | 同上 |
 | `he-said-she-said-they-did` | 文本报告 | `--max-bytes` |
+| `fast-check` | 头部 + 命中项目符号 + 尾部 | `--literal`、`--hours`、`--max-bytes` |
 
 ## 搜索
 
@@ -109,6 +116,8 @@ CLI 输出与 MCP 工具提供的文本相同：
 没有需要构建或刷新的索引：每个所选会话都会经过其各 harness 的列式中间产物读取——时钟检查在 parquet 新鲜时复用它，在源已更新时整体重建——无法读取的会话会在搜索元数据的 `unreadable` 列表中指名，绝不会当作空历史处理。
 
 回溯读取时，用 `search` 找到候选源记录，再用 `extract_messages` 或 `extract_by_type` 逐字读取。搜索是无损的选择步骤，不是有损摘要。
+
+`fast_check` 是未索引或活跃会话的伴随工具：对存储做时间有界的精确字面量扫描（区分大小写、无正则），不需要索引也不需要提取。它与 CLI 的 `fast-check` 命令提供相同的文本——头部（literal、window、cutoff、harness）、每个命中一行 `- timestamp | session_id | message_id | excerpt`，以及 `# fast-check — hits … | elapsed_s …` 尾部——并遵循下面同样的溢出约定。`hours: 0`（或省略）表示无界；1 及以上将扫描限定为最近 N 小时。
 
 中间产物和缓存是可丢弃的。它们的位置列在[配置](configuration-CN.md#生成的文件)。
 

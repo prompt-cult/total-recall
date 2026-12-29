@@ -20,6 +20,7 @@ prefix derived from the server registration name.
 | `extract_user_messages` | Extract verbatim user messages. | `user-messages` |
 | `extract_by_type` | Extract selected message and derived entry types. | `extract-by-type` |
 | `search` | Lossless retrospective retrieval: search session content and thinking through the columnar read pipeline, then extract source records. | `search` |
+| `fast_check` | Lossless fast pre-filter: a time-bounded exact-literal scan over the store, without indexing or extraction. | `fast-check` |
 | `summary_cache` | Inspect cached summary blocks and the unsummarised tail without calling an LLM. | `summary-cache` |
 | `summarise_from` | Lossy context booting: summarise from the first unsummarised message ID. Opt-in LLM tool. | `summarise-from` |
 | `chat` | Lossy context booting: one-call summary-LLM key check and chat completion. Opt-in LLM tool. | `chat` |
@@ -27,6 +28,17 @@ prefix derived from the server registration name.
 | `he_said_she_said_they_did` | Lossless current reading: user text, assistant text, actions, and compaction boundaries. | `he-said-she-said-they-did` |
 | `prior_period_summary` | Lossy context booting: summarise a prior period and orient the next session. Opt-in LLM tool. | `prior-period-summary` |
 | `line_histogram` | Profile a file's line sizes or extract a line range. | `line-histogram` |
+| `transfer_ticket` | Novate or adopt a ticket between sessions (the shared ticket store). | `transfer-ticket` |
+
+### CLI/MCP parity and intentional asymmetries
+
+MCP tools and CLI commands are the same surface; the table above is the
+authoritative map. Two asymmetries are intentional and named here rather than
+silently dropped: the CLI `mcp` subcommand starts the server (there is no
+`mcp` tool — the server is the tool surface), and the MCP `harness` tool
+reports the bound harness as `harness: <name>` (the CLI has no `harness`
+command; the binding is the `--harness` flag or `HARNESS` env). Every other
+CLI command maps to one MCP tool and back.
 
 `extract-messages` is store-backed and uses the global `--harness` and
 `--session` options. It also accepts the global extraction bounds such as
@@ -45,7 +57,7 @@ Choose the mode by fidelity:
 | Mode | Tools | Fidelity and use |
 |---|---|---|
 | **In the now** | `he_said_she_said_they_did`; `extract_messages` or `extract_by_type` for verbatim records | **Lossless.** Read the current conversation: user text, assistant text, actions, and compaction boundaries. No LLM. |
-| **Retrospective** | `search`, then extraction | **Lossless.** Locate where something was said across session history, then read the source record. Search ranking selects records; it does not rewrite them. No LLM. |
+| **Retrospective** | `search`, then extraction; `fast_check` for an exact-literal pre-filter | **Lossless.** Locate where something was said across session history, then read the source record. `fast_check` finds hits without indexing or extraction. Search ranking selects records; it does not rewrite them. No LLM. |
 | **Context booting** | `summarise_from`, `prior_period_summary`, `chat` | **Lossy.** Optional LLM summaries compress history for orientation and can omit detail. Use a lossless tool when exact wording, evidence, or completeness matters. |
 
 CLI equivalents are `he-said-she-said-they-did`, `search`,
@@ -159,6 +171,7 @@ CLI output is the same text the MCP tool serves:
 | `user-messages` | Delimited text view | `--limit`, `--offset`, `--max-bytes`, `--max-record-bytes` |
 | `extract-by-type` | Delimited text view | same |
 | `he-said-she-said-they-did` | Text report | `--max-bytes` |
+| `fast-check` | Header + hit bullets + trailer | `--literal`, `--hours`, `--max-bytes` |
 
 The profile is computed fresh on every call, routed through the columnar read
 pipeline (live session map + clock-checked per-harness intermediate).
@@ -179,6 +192,14 @@ metadata, never treated as empty history.
 For retrospective reading, use `search` to find candidate source records,
 then `extract_messages` or `extract_by_type` to read them verbatim. Search is
 a lossless selection step, not a lossy summary.
+
+`fast_check` is the companion for unindexed or live sessions: a time-bounded
+exact-literal scan (case-sensitive, no regex) over the store with no indexing
+and no extraction. It serves the same TEXT as the CLI `fast-check` command —
+a header (literal, window, cutoff, harness), one `- timestamp | session_id |
+message_id | excerpt` bullet per match, and a `# fast-check — hits … | elapsed_s …`
+trailer — through the same overflow contract below. `hours: 0` (or omitted)
+is unbounded; 1 or more bounds the scan to the last N hours.
 
 Intermediates and caches are disposable. Their locations are listed in
 [Configuration](configuration.md#generated-files).
